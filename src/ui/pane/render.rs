@@ -132,7 +132,7 @@ fn inverse_caret(screen: &Screen, rows: u16) -> Option<(usize, usize)> {
     let mut short = None;
     let mut unique = true;
     for row in 0..usize::from(rows) {
-        let line = screen.line(row);
+        let line = screen.line(row + screen.leading);
         let mut runs = line.runs.iter().peekable();
         while let Some(run) = runs.next() {
             if !run.style.attrs.has(Attrs::INVERSE) {
@@ -171,6 +171,7 @@ pub struct Layout {
     pub viewport: Rect,
     // Local to the pane. Rendering, hit testing and IME share this origin.
     pub grid: Rect,
+    extra: f32,
     font: Font,
     // Equal metrics do not imply equal glyphs, especially for fallback changes.
     font_revision: u64,
@@ -229,6 +230,11 @@ impl Layout {
             },
             viewport,
             grid: Rect::new(pad / scale, y / scale, w / scale, h / scale),
+            extra: if options.partial_history && y - pad < cell_h {
+                (y - pad) / scale
+            } else {
+                0.
+            },
             font,
             font_revision: system.revision(),
             scale,
@@ -239,28 +245,42 @@ impl Layout {
         }
     }
 
+    // History can extend the view above the grid, never move the grid itself.
+    pub(super) fn for_screen(mut self, screen: &mut Screen) -> Self {
+        if self.extra > 0. && screen.offset == 0 && screen.top() == screen.range().start {
+            self.extra = 0.;
+        }
+        screen.set_slack(f64::from(self.extra) / f64::from(self.height));
+        self
+    }
+
+    pub(super) fn view(&self) -> Rect {
+        let mut view = self.grid;
+        view.y -= self.extra;
+        view.h += self.extra;
+        view
+    }
+
     pub fn cell_width(&self) -> f32 {
         self.width
     }
 
-    fn scroll_clip(&self, screen: &Screen) -> f32 {
-        (screen.clipped as f32 * self.height * self.scale).round() / self.scale
+    fn row_origin(&self, screen: &Screen) -> f32 {
+        let cut = (screen.clipped as f32 * self.height * self.scale).round() / self.scale;
+        self.grid.y - cut - screen.leading as f32 * self.height
     }
 
     pub fn cell_at(&self, screen: &Screen, x: f32, y: f32) -> (u16, u16) {
-        let (col, row) = self.hit(x, y);
-        if screen.clipped == 0. {
-            return (col, row);
-        }
-        let y = y - self.grid.y + self.scroll_clip(screen);
-        (col, ((y / self.height) as u16).min(self.size.rows))
+        let (col, _) = self.hit(x, y);
+        let row = ((y - self.row_origin(screen)) / self.height) as u16;
+        (col, row.min(screen.visible_rows() as u16 - 1))
     }
 
     pub fn point(&self, screen: &Screen, x: f32, y: f32) -> Point {
         let (col, row) = self.cell_at(screen, x, y);
         let right = x >= self.grid.x + (f32::from(col) + 0.5) * self.width;
         Point {
-            row: screen.top() + u64::from(row),
+            row: screen.first_visible() + u64::from(row),
             col: text::boundary(
                 screen.line(row.into()),
                 usize::from(col) + screen.pan_at(row.into()),
@@ -301,7 +321,7 @@ impl Layout {
             (usize::from(cursor.row) + screen.offset).min(last),
         ));
         let mut at = 0;
-        let (col, width) = cells(&screen.line(row).text)
+        let (col, width) = cells(&screen.line(row + screen.leading).text)
             .find_map(|(_, n)| {
                 let start = at;
                 at += n;
@@ -353,7 +373,10 @@ impl Layout {
         let mut grid = self.grid;
         grid.x += rect.x;
         grid.y += rect.y;
-        let clip = rect.intersect(grid);
+        let mut view = self.view();
+        view.x += rect.x;
+        view.y += rect.y;
+        let clip = rect.intersect(view);
         let cursor = screen.cursor;
         let ime = &controls.ime;
         let visible =
@@ -367,7 +390,7 @@ impl Layout {
         at.x += rect.x;
         at.y += rect.y;
         let mut runs = Vec::new();
-        let top = grid.y - self.scroll_clip(screen);
+        let top = rect.y + self.row_origin(screen);
         let mut painted = 0;
         for row in 0..screen.visible_rows() {
             let y = top + row as f32 * self.height;
@@ -405,7 +428,7 @@ impl Layout {
                     }
                 }
             }
-            let absolute = screen.top() + row as u64;
+            let absolute = screen.first_visible() + row as u64;
             let mut mark = |span: text::Span, color: Color| {
                 let range = span.columns(absolute, usize::from(self.size.cols) + pan);
                 if !range.is_empty() {
@@ -432,7 +455,7 @@ impl Layout {
                 mark(span, selection);
             }
             let block = visible
-                && row == usize::from(cursor.row)
+                && row == usize::from(cursor.row) + screen.leading
                 && focused
                 && cursor.shape == CursorShape::Block;
             if block {
@@ -664,7 +687,11 @@ mod tests {
                         scale,
                         Font::mono(16.),
                         Rect::new(0., 32., 560., h),
-                        TerminalLayout { padding, alignment },
+                        TerminalLayout {
+                            padding,
+                            alignment,
+                            ..Default::default()
+                        },
                     )
                 };
                 let pad = (padding as f32 * scale).round();
@@ -716,6 +743,7 @@ mod tests {
             TerminalLayout {
                 padding: 0,
                 alignment: Alignment::Top,
+                ..Default::default()
             },
         );
         let mut colors = crate::schemes::Colors {

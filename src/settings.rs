@@ -32,6 +32,7 @@ pub enum Alignment {
 pub struct TerminalLayout {
     pub padding: u32,
     pub alignment: Alignment,
+    pub partial_history: bool,
 }
 
 impl Default for TerminalLayout {
@@ -39,6 +40,7 @@ impl Default for TerminalLayout {
         Self {
             padding: 2,
             alignment: Alignment::Bottom,
+            partial_history: false,
         }
     }
 }

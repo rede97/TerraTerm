@@ -84,6 +84,7 @@ enum Setting {
     Size,
     Padding,
     Alignment,
+    PartialHistory,
     DefaultProfile,
     Port,
     Baud,
@@ -118,7 +119,7 @@ fn segments<V: PartialEq, const N: usize>(
 }
 
 impl Setting {
-    const ALL: [Setting; 18] = [
+    const ALL: [Setting; 19] = [
         Setting::Language,
         Setting::Restore,
         Setting::History,
@@ -129,6 +130,7 @@ impl Setting {
         Setting::Size,
         Setting::Padding,
         Setting::Alignment,
+        Setting::PartialHistory,
         Setting::DefaultProfile,
         Setting::Port,
         Setting::Baud,
@@ -147,7 +149,8 @@ impl Setting {
             | Self::Fonts
             | Self::Size
             | Self::Padding
-            | Self::Alignment => Panel::Appearance,
+            | Self::Alignment
+            | Self::PartialHistory => Panel::Appearance,
             Self::DefaultProfile => Panel::Profile,
             Self::Port
             | Self::Baud
@@ -166,7 +169,7 @@ impl Setting {
             Self::Ime => tr("Input method"),
             Self::Skin | Self::UiFontSize => tr("Interface"),
             Self::Fonts | Self::Size => tr("Terminal font"),
-            Self::Padding | Self::Alignment => tr("Terminal layout"),
+            Self::Padding | Self::Alignment | Self::PartialHistory => tr("Terminal layout"),
             Self::DefaultProfile => tr("Default terminal"),
             Self::Port
             | Self::Baud
@@ -190,6 +193,7 @@ impl Setting {
             Self::Size => tr("Terminal font size"),
             Self::Padding => tr("Padding"),
             Self::Alignment => tr("Vertical alignment"),
+            Self::PartialHistory => tr("Show partial history row"),
             Self::DefaultProfile => tr("Default terminal for new tabs"),
             Self::Port => tr("Device"),
             Self::Baud => tr("Baud rate"),
@@ -215,6 +219,9 @@ impl Setting {
             Self::Size => tr("Terminal text and font preview, in pixels."),
             Self::Padding => tr("Space on all four sides of the terminal, in pixels (0–10)."),
             Self::Alignment => tr("Keep the first or last row flush with the padding."),
+            Self::PartialHistory => {
+                tr("When bottom-aligned, show the previous line in the gap above the grid. Excludes full-screen apps.")
+            }
             Self::DefaultProfile => tr("Used by the + button and the command palette."),
             Self::Port => tr("The port a new serial terminal starts with."),
             Self::Baud | Self::Mode | Self::Bits | Self::Parity | Self::Stops | Self::Flow => "",
@@ -242,6 +249,7 @@ impl Setting {
             Self::Size => "size",
             Self::Padding => "terminal-padding",
             Self::Alignment => "terminal-alignment",
+            Self::PartialHistory => "terminal-partial-history",
             Self::DefaultProfile => "default-profile",
             Self::Port => "port",
             Self::Baud => "baud",
@@ -315,6 +323,9 @@ impl Page {
             Setting::Size => d.size != s.size,
             Setting::Padding => d.terminal_layout.padding != s.terminal_layout.padding,
             Setting::Alignment => d.terminal_layout.alignment != s.terminal_layout.alignment,
+            Setting::PartialHistory => {
+                d.terminal_layout.partial_history != s.terminal_layout.partial_history
+            }
             Setting::DefaultProfile => d.default_profile != s.default_profile,
             Setting::Port => d.serial.port != s.serial.port,
             Setting::Baud => d.serial.baud != s.serial.baud,
@@ -340,6 +351,9 @@ impl Page {
             Setting::Size => d.size = s.size,
             Setting::Padding => d.terminal_layout.padding = s.terminal_layout.padding,
             Setting::Alignment => d.terminal_layout.alignment = s.terminal_layout.alignment,
+            Setting::PartialHistory => {
+                d.terminal_layout.partial_history = s.terminal_layout.partial_history
+            }
             Setting::DefaultProfile => d.default_profile.clone_from(&s.default_profile),
             Setting::Port => d.serial.port.clone_from(&s.serial.port),
             Setting::Baud => d.serial.baud = s.serial.baud,
@@ -532,6 +546,9 @@ impl Page {
                     (Alignment::Bottom, tr("Bottom")),
                 ],
             ),
+            Setting::PartialHistory => {
+                kit::switch(ui, t, &mut d.terminal_layout.partial_history, key)
+            }
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
             Setting::History => kit::stepper(ui, t, &mut d.history_mib, 0..=64, key),
             Setting::Ime => kit::select(

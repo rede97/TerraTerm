@@ -83,6 +83,7 @@ impl Preview {
             TerminalLayout {
                 padding: self.padding,
                 alignment: Alignment::Top,
+                ..Default::default()
             },
         );
         let screen = Screen::preview(layout.size, self.colors, transcript);

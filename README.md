@@ -83,6 +83,8 @@ In **Settings → Appearance**, **Interface font size** changes tabs, menus and 
 
 Under **Terminal layout**, set padding on all four sides from 0 to 10 px (default 2). **Bottom** keeps the last row near the bottom edge and puts any space too small for a row at the top. **Top** does the reverse. Switching alignment does not change the row count.
 
+With **Bottom** alignment, enable **Show partial history row** to fill the gap above the grid with the bottom of the previous line. A window that fits 20½ rows still reports 20 rows. Without history or on the alternate screen (e.g. Vim or btop), the gap stays empty and the grid remains bottom-aligned.
+
 Open **Settings → Appearance → Font family**. Click a font to add or remove it, then drag the selected fonts into priority order. The first font sets the grid. TerraTerm tries the others for missing glyphs, then uses CPUI's platform fallbacks. The preview uses the terminal renderer. **Apply** updates open tabs without restarting their processes.
 
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) is bundled under the [SIL Open Font License](assets/fonts/OFL.txt). For scripts it doesn't cover, you can add a locally installed font to the list.

@@ -184,14 +184,13 @@ impl Bar {
         if history == 0 {
             return None;
         }
-        let grid = layout.grid;
+        let view = layout.view();
         // Overlay the right edge when the user leaves no scrollbar gutter.
-        let track = Rect::new(layout.viewport.w - 8., grid.y, 8., grid.h);
-        let h = (track.h * visible as f32 / total as f32)
-            .max(20.)
-            .min(track.h);
-        let y =
-            track.y + (track.h - h) * (1. - screen.scroll_position() / f64::from(history)) as f32;
+        let track = Rect::new(layout.viewport.w - 8., view.y, 8., view.h);
+        let visible = view.h / layout.cell_height();
+        let h = (track.h * visible / total as f32).max(20.).min(track.h);
+        let y = track.y
+            + (track.h - h) * (1. - screen.scroll_position() / screen.scroll_limit()) as f32;
         Some(Self {
             track,
             thumb: Rect::new(track.x + 1., y, 5., h),
@@ -204,7 +203,7 @@ impl Bar {
         let travel = bottom - self.track.y;
         if travel > 0. && y != self.thumb.y {
             let fraction = (f64::from(bottom - y) / f64::from(travel)).clamp(0., 1.);
-            let offset = fraction * f64::from(self.history);
+            let offset = fraction * screen.scroll_limit();
             screen.scroll_by(offset - screen.scroll_position());
         }
     }
@@ -338,7 +337,6 @@ impl Controls {
             shift: i.shift,
             alt: false,
         };
-        let local = !vt::wants_mouse(mode) || i.shift || screen.offset != 0;
         let rect = layout.viewport;
         let pointer = i.pointer.map(|(x, y)| (x - rect.x, y - rect.y));
         // CPUI input is global. Require both the current pane bounds and the
@@ -349,9 +347,13 @@ impl Controls {
                 || area.clicked()
                 || area.secondary_clicked()
                 || area.middle_clicked());
-        let grid = layout.grid;
+        let grid = layout.view();
         let in_grid = inside && pointer.is_some_and(|(x, y)| grid.contains(x, y));
-        let pos = pointer.filter(|_| in_grid).map(|(x, y)| layout.hit(x, y));
+        // History is selectable but has no application mouse coordinates.
+        let pos = pointer
+            .filter(|&(x, y)| inside && layout.grid.contains(x, y))
+            .map(|(x, y)| layout.hit(x, y));
+        let local = !vt::wants_mouse(mode) || i.shift || screen.offset != 0 || pos.is_none();
         let bar = Bar::for_view(layout, screen);
         let over = bar.filter(|b| {
             inside && (local || !in_grid) && pointer.is_some_and(|(x, y)| b.track.contains(x, y))
@@ -409,7 +411,7 @@ impl Controls {
             }
             if in_grid && !report && over.is_none() && area.clicks() >= 2 {
                 let (c, r) = layout.cell_at(screen, x, y);
-                let row = screen.top() + u64::from(r);
+                let row = screen.first_visible() + u64::from(r);
                 let span = if area.double_clicked() {
                     text::word(
                         screen.line(usize::from(r)),

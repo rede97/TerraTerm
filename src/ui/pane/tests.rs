@@ -115,6 +115,96 @@ fn incremental_frames_match_full_paints_across_cursor_moves_and_buffer_rotation(
 }
 
 #[test]
+fn half_row_is_history_not_a_twenty_first_pty_row() {
+    use crate::settings::{Alignment, ImeMode, TerminalLayout};
+    use crate::text::{Span, selected};
+
+    let settings = Settings::default();
+    let fonts = render::fonts(&settings.font_list());
+    let system = cpui::FontSystem::new(&fonts).unwrap();
+    let fit = |height, alignment, partial_history| {
+        Layout::with_fonts(
+            &system,
+            1.,
+            cpui::Font::mono(16.),
+            Rect::new(0., 0., 360., height),
+            TerminalLayout {
+                padding: 0,
+                alignment,
+                partial_history,
+            },
+        )
+    };
+    let h = fit(450., Alignment::Bottom, false).cell_height();
+    let spare = (h / 2.).round();
+    let height = 20. * h + spare;
+    let raw = fit(height, Alignment::Bottom, true);
+    let old = fit(height, Alignment::Bottom, false);
+    assert_eq!(raw.size, old.size);
+    assert_eq!(raw.size.rows, 20);
+    let mut s = Screen::preview(raw.size, settings.colors(), "first");
+    let empty = raw.for_screen(&mut s);
+    assert_eq!(empty.grid, old.grid);
+    assert_eq!(empty.view(), old.grid);
+    assert_eq!(empty.grid.bottom(), height);
+    s.feed_frame(b"\r\n\x1b[41msecond\x1b[m\r\n");
+    s.feed_frame("live\r\n".repeat(19).as_bytes());
+    let layout = raw.for_screen(&mut s);
+    assert_eq!(layout.grid.y, spare);
+    assert_eq!(layout.view().y, 0.);
+    assert_eq!(s.scroll_position(), 0.);
+    assert_eq!(s.visible_rows(), 21);
+    assert_eq!(s.line(0).text, "second");
+    assert_eq!(layout.hit(1., spare + 1.), (0, 0));
+    let a = layout.point(&s, 0., 1.);
+    let b = layout.point(&s, layout.cell_width() * 4., spare + 1.);
+    assert_eq!(selected(&s, Span::between(a, b)), "second\r\nlive");
+    assert_eq!(layout.caret(&s, ImeMode::Native).bottom(), height);
+    let mut client = Client {
+        screen: s,
+        layout,
+        controls: Controls::default(),
+        full: false,
+        rows: 0,
+    };
+    let mut target = Offscreen::with_fonts(360., height, 1., &fonts).unwrap();
+    let mut ctx = Context::new(settings.skin.ui());
+    ctx.frame(&mut target, &mut client);
+    let image = target.snapshot();
+    assert_ne!(image.pixels[1], image.pixels[300]);
+    let s = &mut client.screen;
+    s.scroll_by(0.75);
+    assert_eq!(layout.point(s, 0., 1.).row, 0);
+    assert_eq!(layout.point(s, 0., height - 1.).row, 21);
+    s.scroll_by(99.);
+    assert_eq!(layout.point(s, 0., h - 1.).row, 0);
+    assert_eq!(layout.point(s, 0., h + 1.).row, 1);
+    s.bottom();
+    s.feed_frame(b"\x1b[?1049h\x1b[Htui");
+    let alt = raw.for_screen(s);
+    assert_eq!(alt.size, old.size);
+    assert_eq!(alt.grid, layout.grid);
+    assert_eq!(alt.view(), layout.grid);
+    assert_eq!(alt.grid.bottom(), height);
+    assert_eq!(alt.hit(1., height - 1.), (0, 19));
+    assert_eq!(s.line(0).text, "tui");
+    assert_eq!(s.visible_rows(), 20);
+    s.feed_frame(b"\x1b[?1049l");
+    assert_eq!(raw.for_screen(s).grid, layout.grid);
+    assert_eq!(s.line(0).text, "second");
+    assert_eq!(old.for_screen(s).grid.y, spare);
+    assert_eq!(s.line(0).text, "live");
+    for other in [
+        fit(height, Alignment::Top, true),
+        fit(20. * h, Alignment::Bottom, true),
+    ] {
+        assert_eq!(other.for_screen(s).grid.y, 0.);
+        assert_eq!(s.visible_rows(), 20);
+        assert_eq!(other.size, old.size);
+    }
+}
+
+#[test]
 fn fractional_history_exposes_and_hits_both_edge_rows() {
     let (mut client, mut target, mut ctx) = fixture(1.);
     let layout = client.layout;

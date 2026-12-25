@@ -233,6 +233,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "终端内容与四边的间距，范围 0–10 px。"
         }
         "Vertical alignment" => "垂直对齐",
+        "Show partial history row" => "顶部显示部分历史行",
+        "When bottom-aligned, show the previous line in the gap above the grid. Excludes full-screen apps." => {
+            "向下对齐时，用顶部空隙显示上一行的下半部分。全屏应用除外。"
+        }
         "Keep the first or last row flush with the padding." => {
             "向下对齐时，不足一行的空白留在顶部。"
         }

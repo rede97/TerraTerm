@@ -164,9 +164,14 @@ impl Pane {
             self.terminal.resize(layout.size, self.size)?;
             self.size = layout.size;
         }
+        let layout = layout.for_screen(&mut self.terminal.screen);
         if self.layout != Some(layout) {
             self.layout = Some(layout);
             self.terminal.screen.invalidate();
+            // History requests run in update(), before this layout pass.
+            if self.terminal.screen.leading != 0 {
+                ui.request_repaint();
+            }
         }
         self.input.clear();
         self.focus(interactive && ui.window_focused() && !self.closed());

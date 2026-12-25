@@ -49,9 +49,11 @@ pub struct Screen {
     // changes to the viewport or overlays invalidate the whole surface.
     pub surface_revision: u64,
     pub row_revisions: Vec<u64>,
-    // Fraction of the first visible row clipped off the top. `offset` is
-    // rounded up so an incomplete first row belongs to the loaded history.
+    // Fraction clipped by the whole-cell grid. Spare space above that grid
+    // can expose one more history line without scrolling away from live output.
     pub clipped: f64,
+    slack: f64,
+    pub leading: usize,
     // Output changes invalidate search; only renumbering invalidates absolute selections.
     pub content_revision: u64,
     pub epoch: u64,
@@ -108,6 +110,8 @@ impl Screen {
             surface_revision: 0,
             row_revisions: Vec::new(),
             clipped: 0.,
+            slack: 0.,
+            leading: 0,
             content_revision: 0,
             epoch: 0,
             closed: false,
@@ -164,18 +168,34 @@ impl Screen {
         self.invalidate();
     }
 
+    pub fn set_slack(&mut self, slack: f64) {
+        if self.slack == slack {
+            return;
+        }
+        if self.offset != 0 && self.top() == self.range().start && self.clipped == self.slack {
+            self.clipped = slack;
+        }
+        self.slack = slack;
+        self.viewport(self.history, self.top(), false);
+        self.invalidate();
+    }
+
     pub fn visible_rows(&self) -> usize {
-        self.lines.len() + usize::from(self.clipped > 0.)
+        self.leading + self.lines.len() + usize::from(self.clipped > 0.)
+    }
+
+    pub fn first_visible(&self) -> u64 {
+        self.top() - self.leading as u64
     }
 
     pub fn line(&self, row: usize) -> &Line {
-        if row < self.offset {
+        if row < self.offset + self.leading {
             match &self.archive {
-                Some(a) => a.line(self.top() + row as u64),
+                Some(a) => a.line(self.first_visible() + row as u64),
                 None => &self.scrolled[row],
             }
         } else {
-            &self.lines[row - self.offset]
+            &self.lines[row - self.offset - self.leading]
         }
     }
 
@@ -206,18 +226,23 @@ impl Screen {
     }
 
     fn visible_history(&self) -> std::ops::Range<u64> {
-        self.top()..self.top() + self.offset.min(self.visible_rows()) as u64
+        let start = self.first_visible();
+        start..(start + self.visible_rows() as u64).min(self.history.1)
     }
 
     pub fn pan_at(&self, row: usize) -> usize {
-        if row < self.offset { self.pan } else { 0 }
+        if row < self.offset + self.leading {
+            self.pan
+        } else {
+            0
+        }
     }
 
     pub fn pan_by(&mut self, delta: i32) {
         if self.archive.is_none() || self.offset == 0 {
             return;
         }
-        let width = (0..self.offset.min(self.visible_rows()))
+        let width = (0..(self.offset + self.leading).min(self.visible_rows()))
             .map(|row| {
                 winc_pty::width::cells(&self.line(row).text)
                     .map(|(_, n)| n)
@@ -282,6 +307,10 @@ impl Screen {
         }
     }
 
+    pub fn scroll_limit(&self) -> f64 {
+        ((self.history.1 - self.range().start) as f64 - self.slack).max(0.)
+    }
+
     pub fn scroll_position(&self) -> f64 {
         self.offset as f64 - self.clipped
     }
@@ -302,8 +331,7 @@ impl Screen {
             a.lost = false;
             self.invalidate();
         }
-        let limit = self.history.1 - self.range().start;
-        let position = position.clamp(0., limit as f64);
+        let position = position.clamp(0., self.scroll_limit());
         let rows = position.ceil();
         let old = self.offset;
         let clipped = rows - position;
@@ -341,33 +369,35 @@ impl Screen {
         if offset == 0 || reset || self.top() < first {
             self.clipped = 0.;
         }
-        let count = offset.min(self.visible_rows());
-        if count == 0 {
-            self.pan = 0;
+        // Stop when the oldest retained line reaches the top of the pane.
+        if offset != 0 && top == first {
+            self.clipped = self.clipped.max(self.slack);
         }
-        if self.archive.is_some() {
-            // Host row IDs survive resize. Only old rows can be wider than
-            // the current grid; don't pan newly arriving live rows with them.
-            self.offset = offset;
-            self.history = history;
-            if self.pan != 0 {
-                self.pan_by(0);
+        let leading = usize::from(
+            self.slack > self.clipped && top > first && !self.modes.has(Modes::ALT_SCREEN),
+        );
+        if self.archive.is_none() {
+            let start = top - leading as u64;
+            let count = leading + offset.min(self.lines.len() + usize::from(self.clipped > 0.));
+            if count == 0 {
+                self.scrolled.clear();
+            } else if reset || self.first_visible() != start || self.scrolled.len() != count {
+                let (actual, lines) = self.term.history(start, start + count as u64);
+                if actual != start {
+                    // A still-unpublished sync frame evicted the requested line.
+                    return;
+                }
+                self.scrolled = lines;
             }
-            return;
         }
-        if count == 0 {
-            self.scrolled.clear();
-        } else if reset || self.top() != top || self.scrolled.len() != count {
-            let (actual, lines) = self.term.history(top, top + count as u64);
-            if actual != top {
-                // A still-unpublished sync frame evicted the requested line.
-                // Leave the last complete view in place until it is published.
-                return;
-            }
-            self.scrolled = lines;
-        }
+        self.leading = leading;
         self.offset = offset;
         self.history = history;
+        if offset == 0 {
+            self.pan = 0;
+        } else if self.pan != 0 {
+            self.pan_by(0);
+        }
     }
 
     fn advance(&mut self, mark: Boundary) {
@@ -686,6 +716,9 @@ impl Terminal {
             let archive = screen.archive.as_mut().unwrap();
             if let Some((before, rows)) = archive.request(visible) {
                 let mark = archive.mark;
+                // Following live output needs just the newly exposed line,
+                // not a fresh page of overlapping history on every commit.
+                let rows = if screen.offset == 0 { 1 } else { rows };
                 if pages.request(mark.generation, before, rows).is_ok() {
                     archive.pending = Some((mark.generation, before, mark.sequence));
                 } else {
@@ -1058,6 +1091,58 @@ mod tests {
         screen.scroll(3);
         assert_eq!(screen.offset, 0);
         assert!(text::find(&screen, "507").is_empty());
+    }
+
+    #[test]
+    fn partial_history_follows_host_commits_but_never_leaks_into_the_alternate_screen() {
+        let mut screen = Screen::with_history(size(3), true);
+        let mark = Boundary {
+            sequence: 10,
+            generation: 0,
+            first: 20,
+            next: 24,
+        };
+        screen.feed(b"a\r\nb\r\nc");
+        screen.commit(mark).unwrap();
+        screen.set_slack(0.5);
+        assert_eq!(screen.visible_history(), 23..24);
+        assert_eq!(screen.scroll_position(), 0.);
+        assert_eq!(screen.line(1).text, "a");
+        screen.scroll_by(0.75);
+        assert_eq!(screen.visible_history(), 22..24);
+        assert_eq!(screen.line(4).text, "c");
+        screen.scroll_by(10.);
+        assert_eq!(screen.scroll_position(), 3.5);
+        assert_eq!(screen.visible_history(), 20..24);
+        screen.bottom();
+        screen.feed(b"\r\nd");
+        let next = Boundary {
+            sequence: 11,
+            next: 25,
+            ..mark
+        };
+        screen.commit(next).unwrap();
+        assert_eq!(screen.visible_history(), 24..25);
+        assert_eq!(screen.line(1).text, "b");
+        screen.feed(b"\x1b[?1049h\x1b[Halt");
+        screen
+            .commit(Boundary {
+                sequence: 12,
+                ..next
+            })
+            .unwrap();
+        assert!(screen.visible_history().is_empty());
+        assert_eq!(screen.line(0).text, "alt");
+        assert_eq!(screen.scroll_limit(), 0.);
+        screen.feed(b"\x1b[?1049l");
+        screen
+            .commit(Boundary {
+                sequence: 13,
+                ..next
+            })
+            .unwrap();
+        assert_eq!(screen.visible_history(), 24..25);
+        assert_eq!(screen.line(1).text, "b");
     }
 
     #[test]
