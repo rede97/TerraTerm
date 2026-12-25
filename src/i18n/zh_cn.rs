@@ -15,8 +15,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Settings" => "设置",
         "Close tab?" => "关闭标签？",
         "Close window?" => "关闭窗口？",
-        "Close and end" => "关闭并终止",
-        "Detach to background" => "分离到后台",
+        "Abort" => "终止",
+        "Click ×" => "点击 ×",
+        "Abort · End the process" => "终止 · 结束进程",
+        "Detach · Keep running in the background" => "分离 · 保持后台运行",
         "Detach keeps the process running. Reconnect from Sessions." => {
             "分离会保留后台进程，可从会话列表手动重连。"
         }
@@ -232,10 +234,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Space on all four sides of the terminal, in pixels (0–10)." => {
             "终端内容与四边的间距，范围 0–10 px。"
         }
-        "Vertical alignment" => "垂直对齐",
-        "Show partial history row" => "顶部显示部分历史行",
-        "When bottom-aligned, show the previous line in the gap above the grid. Excludes full-screen apps." => {
-            "向下对齐时，用顶部空隙显示上一行的下半部分。全屏应用除外。"
+        "Terminal alignment" => "终端对齐",
+        "Fill top gap" => "顶部补行",
+        "When bottom-aligned, fill the gap above the first row with scrollback." => {
+            "向下对齐时，用历史内容填充顶部不足一行的空隙。"
         }
         "Keep the first or last row flush with the padding." => {
             "向下对齐时，不足一行的空白留在顶部。"
@@ -255,6 +257,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Follow the system" => "跟随系统",
 
         "Reconnect tabs on startup" => "启动时自动重连标签",
+        "Inline tab confirmation" => "便捷标签确认",
+        "Click × to show Detach and Abort on the tab instead of opening a dialog." => {
+            "点击 × 后，直接在标签上显示「分离」和「终止」，不再弹窗。"
+        }
         "Only regular tabs left open when you close the window reconnect. Temporary and manually detached tabs are excluded." => {
             "仅重连关闭窗口时仍打开的普通标签。临时标签和手动分离的标签不会重连。"
         }
@@ -338,6 +344,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Switch to the previous tab" => "切回上一个标签",
         "Switch to the least recently used tab" => "切换到最久未使用的标签",
         "Unbound" => "未绑定",
+        "Abort · Click tab ×" => "终止 · 点击标签 ×",
+        "Detach · Click tab ×" => "分离 · 点击标签 ×",
         "Matching commands:" => "匹配的命令：",
         "View shortcuts" => "查看快捷键",
         "Search commands or shortcuts" => "搜索命令或快捷键",
@@ -348,7 +356,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Enter to save · Esc to cancel · Backspace or Delete to clear" => {
             "Enter 保存 · Esc 取消 · Backspace 或 Delete 清空"
         }
-        "Click a shortcut to change it." => "点击快捷键，录入新的按键组合。",
+        "Click a shortcut to change it." => "点击快捷键即可修改。",
         "Reset all" => "全部重置",
         "No matching commands" => "没有匹配的命令",
         "Press keys…" => "请按下组合键…",

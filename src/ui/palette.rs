@@ -6,8 +6,8 @@ pub(super) mod flyout;
 use super::{
     SPLIT_PANES, Tab,
     kit::{self, ButtonKind, CLEAR, white},
-    pane::render::CHROME_MONO,
-    theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, FS_MD, Skin, Tokens, WEIGHT_TITLE, WEIGHT_UI},
+    pane::render::{CHROME_MONO, TAB_FONT},
+    theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, FS_MD, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{
     i18n::tr,
@@ -357,7 +357,7 @@ impl Palette {
                 for (index, tab) in tabs.iter().enumerate() {
                     self.items.push(
                         Item::new(
-                            &tab.mark.label,
+                            tab.label(),
                             if tab.temporary() {
                                 tr("Temporary session")
                             } else {
@@ -768,7 +768,8 @@ impl Palette {
                         return;
                     };
                     let mark = &tab.mark;
-                    ui.text(&mark.label)
+                    ui.text(tab.label())
+                        .font(TAB_FONT)
                         .text_size(FS_BODY)
                         .font_weight(WEIGHT_TITLE)
                         .truncate()
@@ -866,7 +867,7 @@ impl Palette {
                     if window {
                         tr("Detach all")
                     } else {
-                        tr("Detach to background")
+                        tr("Detach")
                     },
                     ButtonKind::Ghost,
                     0.,
@@ -879,7 +880,7 @@ impl Palette {
                     if window {
                         tr("End temporary sessions")
                     } else {
-                        tr("Close and end")
+                        tr("Abort")
                     },
                     ButtonKind::DangerFill,
                     0.,
@@ -935,9 +936,19 @@ impl Palette {
         self.target = name;
     }
 
-    pub fn ui(&mut self, ui: &mut Ui<'_>, tabs: &[Tab], skin: Skin) -> Option<Action> {
+    pub fn ui(&mut self, ui: &mut Ui<'_>, tabs: &[Tab], settings: &Settings) -> Option<Action> {
         let page = self.page?;
-        let t = skin.tokens();
+        if page == Page::Tabs
+            && (tabs.len() != self.items.len()
+                || self
+                    .items
+                    .iter()
+                    .zip(tabs)
+                    .any(|(item, tab)| item.label != tab.label()))
+        {
+            self.populate(tabs, &settings.keybindings);
+        }
+        let t = settings.skin.tokens();
         let (w, h) = ui.window_size();
         let dialog = page.dialog();
         let panel_w = if dialog {

@@ -731,7 +731,8 @@ impl TerraTerm {
             || self.flyout.open
             || self.close_pending
             || self.restoring.is_some();
-        let cancelled = self.chrome.captured() && ui.take_key(Key::Escape);
+        let cancelled =
+            (self.chrome.captured() || self.chrome.confirming()) && ui.take_key(Key::Escape);
         if locked || cancelled || ui.input().cancel || !ui.window_focused() {
             self.chrome.cancel();
         }
@@ -797,7 +798,7 @@ impl TerraTerm {
             ui.set_title(format_args!(
                 "{}{}  ·  {} / {}  ·  {} × {}  {}  — TerraTerm",
                 activity::Label(tab.pane.activity()),
-                tab.mark.label,
+                tab.label(),
                 self.instance,
                 tab.mark.name,
                 size.cols,
@@ -863,7 +864,7 @@ impl TerraTerm {
         self.dirty |=
             self.chrome
                 .finish_drag(ui, &mut self.tabs, &mut self.groups, &self.cards, skin);
-        let picked = self.palette.ui(ui, &self.tabs, self.settings.skin);
+        let picked = self.palette.ui(ui, &self.tabs, &self.settings);
         let flown = self.flyout.ui(
             ui,
             self.settings.skin,

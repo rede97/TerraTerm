@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
-    MSGFLT_ALLOW, RegisterWindowMessageW, WM_NCDESTROY,
+    MSGFLT_ALLOW, RegisterWindowMessageW, WM_KEYUP, WM_NCDESTROY, WM_SYSKEYUP,
 };
 use windows::core::w;
 
@@ -162,6 +162,38 @@ impl Taskbar {
     }
 }
 
+#[test]
+#[ignore = "release check: Explorer progress states and attention requests"]
+fn terminal_taskbar_feedback() {
+    use crate::activity::{IDLE, alert};
+
+    let mut previous = IDLE;
+    for (kind, value, flag, percent, attention) in [
+        (Kind::Busy, 0, TBPF_INDETERMINATE, 0, false),
+        (Kind::Progress, 42, TBPF_NORMAL, 42, false),
+        (Kind::Paused, 60, TBPF_PAUSED, 60, false),
+        (Kind::Error, 75, TBPF_ERROR, 75, true),
+        (Kind::Error, 80, TBPF_ERROR, 80, false),
+        (Kind::Progress, 100, TBPF_NORMAL, 100, false),
+        (Kind::Success, 0, TBPF_NORMAL, 100, true),
+        (Kind::Failure, 0, TBPF_ERROR, 100, true),
+        (Kind::Finished, 0, TBPF_NOPROGRESS, 0, true),
+        (Kind::Idle, 0, TBPF_NOPROGRESS, 0, false),
+    ] {
+        let current = Activity { kind, value };
+        // Before HWND binding, pending_flash records a request without
+        // flashing an unrelated window on the developer's desktop.
+        let mut taskbar = Taskbar::default();
+        taskbar.set(current, alert(current, previous, false));
+        assert_eq!(taskbar.button.progress.get(), (flag, percent), "{kind:?}");
+        assert_eq!(taskbar.pending_flash, attention, "{kind:?}");
+        let mut restored = Taskbar::default();
+        restored.set(current, alert(current, IDLE, true));
+        assert!(!restored.pending_flash, "replayed {kind:?}");
+        previous = current;
+    }
+}
+
 impl Drop for Taskbar {
     fn drop(&mut self) {
         self.detach();
@@ -187,6 +219,12 @@ unsafe extern "system" fn subclass(
                 button.hwnd.take();
                 button.shell.take();
             }
+        } else if matches!(message, WM_KEYUP | WM_SYSKEYUP)
+            && wparam.0 == usize::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_MENU)
+        {
+            // CPUI redraws for Ctrl/Shift changes and key presses, but not Alt
+            // release. Refresh the stationary tab hover without polling.
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd.0, std::ptr::null(), 0);
         } else if created != 0 && message as usize == created {
             Rc::increment_strong_count(ptr);
             let button = Rc::from_raw(ptr);

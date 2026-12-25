@@ -104,6 +104,11 @@ impl Pane {
         self.terminal.screen.set_appearance(skin, colors);
     }
 
+    pub fn title(&self) -> Option<&str> {
+        let title = self.terminal.title.trim();
+        (!title.is_empty()).then_some(title)
+    }
+
     pub fn activity(&self) -> Activity {
         self.terminal.activity
     }

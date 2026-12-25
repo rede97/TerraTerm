@@ -24,6 +24,7 @@ use winc_pty::width::cells;
 /// TTerm `--tt-mono`: the chrome's monospaced face (tabs, palette rows, the
 /// profile flyout). `fonts` adds it as the first custom stack.
 pub const CHROME_MONO: FontKind = FontKind::Custom(0);
+pub const TAB_FONT: FontKind = FontKind::Custom(1);
 
 const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono.ttf");
 
@@ -52,6 +53,16 @@ pub fn fonts(names: &[String]) -> FontSet {
             }
         })
         .collect();
+    // Keep proportional UI text, then try the terminal fonts for private-use
+    // symbols. Do not change the fallback order of unrelated UI controls.
+    let title = set
+        .ui
+        .iter()
+        .chain(&set.mono)
+        .take(FONT_LIMIT)
+        .cloned()
+        .collect();
+    set.add(FontStack::proportional(title));
     // Leave cjk_language unset: glyph forms follow the user's system language,
     // independently of the language chosen for TerraTerm's menus.
     set
@@ -182,6 +193,13 @@ pub struct Layout {
     strike: f32,
 }
 
+// Both edges have already been padded. Borrow at most 10% of a row from
+// the unanchored edge, in whole device pixels, without clipping any cells.
+fn fit_rows(inner_h: f32, cell_h: f32, pad: f32) -> u16 {
+    let flex = pad.min((cell_h / 10.).floor());
+    (((inner_h + flex) / cell_h) as u16).clamp(2, 300)
+}
+
 impl Layout {
     pub fn new(ui: &Ui<'_>, viewport: Rect, settings: &Settings) -> Self {
         Self::with_fonts(
@@ -214,12 +232,12 @@ impl Layout {
         let inner_w = (viewport.w * scale).round() - pad * 2.;
         let inner_h = (viewport.h * scale).round() - pad * 2.;
         let cols = ((inner_w / cell_w) as u16).clamp(2, 500);
-        let rows = ((inner_h / cell_h) as u16).clamp(2, 300);
+        let rows = fit_rows(inner_h, cell_h, pad);
         let w = cell_w * f32::from(cols);
         let h = cell_h * f32::from(rows);
         let y = match options.alignment {
             Alignment::Top => pad,
-            Alignment::Bottom => pad + (inner_h - h).max(0.),
+            Alignment::Bottom => (pad + inner_h - h).max(0.),
         };
         Self {
             size: Size {
@@ -230,7 +248,7 @@ impl Layout {
             },
             viewport,
             grid: Rect::new(pad / scale, y / scale, w / scale, h / scale),
-            extra: if options.partial_history && y - pad < cell_h {
+            extra: if options.partial_history && y > pad && y - pad < cell_h {
                 (y - pad) / scale
             } else {
                 0.
@@ -677,6 +695,17 @@ mod tests {
     }
 
     #[test]
+    fn rounding_up_requires_both_ninety_percent_of_a_row_and_enough_padding() {
+        // A 20 px cell makes the 20.9-row boundary exact.
+        assert_eq!(fit_rows(418., 20., 2.), 21);
+        assert_eq!(fit_rows(419., 20., 1.), 21);
+        assert_eq!(fit_rows(417., 20., 10.), 20);
+        assert_eq!(fit_rows(418., 20., 1.), 20);
+        assert_eq!(fit_rows(419., 20., 0.), 20);
+        assert_eq!(fit_rows(420., 20., 0.), 21);
+    }
+
+    #[test]
     fn alignment_moves_spare_pixels_without_changing_the_pty_or_last_cell() {
         let system = cpui::FontSystem::new(&fonts(&[DEFAULT_FONT.into()])).unwrap();
         for scale in [1., 1.25, 1.5] {
@@ -690,33 +719,42 @@ mod tests {
                         TerminalLayout {
                             padding,
                             alignment,
-                            ..Default::default()
+                            partial_history: true,
                         },
                     )
                 };
                 let pad = (padding as f32 * scale).round();
                 let cell = (fit(Alignment::Top, 400.).cell_height() * scale).round();
-                let exact = 2. * pad + cell * 12.;
-                for spare in [0., 1., cell - 1.] {
-                    let h = (exact + spare) / scale;
+                let exact = 2. * pad + cell * 21.;
+                for missing in 0..=cell as u32 {
+                    let gap = missing as f32;
+                    let h = (exact - gap) / scale;
                     let top = fit(Alignment::Top, h);
                     let bottom = fit(Alignment::Bottom, h);
+                    let fits = gap <= pad && gap * 10. <= cell;
+                    let rows = if fits { 21 } else { 20 };
+                    let far_pad = pad - gap + if fits { 0. } else { cell };
                     assert_eq!(top.size, bottom.size);
-                    assert_eq!(bottom.size.rows, 12);
+                    assert_eq!(bottom.size.rows, rows);
+                    assert_eq!(bottom.size.height, (cell * f32::from(rows)) as u16);
                     assert_eq!((top.grid.y * scale).round(), pad);
-                    assert_eq!((bottom.grid.y * scale).round(), pad + spare);
-                    assert_eq!((bottom.grid.bottom() * scale).round(), exact + spare - pad);
+                    assert_eq!((top.grid.bottom() * scale).round(), exact - gap - far_pad);
+                    assert_eq!((bottom.grid.y * scale).round(), far_pad);
+                    assert_eq!((bottom.grid.bottom() * scale).round(), exact - gap - pad);
+                    if fits {
+                        assert_eq!(bottom.view(), bottom.grid);
+                    }
                     for layout in [top, bottom] {
                         let grid = layout.grid;
                         assert_eq!((grid.x * scale).round(), pad);
                         assert_eq!(layout.hit(grid.x + 1., grid.y + 1.), (0, 0));
                         assert_eq!(
                             layout.hit(grid.right() - 1., grid.bottom() - 1.),
-                            (layout.size.cols - 1, 11)
+                            (layout.size.cols - 1, rows - 1)
                         );
                         assert_eq!(
                             layout.hit(grid.x + 1., grid.bottom() - layout.cell_height() - 1.),
-                            (0, 10)
+                            (0, rows - 2)
                         );
                     }
                 }

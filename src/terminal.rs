@@ -542,6 +542,8 @@ pub struct Terminal {
     pub screen: Screen,
     pub activity: Activity,
     pub notify: bool,
+    // Transient, untrusted display text. Never part of the session bookmark.
+    pub title: String,
 }
 
 impl Drop for Terminal {
@@ -606,6 +608,7 @@ impl Terminal {
             recycle,
             activity: activity::IDLE,
             notify: false,
+            title: String::new(),
         })
     }
 
@@ -678,11 +681,22 @@ impl Terminal {
             }
         }
         if received != 0 {
-            // Never surface application-supplied notification text, copy to
-            // the clipboard or execute shell actions. Only request attention.
+            // Titles are display-only. Never surface notification bodies,
+            // copy to the clipboard or execute shell actions.
             let mut commands = false;
             for event in screen.term.take_events() {
                 match event {
+                    Event::Title(mut title) => {
+                        // Winc caps OSC titles. Keep them on one line and block
+                        // bidi overrides that could reorder the session suffix.
+                        title.retain(|c| {
+                            !c.is_control()
+                                && !matches!(c,
+                                    '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                                )
+                        });
+                        self.title = title;
+                    }
                     Event::Notify { .. } => self.notify = true,
                     Event::Command(_) => commands = true,
                     _ => {}

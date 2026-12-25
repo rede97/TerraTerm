@@ -76,6 +76,7 @@ impl Panel {
 enum Setting {
     Language,
     Restore,
+    InlineTabConfirm,
     History,
     Ime,
     Skin,
@@ -119,9 +120,10 @@ fn segments<V: PartialEq, const N: usize>(
 }
 
 impl Setting {
-    const ALL: [Setting; 19] = [
+    const ALL: [Setting; 20] = [
         Setting::Language,
         Setting::Restore,
+        Setting::InlineTabConfirm,
         Setting::History,
         Setting::Ime,
         Setting::Skin,
@@ -143,7 +145,9 @@ impl Setting {
 
     fn panel(self) -> Panel {
         match self {
-            Self::Language | Self::Restore | Self::History | Self::Ime => Panel::General,
+            Self::Language | Self::Restore | Self::InlineTabConfirm | Self::History | Self::Ime => {
+                Panel::General
+            }
             Self::Skin
             | Self::UiFontSize
             | Self::Fonts
@@ -165,7 +169,7 @@ impl Setting {
     fn group(self) -> &'static str {
         match self {
             Self::Language => tr("Language"),
-            Self::Restore | Self::History => tr("Session"),
+            Self::Restore | Self::InlineTabConfirm | Self::History => tr("Session"),
             Self::Ime => tr("Input method"),
             Self::Skin | Self::UiFontSize => tr("Interface"),
             Self::Fonts | Self::Size => tr("Terminal font"),
@@ -185,6 +189,7 @@ impl Setting {
         match self {
             Self::Language => tr("Interface language"),
             Self::Restore => tr("Reconnect tabs on startup"),
+            Self::InlineTabConfirm => tr("Inline tab confirmation"),
             Self::History => tr("New session history"),
             Self::Ime => tr("Input method position"),
             Self::Skin => tr("Interface skin"),
@@ -192,8 +197,8 @@ impl Setting {
             Self::Fonts => tr("Font family"),
             Self::Size => tr("Terminal font size"),
             Self::Padding => tr("Padding"),
-            Self::Alignment => tr("Vertical alignment"),
-            Self::PartialHistory => tr("Show partial history row"),
+            Self::Alignment => tr("Terminal alignment"),
+            Self::PartialHistory => tr("Fill top gap"),
             Self::DefaultProfile => tr("Default terminal for new tabs"),
             Self::Port => tr("Device"),
             Self::Baud => tr("Baud rate"),
@@ -211,6 +216,7 @@ impl Setting {
             Self::Restore => {
                 tr("Only regular tabs left open when you close the window reconnect. Temporary and manually detached tabs are excluded.")
             }
+            Self::InlineTabConfirm => tr("Click × to show Detach and Abort on the tab instead of opening a dialog."),
             Self::History => tr("How much scrollback each new session keeps, in MiB."),
             Self::Ime => tr("The candidate window follows the terminal cursor, or stays in the bottom left."),
             Self::Skin => tr("Applies to settings, menus, the command palette and the tab bar."),
@@ -220,7 +226,7 @@ impl Setting {
             Self::Padding => tr("Space on all four sides of the terminal, in pixels (0–10)."),
             Self::Alignment => tr("Keep the first or last row flush with the padding."),
             Self::PartialHistory => {
-                tr("When bottom-aligned, show the previous line in the gap above the grid. Excludes full-screen apps.")
+                tr("When bottom-aligned, fill the gap above the first row with scrollback.")
             }
             Self::DefaultProfile => tr("Used by the + button and the command palette."),
             Self::Port => tr("The port a new serial terminal starts with."),
@@ -241,6 +247,7 @@ impl Setting {
         match self {
             Self::Language => "language",
             Self::Restore => "restore",
+            Self::InlineTabConfirm => "inline-tab-confirm",
             Self::History => "history",
             Self::Ime => "ime",
             Self::Skin => "skin",
@@ -315,6 +322,7 @@ impl Page {
         match setting {
             Setting::Language => d.language != s.language,
             Setting::Restore => d.restore != s.restore,
+            Setting::InlineTabConfirm => d.inline_tab_confirm != s.inline_tab_confirm,
             Setting::History => d.history_mib != s.history_mib,
             Setting::Ime => d.ime != s.ime,
             Setting::Skin => d.skin != s.skin,
@@ -343,6 +351,7 @@ impl Page {
         match setting {
             Setting::Language => d.language = s.language,
             Setting::Restore => d.restore = s.restore,
+            Setting::InlineTabConfirm => d.inline_tab_confirm = s.inline_tab_confirm,
             Setting::History => d.history_mib = s.history_mib,
             Setting::Ime => d.ime = s.ime,
             Setting::Skin => d.skin = s.skin,
@@ -550,6 +559,7 @@ impl Page {
                 kit::switch(ui, t, &mut d.terminal_layout.partial_history, key)
             }
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
+            Setting::InlineTabConfirm => kit::switch(ui, t, &mut d.inline_tab_confirm, key),
             Setting::History => kit::stepper(ui, t, &mut d.history_mib, 0..=64, key),
             Setting::Ime => kit::select(
                 ui,

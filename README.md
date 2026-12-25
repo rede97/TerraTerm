@@ -68,10 +68,12 @@ Try it in Command Prompt: run `set TERRA_DEMO=hello`, close the **window** rathe
 | --- | --- | --- |
 | Close the window with regular tabs open | Keeps running in the background | By default, TerraTerm reconnects and restores the tab order and active tab. |
 | Press `Ctrl+]` or choose **Detach** | Keeps running in the background | Reconnect manually from the session list. |
-| Click a tab's `×` and choose **Close and end** | Terminates | The tab stays closed. |
+| Click a tab's `×` and choose **Abort** | Terminates | The tab stays closed. |
 | Close a window with temporary tabs | Choose whether to end temporary sessions or detach all sessions. | Temporary tabs never reopen automatically. |
 
 To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. TerraTerm only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
+
+Enable **Settings → General → Inline tab confirmation** to replace the tab’s close dialog with two buttons: **Detach** on the left and **Abort** in red at the original ×. Press `Esc` or click elsewhere to cancel. In either mode, `Alt`-click × to abort immediately or `Ctrl`-click × to detach. Change or unbind these modifiers in **Settings → Shortcuts**.
 
 **Arrange your tabs:** Drag tabs horizontally to reorder them. `Ctrl`-click individual tabs or `Shift`-click a range to move several at once. Press `Esc` to cancel a drag. Split panes are temporarily disabled. Existing sessions reopen as tabs in a single pane.
 
@@ -83,7 +85,9 @@ In **Settings → Appearance**, **Interface font size** changes tabs, menus and 
 
 Under **Terminal layout**, set padding on all four sides from 0 to 10 px (default 2). **Bottom** keeps the last row near the bottom edge and puts any space too small for a row at the top. **Top** does the reverse. Switching alignment does not change the row count.
 
-With **Bottom** alignment, enable **Show partial history row** to fill the gap above the grid with the bottom of the previous line. A window that fits 20½ rows still reports 20 rows. Without history or on the alternate screen (e.g. Vim or btop), the gap stays empty and the grid remains bottom-aligned.
+If the next row is short by at most 10% of its height, TerraTerm uses the opposite edge’s padding to fit it. For example, 20.9 rows become 21 only if the padding can cover the difference. **Top** borrows from the bottom, **Bottom** from the top. Columns are unaffected.
+
+Set **Terminal alignment** to **Bottom** and enable **Fill top gap** to show the bottom of the previous line above the grid. A window that fits 20½ rows still reports 20 rows. Without history or on the alternate screen (e.g. Vim or btop), the gap stays empty and the grid remains bottom-aligned.
 
 Open **Settings → Appearance → Font family**. Click a font to add or remove it, then drag the selected fonts into priority order. The first font sets the grid. TerraTerm tries the others for missing glyphs, then uses CPUI's platform fallbacks. The preview uses the terminal renderer. **Apply** updates open tabs without restarting their processes.
 
@@ -135,6 +139,29 @@ cargo build --locked --release --bins
 ```
 
 To run the release build, copy the persistent host and its license into `target\release\` as well. To create a portable x64 package, run the [packaging script](tools/package.sh) in Git Bash. Pass it the **standalone host archive** `reconsole-tty-windows-x64.zip` from a trusted build and its SHA-256 digest, not the full portable package used above. The script writes the package to `target/dist/`.
+
+### Optional terminal release checks
+
+On a Windows desktop, install [Bun](https://bun.sh/) and build TerraTerm with the persistent host alongside it. No `bun install` is needed. These checks are opt-in; the portable package includes neither Bun nor the fixtures.
+
+```powershell
+bun tools/terminal/check.js
+bun tools/terminal/check.js --visual
+bun tools/terminal/check.js --system
+cargo test --locked --lib terminal_taskbar_feedback -- --ignored
+```
+
+The Bun driver defaults to `target\release\terraterm.exe`. Pass `--debug` or `--exe "path\to\terraterm.exe"` to test another build. Keep the isolated test window visible and unobstructed. It runs the Bun demo as a temporary tab via OpenConsole and checks window titles, tab progress colors and widths, clearing, and moving gostty frames. The Rust check verifies Explorer progress flags and attention decisions, not the shell's actual pixels.
+
+In `--visual`, use `A` for gostty, `Space` to pause/resume, `N` to advance, `R` to restart and `Q` to exit. Keys `0`–`7` hold idle, progress, error, busy, paused, success, failure and finished respectively. Leave it playing and switch to another window to check taskbar flashes.
+
+Press `T` to cycle through OSC 0 and OSC 2 titles: Chinese text, two Nerd Font icons with the same label, and reset. The automatic check also verifies the title while progress is active. Tab titles are temporary and never rename the saved profile or session.
+
+Progress uses OSC 9;4. OSC 133 completion clears the tab's progress and updates the title. Success fills the taskbar with the system's normal progress color, failure fills it red, and completion without an exit code clears it. A full progress bar alone is not a completion alert.
+
+`--system` opens the ReConsole system monitor. Resize it to check the borders, live metrics, wave animation, mixed-width text and Nerd Font glyphs. Press `Q` or `Ctrl+C` to exit. Only the test instance adds `JetBrainsMono NFM` and `Symbols Nerd Font Mono` as fallbacks. Without either font installed, icons may appear as boxes.
+
+For Linux, macOS or Windows, `bun tools/terminal/check.js --portable` checks four grid sizes without a GUI or native host. Run `bun tools/terminal/system-tui.ts` or `bun tools/terminal/demo.js` directly in an existing terminal. For one frame, use `bun tools/terminal/system-tui.ts --once --cols 80 --rows 24`. These portable checks exercise the scripts, not a Linux or macOS build of TerraTerm.
 
 ### CPU rendering diagnostics
 

@@ -6,7 +6,7 @@ use super::{
     SETTINGS_BUTTON_W, SETTINGS_CONTROL_H, SETTINGS_INSET, SETTINGS_PAD, SETTINGS_ROW, Tokens,
     WEIGHT_TITLE, kit, tr,
 };
-use crate::keymap::{Command, Keymap};
+use crate::keymap::{ClickKey, Command, Keymap, TabClick};
 use cpui::{Key, KeyCode, Mods, Shortcut, Style, Ui};
 
 const RESET_SIZE: f32 = 24.;
@@ -55,7 +55,32 @@ fn binding(map: &Keymap, command: Command) -> &str {
     }
 }
 
-fn matches(map: &Keymap, command: Command, query: &str) -> bool {
+#[derive(Clone, Copy, Hash)]
+enum Row {
+    Key(Command),
+    Click(TabClick),
+}
+
+impl Row {
+    fn all() -> [Self; Command::ALL.len() + TabClick::ALL.len()] {
+        std::array::from_fn(|i| {
+            if i < Command::ALL.len() {
+                Self::Key(Command::ALL[i])
+            } else {
+                Self::Click(TabClick::ALL[i - Command::ALL.len()])
+            }
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Key(cmd) => cmd.label(),
+            Self::Click(action) => action.label(),
+        }
+    }
+}
+
+fn matches(map: &Keymap, row: Row, query: &str) -> bool {
     // The Latin text in both catalogs and all key names are ASCII. Match
     // each term independently, without allocating lowercase copies per row.
     query.split_whitespace().all(|word| {
@@ -64,7 +89,11 @@ fn matches(map: &Keymap, command: Command, query: &str) -> bool {
                 .windows(word.len())
                 .any(|part| part.eq_ignore_ascii_case(word.as_bytes()))
         };
-        contains(command.label()) || contains(binding(map, command))
+        contains(row.label())
+            || contains(match row {
+                Row::Key(cmd) => binding(map, cmd),
+                Row::Click(action) => map.click_key(action).label(),
+            })
     })
 }
 
@@ -73,9 +102,9 @@ impl Page {
     pub(super) fn shortcut_matches(&mut self, ui: &mut Ui<'_>, t: &Tokens, query: &str) -> bool {
         let title = Panel::Shortcuts.label();
         let whole = title.to_lowercase().contains(query);
-        let count = Command::ALL
+        let count = Row::all()
             .into_iter()
-            .filter(|&command| whole || matches(&self.draft.keybindings, command, query))
+            .filter(|&row| whole || matches(&self.draft.keybindings, row, query))
             .count();
         if count == 0 {
             return false;
@@ -255,9 +284,12 @@ impl Editor {
                     .truncate()
                     .text_size(FS_CTRL)
                     .text_color(if conflict.is_some() { t.bad } else { t.muted });
-                let modified = Command::ALL
+                let modified = TabClick::ALL
                     .into_iter()
-                    .any(|cmd| map.get(cmd) != cmd.default_key());
+                    .any(|a| map.click_key(a) != a.default_key())
+                    || Command::ALL
+                        .into_iter()
+                        .any(|cmd| map.get(cmd) != cmd.default_key());
                 modified
                     && kit::button(
                         ui,
@@ -280,13 +312,13 @@ impl Editor {
         conflict: bool,
     ) -> bool {
         let mut changed = false;
-        let mut rows = Command::ALL;
+        let mut rows = Row::all();
         let mut count = rows.len();
         if !self.query.trim().is_empty() {
             count = 0;
-            for command in Command::ALL {
-                if matches(map, command, &self.query) {
-                    rows[count] = command;
+            for row in rows {
+                if matches(map, row, &self.query) {
+                    rows[count] = row;
                     count += 1;
                 }
             }
@@ -319,22 +351,43 @@ impl Editor {
         ui: &mut Ui<'_>,
         t: &Tokens,
         map: &mut Keymap,
-        command: Command,
+        row: Row,
         conflict: bool,
     ) -> bool {
-        let modified = map.get(command) != command.default_key();
-        let edit = self.edit.filter(|edit| edit.command == command);
         ui.row()
             .fill()
             .px(SETTINGS_INSET)
             .gap(GAP)
             .items_center()
             .children(|ui| {
-                ui.text(command.label())
+                ui.text(row.label())
                     .w_fill()
                     .truncate()
                     .text_size(FS_BODY)
                     .text_color(t.text);
+                let command = match row {
+                    Row::Click(action) => {
+                        let mut key = map.click_key(action);
+                        let changed = kit::select(ui, &mut key, &ClickKey::options(), 154.);
+                        if reset_button(ui, t, map.click_key(action) != action.default_key()) {
+                            key = action.default_key();
+                        } else if !changed {
+                            return false;
+                        }
+                        if let Err(other) = map.set_click(action, key) {
+                            ui.toast(format_args!(
+                                "{} {}",
+                                tr("Already assigned to:"),
+                                other.label()
+                            ))
+                            .danger();
+                            return false;
+                        }
+                        return true;
+                    }
+                    Row::Key(command) => command,
+                };
+                let edit = self.edit.filter(|edit| edit.command == command);
                 let (_, hit) =
                     kit::interactive(ui, Style::row().h(SETTINGS_CONTROL_H), |ui, over| {
                         let stroke = if edit.is_some() && conflict {
@@ -381,26 +434,10 @@ impl Editor {
                     });
                     ui.request_repaint();
                 }
-                let slot = Style::row()
-                    .size(RESET_SIZE, RESET_SIZE)
-                    .items_center()
-                    .justify_center();
-                if !modified {
-                    ui.row().style(slot).children(|_| {});
-                    return false;
-                }
-                let (_, reset) = kit::interactive(ui, slot, |ui, over| {
-                    ui.icon(Icon::RotateCcw).size(14.).text_color(if over {
-                        t.accent
-                    } else {
-                        t.muted
-                    });
-                });
-                ui.tooltip(&reset, tr("Restore default"));
-                if !reset.clicked() {
-                    return false;
-                }
                 let default = command.default_key();
+                if !reset_button(ui, t, map.get(command) != default) {
+                    return false;
+                }
                 if let Some(key) = default
                     && map.conflict(command, key).is_some()
                 {
@@ -414,4 +451,22 @@ impl Editor {
                 map.set(command, default)
             })
     }
+}
+
+fn reset_button(ui: &mut Ui<'_>, t: &Tokens, modified: bool) -> bool {
+    let slot = Style::row()
+        .size(RESET_SIZE, RESET_SIZE)
+        .items_center()
+        .justify_center();
+    if !modified {
+        ui.row().style(slot).children(|_| {});
+        return false;
+    }
+    let (_, reset) = kit::interactive(ui, slot, |ui, over| {
+        ui.icon(Icon::RotateCcw)
+            .size(14.)
+            .text_color(if over { t.accent } else { t.muted });
+    });
+    ui.tooltip(&reset, tr("Restore default"));
+    reset.clicked()
 }

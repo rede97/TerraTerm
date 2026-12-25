@@ -70,26 +70,126 @@ impl Binding {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TabClick {
+    Abort,
+    Detach,
+}
+
+impl TabClick {
+    pub const ALL: [Self; 2] = [Self::Abort, Self::Detach];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Abort => "tterm.abortOnTabClose",
+            Self::Detach => "tterm.detachOnTabClose",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Abort => tr("Abort · Click tab ×"),
+            Self::Detach => tr("Detach · Click tab ×"),
+        }
+    }
+
+    pub fn default_key(self) -> ClickKey {
+        match self {
+            Self::Abort => ClickKey::new(false, true, false),
+            Self::Detach => ClickKey::new(true, false, false),
+        }
+    }
+}
+
+// Unlike a keyboard shortcut, a click binds only the exact held modifiers.
+// Zero unbinds a gesture; plain clicks must always ask before ending a process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClickKey(u8);
+
+impl ClickKey {
+    pub const UNBOUND: Self = Self(0);
+    const NAMES: [&'static str; 8] = [
+        "",
+        "Ctrl",
+        "Alt",
+        "Ctrl+Alt",
+        "Shift",
+        "Ctrl+Shift",
+        "Alt+Shift",
+        "Ctrl+Alt+Shift",
+    ];
+
+    pub fn new(ctrl: bool, alt: bool, shift: bool) -> Self {
+        Self(ctrl as u8 | (alt as u8) << 1 | (shift as u8) << 2)
+    }
+
+    fn name(self) -> &'static str {
+        Self::NAMES[self.0 as usize]
+    }
+
+    pub fn label(self) -> &'static str {
+        if self == Self::UNBOUND {
+            tr("Unbound")
+        } else {
+            self.name()
+        }
+    }
+
+    pub fn options() -> [(Self, &'static str); Self::NAMES.len()] {
+        std::array::from_fn(|i| {
+            let key = Self(i as u8);
+            (key, key.label())
+        })
+    }
+}
+
 // Settings drafts share the displayed labels until an edit. Neither drawing nor
 // dispatch needs to parse or format keys.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Keymap(Arc<[Binding; Command::ALL.len()]>);
+pub struct Keymap {
+    keys: Arc<[Binding; Command::ALL.len()]>,
+    clicks: [ClickKey; TabClick::ALL.len()],
+}
 
 impl Default for Keymap {
     fn default() -> Self {
-        Self(Arc::new(
-            Command::ALL.map(|c| Binding::new(c.default_key())),
-        ))
+        Self {
+            keys: Arc::new(Command::ALL.map(|c| Binding::new(c.default_key()))),
+            clicks: TabClick::ALL.map(TabClick::default_key),
+        }
     }
 }
 
 impl Keymap {
+    pub fn click_key(&self, action: TabClick) -> ClickKey {
+        self.clicks[action as usize]
+    }
+
+    pub fn tab_click(&self, key: ClickKey) -> Option<TabClick> {
+        if key == ClickKey::UNBOUND {
+            return None;
+        }
+        TabClick::ALL
+            .into_iter()
+            .find(|&a| self.click_key(a) == key)
+    }
+
+    pub fn set_click(&mut self, action: TabClick, key: ClickKey) -> Result<(), TabClick> {
+        if let Some(other) = self.tab_click(key)
+            && other != action
+        {
+            return Err(other);
+        }
+        self.clicks[action as usize] = key;
+        Ok(())
+    }
+
     pub fn get(&self, command: Command) -> Option<Shortcut> {
-        self.0[command as usize].key
+        self.keys[command as usize].key
     }
 
     pub fn label(&self, command: Command) -> &str {
-        &self.0[command as usize].label
+        &self.keys[command as usize].label
     }
 
     pub fn conflict(&self, command: Command, key: Shortcut) -> Option<Command> {
@@ -133,7 +233,7 @@ impl Keymap {
         {
             return false;
         }
-        Arc::make_mut(&mut self.0)[command as usize] = Binding::new(key);
+        Arc::make_mut(&mut self.keys)[command as usize] = Binding::new(key);
         true
     }
 
@@ -156,6 +256,12 @@ impl Serialize for Keymap {
             if self.get(command) != command.default_key() {
                 // An empty string explicitly unbinds an inherited shortcut.
                 overrides.serialize_entry(command.id(), self.label(command))?;
+            }
+        }
+        for action in TabClick::ALL {
+            let key = self.click_key(action);
+            if key != action.default_key() {
+                overrides.serialize_entry(action.id(), key.name())?;
             }
         }
         overrides.end()
@@ -184,6 +290,19 @@ impl<'de> Deserialize<'de> for Keymap {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let values = serde_json::Value::deserialize(deserializer)?;
         let mut map = Self::default();
+        for action in TabClick::ALL {
+            if let Some(text) = values.get(action.id()).and_then(|v| v.as_str())
+                && let Some(i) = ClickKey::NAMES
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(text))
+            {
+                map.clicks[action as usize] = ClickKey(i as u8);
+            }
+        }
+        // A malformed duplicate must never turn a detach gesture into an abort.
+        if map.click_key(TabClick::Abort) == map.click_key(TabClick::Detach) {
+            map.clicks[TabClick::Abort as usize] = ClickKey::UNBOUND;
+        }
         for command in Command::ALL {
             let Some(text) = values.get(command.id()).and_then(|v| v.as_str()) else {
                 continue;
@@ -195,7 +314,7 @@ impl<'de> Deserialize<'de> for Keymap {
             } else {
                 continue;
             };
-            Arc::make_mut(&mut map.0)[command as usize] = Binding::new(key);
+            Arc::make_mut(&mut map.keys)[command as usize] = Binding::new(key);
         }
         // Resolve only after all moves, so swaps and unbind/reassign work in any
         // JSON order. An inherited default wins; otherwise keep the earlier row.
@@ -205,7 +324,7 @@ impl<'de> Deserialize<'de> for Keymap {
                 Some(key) != command.default_key() && map.conflict(command, key).is_some()
             })
         }) {
-            Arc::make_mut(&mut map.0)[command as usize] = Binding::new(command.default_key());
+            Arc::make_mut(&mut map.keys)[command as usize] = Binding::new(command.default_key());
         }
         Ok(map)
     }
@@ -215,6 +334,29 @@ impl<'de> Deserialize<'de> for Keymap {
 mod tests {
     use super::{Command::*, *};
     use serde_json::json;
+
+    #[test]
+    fn tab_close_gestures_require_exact_modifiers_and_never_steal_detach() {
+        use TabClick::{Abort, Detach};
+        let mut map = Keymap::default();
+        let alt = ClickKey::new(false, true, false);
+        let ctrl = ClickKey::new(true, false, false);
+        let both = ClickKey::new(true, true, false);
+        assert_eq!(map.tab_click(alt), Some(Abort));
+        assert_eq!(map.tab_click(ctrl), Some(Detach));
+        assert_eq!(map.tab_click(both), None);
+        assert_eq!(map.set_click(Abort, ctrl), Err(Detach));
+        map.set_click(Abort, ClickKey::UNBOUND).unwrap();
+        map.set_click(Detach, both).unwrap();
+        let restored: Keymap = serde_json::from_value(serde_json::to_value(map).unwrap()).unwrap();
+        assert_eq!(restored.tab_click(ClickKey::UNBOUND), None);
+        assert_eq!(restored.tab_click(alt), None);
+        assert_eq!(restored.tab_click(ctrl), None);
+        assert_eq!(restored.tab_click(both), Some(Detach));
+        let duplicate: Keymap =
+            serde_json::from_value(json!({"tterm.abortOnTabClose":"Ctrl"})).unwrap();
+        assert_eq!(duplicate.tab_click(ctrl), Some(Detach));
+    }
 
     #[test]
     fn moving_a_default_survives_reload_and_blocks_a_conflicting_reset() {

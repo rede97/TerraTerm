@@ -21,6 +21,10 @@ struct Tab {
 }
 
 impl Tab {
+    fn label(&self) -> &str {
+        self.pane.title().unwrap_or(&self.mark.label)
+    }
+
     fn temporary(&self) -> bool {
         self.mark.temporary()
     }
