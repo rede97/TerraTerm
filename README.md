@@ -1,20 +1,22 @@
 <div align="center">
   <h1><img src="assets/banner.png" alt="TerraTerm — One Terminal. Every Environment." width="100%"></h1>
 
-  **Windows 原生终端。关掉窗口，回来继续。**
+  **English** · [简体中文](README_CN.md)
 
-  [快速开始](#快速开始) · [会话与分栏](#会话与分栏) · [快捷键](#快捷键) · [命令行](#命令行) · [构建与打包](#构建与打包)
+  **A native Windows terminal that keeps your sessions running after you close the window.**
+
+  [Quick start](#quick-start) · [Sessions and split panes](#sessions-and-split-panes) · [Keyboard shortcuts](#keyboard-shortcuts) · [Command line](#command-line) · [Build and package](#build-and-package)
 </div>
 
-TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 绘制，终端进程由 [ReConsole](https://github.com/rede97/ReConsole) 独立托管。你可以在一栏跑构建，在另一栏看日志，关掉窗口后再连回原来的进程。
+TerraTerm brings local shells, SSH connections, and serial consoles into one workspace. Run a build in one pane, watch the logs in another, and reconnect to the same processes when you return. The interface uses Rust and [CPUI](https://github.com/DEEIX-AI/cpui). [ReConsole](https://github.com/rede97/ReConsole) hosts the terminal sessions independently of the window.
 
-- **本地终端**：发现已安装的 PowerShell、WSL、Git Bash 等 Shell，读取 Windows Terminal 配置，也能自定义命令和工作目录。
-- **远程与设备**：通过 Windows OpenSSH 连接 `~/.ssh/config` 中的主机，或直接输入地址。串口支持终端、日志和 AT 指令模式。
-- **界面与输入**：提供中英文界面、Cursor Mono 和 VS Code Dark 两套主题，支持字体回退顺序、实时预览和中文输入法候选窗定位。
+- **Local shells:** Discover installed shells such as PowerShell, WSL, and Git Bash. Import Windows Terminal profiles or define your own commands and working directories.
+- **SSH and serial:** Use Windows OpenSSH to connect to a host from `~/.ssh/config` or enter an address directly. Serial connections support terminal, log, and AT command modes.
+- **Appearance and input:** Switch between English and Simplified Chinese, choose Cursor Mono or VS Code Dark, preview your font fallback order, and adjust the position of the Chinese IME candidate window.
 
-## 快速开始
+## Quick start
 
-当前版本面向 **Windows x64**，从源码构建。需要 Git、Rust stable（MSVC 工具链）和 Visual Studio 的「使用 C++ 的桌面开发」组件。以下命令在 PowerShell 中运行。
+The current version targets **Windows x64**. To build from source, install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop development with C++** workload. Run the following commands in PowerShell:
 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
@@ -22,79 +24,81 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-Cargo 会获取固定版本的 ReConsole SDK，但**不会构建终端宿主**。将 ReConsole 提供的持久版 `OpenConsole.exe` 和 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe`、`terraterm-serial.exe` 同目录。不要使用 Windows 系统自带的同名文件，也不要替换系统文件。
+Cargo fetches a pinned version of the ReConsole SDK, but **it does not build the terminal host**. Copy ReConsole's persistent `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\`, alongside `terraterm.exe` and `terraterm-serial.exe`. Do not use the executable of the same name that ships with Windows or replace any system files.
 
 <details>
-<summary>还没有 OpenConsole.exe？从 ReConsole 获取</summary>
+<summary>Need OpenConsole.exe? Get the persistent host from ReConsole</summary>
 
-如果已安装并登录 [GitHub CLI](https://cli.github.com/)，可以从 [ReConsole 的 Windows 构建](https://github.com/rede97/ReConsole/actions/runs/51327690529) 下载 x64 便携包，校验后只解出宿主和许可：
+If you're signed in to the [GitHub CLI](https://cli.github.com/), download the x64 portable package from this [ReConsole Windows build](https://github.com/rede97/ReConsole/actions/runs/51327690529). The following commands verify the archive and extract only the host and its license:
 
 ```powershell
 gh run download 51327690529 -R rede97/ReConsole -n windows-x64 -D target\reconsole
 $zip = 'target\reconsole\reconsole-windows-x64.zip'
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'E3D37E32452C09D0AED0A9D32BC66A9617E3520F0B83ACBC232C5761E3F7048E') {
-    throw 'ReConsole 便携包校验失败'
+    throw 'ReConsole portable package checksum mismatch'
 }
 tar.exe -xf $zip -C target\debug OpenConsole.exe LICENSE-Microsoft-Terminal
 ```
 
-Actions 构建产物有保留期限。如果链接已过期，可从 [ReConsole Releases](https://github.com/rede97/ReConsole/releases) 获取匹配架构的完整便携包，或按 [Windows 宿主构建说明](https://github.com/rede97/ReConsole/tree/6126245e4bfa84cc4566eb6ff5052e6c61308f7a/hosts/reconsole-tty-windows) 从源码构建。
+GitHub Actions artifacts expire. If this build is no longer available, look for a matching portable package on [ReConsole Releases](https://github.com/rede97/ReConsole/releases) or follow the [Windows host build instructions](https://github.com/rede97/ReConsole/tree/6126245e4bfa84cc4566eb6ff5052e6c61308f7a/hosts/reconsole-tty-windows).
 
 </details>
+
+Start TerraTerm:
 
 ```powershell
 .\target\debug\terraterm.exe
 ```
 
-首次启动默认打开命令提示符。点顶栏 `+` 新建默认终端，点旁边的下拉箭头选择其他 Shell、SSH 或串口。按 `Ctrl+,` 可以修改默认终端。
+TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow next to it to choose a shell, SSH host, or serial port. Press `Ctrl+,` to change the default terminal.
 
-## 会话与分栏
+## Sessions and split panes
 
-想试试持久会话？在默认命令提示符里执行 `set TERRA_DEMO=hello`，直接关闭**窗口**，再打开 TerraTerm，执行 `echo %TERRA_DEMO%`。如果看到 `hello`，就连回了刚才的进程。
+Try it in Command Prompt: run `set TERRA_DEMO=hello`, close the **window** rather than the tab, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
 
-| 操作 | 进程 | 下次启动 |
+| Action | What happens to the process | Next launch |
 | --- | --- | --- |
-| 关闭窗口，保留普通标签 | 留在后台 | 默认自动重连，并恢复标签顺序、分栏比例和活动标签 |
-| 按 `Ctrl+]` 或选择「分离到后台」 | 留在后台 | 不自动打开，可从会话列表手动重连 |
-| 点标签 `×`，选择「关闭并终止」 | 终止 | 不恢复 |
-| 关闭含临时标签的窗口 | 询问是终止临时会话还是全部分离 | 临时标签不自动恢复 |
+| Close the window with regular tabs open | Keeps running in the background | By default, TerraTerm reconnects and restores the tab order, pane widths, and active tabs. |
+| Press `Ctrl+]` or choose **Detach** | Keeps running in the background | Reconnect manually from the session list. |
+| Click a tab's `×` and choose **Close and end** | Terminates | The tab stays closed. |
+| Close a window with temporary tabs | Choose whether to end temporary sessions or detach all sessions. | Temporary tabs never reopen automatically. |
 
-自动重连可以在「设置 → 通用」关闭。它只连接仍在运行、身份匹配且未被其他窗口占用的会话，不重新执行已退出的命令，也不能让进程跨系统重启存活。
+To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. TerraTerm only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
 
-**分栏操作**：横向拖动标签调整顺序。按 `Ctrl` 点选多个标签，或按 `Shift` 选择连续范围，再一起拖动。拖到终端左右边缘新建一栏，拖到另一栏中间合并。拖动分隔线调宽度，双击恢复等宽，`Esc` 取消拖动。
+**Arrange your workspace:** Drag tabs horizontally to reorder them. `Ctrl`-click individual tabs or `Shift`-click a range to move several at once. Drop a tab on the left or right edge of a terminal to create a pane, or in the middle of another pane to join it. Drag a divider to resize adjacent panes, double-click it to equalize their widths, or press `Esc` to cancel a drag.
 
-## 快捷键
+## Keyboard shortcuts
 
-| 快捷键 | 操作 |
+| Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+P` | 打开命令面板 |
-| `Ctrl+T` | 选择新终端类型 |
-| `Ctrl+P` / `Ctrl+Tab` | 按名称或序号切换标签 / 切回最近使用的标签 |
-| `Ctrl+Shift+R` | 查看和重连 ReConsole 会话 |
-| `Ctrl+Shift+F` | 查找终端内容 |
-| `Ctrl+W` / `Ctrl+]` | 选择终止或分离 / 直接分离 |
-| `Ctrl+,` | 打开独立设置窗口 |
-| `F11` / `Shift+F11` | 全屏 / 禅模式 |
+| `Ctrl+Shift+P` | Open the command palette |
+| `Ctrl+T` | Choose a terminal type |
+| `Ctrl+P` / `Ctrl+Tab` | Find a tab by name or number / return to the previous tab |
+| `Ctrl+Shift+R` | List and reconnect to ReConsole sessions |
+| `Ctrl+Shift+F` | Find text in the terminal |
+| `Ctrl+W` / `Ctrl+]` | Choose whether to end or detach / detach immediately |
+| `Ctrl+,` | Open the settings window |
+| `F11` / `Shift+F11` | Toggle full screen / Zen mode |
 
-## 命令行
+## Command line
 
-在 `terraterm.exe` 所在目录运行：
+Run these examples from the directory containing `terraterm.exe`:
 
 ```powershell
-.\terraterm.exe                         # 恢复上次工作区
-.\terraterm.exe --new                   # 跳过恢复，新开默认终端
-.\terraterm.exe --cwd C:\Windows        # 在指定目录启动
-.\terraterm.exe --instance work         # 使用独立的会话命名空间
-.\terraterm.exe --attach build          # 连接已有的 build 会话
+.\terraterm.exe                         # Restore the last workspace
+.\terraterm.exe --new                   # Skip restore and open the default terminal
+.\terraterm.exe --cwd C:\Windows        # Start in a specific directory
+.\terraterm.exe --instance work         # Use a separate session namespace
+.\terraterm.exe --attach build          # Attach to an existing session named build
 .\terraterm.exe -- powershell.exe -NoLogo
 .\terraterm.exe --ssh user@example.com
 ```
 
-`-- PROGRAM ...` 和 `--ssh` 创建临时标签。临时只表示不自动恢复，**不表示不留记录**。ReConsole 会保存启动参数，请勿把密码、令牌或私钥内容写入命令行。SSH 认证交给 OpenSSH 处理。
+`-- PROGRAM ...` and `--ssh` create temporary tabs. **Temporary means no automatic reconnection, not private execution.** ReConsole stores launch arguments. Keep passwords, tokens, and private key material out of command lines. Let OpenSSH handle SSH authentication.
 
-设置与窗口布局保存在 `%LOCALAPPDATA%\TerraTerm\`。界面中的更新选项尚未启用。
+TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`. Update controls are not yet enabled.
 
-## 构建与打包
+## Build and package
 
 ```powershell
 cargo check --locked --all-targets
@@ -102,10 +106,10 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-运行 Release 版本时，同样把持久宿主和许可放入 `target\release\`。制作 x64 便携包时，在 Git Bash 中使用 [打包脚本](tools/package.sh)，传入来自可信构建的**独立宿主包** `reconsole-tty-windows-x64.zip` 及其 SHA-256，而不是上面提到的完整便携包。产物位于 `target/dist/`。
+To run the release build, copy the persistent host and its license into `target\release\` as well. To create a portable x64 package, run the [packaging script](tools/package.sh) in Git Bash. Pass it the **standalone host archive** `reconsole-tty-windows-x64.zip` from a trusted build and its SHA-256 digest, not the full portable package used above. The script writes the package to `target/dist/`.
 
-## 致谢与许可
+## Credits and license
 
-TerraTerm 延续 [TTerm](https://github.com/rede97/tterm) 的界面设计，基于 [ConView](https://github.com/rede97/conview) 的终端视图，并借鉴 [WinC](https://github.com/DEEIX-AI/Winc) 的渲染、标签与分栏交互。
+TerraTerm carries forward [TTerm](https://github.com/rede97/tterm)'s interface design. Its terminal view builds on [ConView](https://github.com/rede97/conview), and its rendering, tabs, and split panes draw on [WinC](https://github.com/DEEIX-AI/Winc).
 
-项目采用 [GPL-3.0-or-later](LICENSE)。第三方代码与许可见 [NOTICE](NOTICE)、[TTerm 许可](LICENSE-TTerm) 和 [Apache-2.0](LICENSE-Apache-2.0)。重新分发 `OpenConsole.exe` 时须一并保留微软许可。
+TerraTerm is licensed under [GPL-3.0-or-later](LICENSE). See [NOTICE](NOTICE), the [TTerm license](LICENSE-TTerm), and [Apache-2.0](LICENSE-Apache-2.0) for third-party notices and terms. Include Microsoft's license when redistributing `OpenConsole.exe`.
