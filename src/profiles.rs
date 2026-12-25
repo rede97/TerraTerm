@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 use std::collections::HashSet;
 use std::env;
+use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -19,6 +21,7 @@ pub use openssh::{ssh, ssh_hosts};
 pub struct Profile {
     pub name: String,
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
 }
 
@@ -34,7 +37,7 @@ fn system_directory() -> io::Result<PathBuf> {
         return Err(io::Error::last_os_error());
     }
     if n >= dir.len() {
-        return Err(invalid("系统目录路径过长"));
+        return Err(invalid("System directory path is too long"));
     }
     Ok(PathBuf::from(String::from_utf16_lossy(&dir[..n])))
 }
@@ -68,22 +71,76 @@ fn expand(text: String) -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     if n > size {
-        return Err(invalid("展开配置时环境变量已更改"));
+        return Err(invalid(
+            "Environment variable changed while expanding profile",
+        ));
     }
     Ok(String::from_utf16_lossy(&output[..n as usize - 1]))
+}
+
+/// Quote one argument for a Windows command line, not for cmd.exe.
+pub fn quote_arg(arg: &str) -> String {
+    let mut line = String::with_capacity(arg.len() + 2);
+    write_arg(&mut line, arg).unwrap();
+    line
+}
+
+fn write_arg(out: &mut impl fmt::Write, arg: &str) -> fmt::Result {
+    if !arg.is_empty() && !arg.contains(char::is_whitespace) && !arg.contains('"') {
+        return out.write_str(arg);
+    }
+    out.write_char('"')?;
+    // Backslashes are literal except immediately before a quote. Double
+    // those (including before the closing quote) and escape literal quotes.
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '"' {
+            for _ in 0..=slashes {
+                out.write_char('\\')?;
+            }
+        }
+        out.write_char(c)?;
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    for _ in 0..slashes {
+        out.write_char('\\')?;
+    }
+    out.write_char('"')
+}
+
+/// Editable form of a parsed command. CommandLineToArgvW treats the
+/// executable specially: backslashes inside its quotes are always literal.
+pub(crate) struct CommandLine<'a>(pub &'a [String]);
+
+impl fmt::Display for CommandLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((program, args)) = self.0.split_first() else {
+            return Ok(());
+        };
+        if program.is_empty() || program.contains(char::is_whitespace) {
+            write!(f, "\"{program}\"")?;
+        } else {
+            f.write_str(program)?;
+        }
+        for arg in args {
+            f.write_str(" ")?;
+            write_arg(f, arg)?;
+        }
+        Ok(())
+    }
 }
 
 fn arguments(line: &str) -> io::Result<Vec<String>> {
     let line = line.trim();
     if line.is_empty() || line.contains(['\0', '\r', '\n']) {
-        return Err(invalid("请输入一行命令"));
+        return Err(invalid("Enter a single command line"));
     }
     if let Some(quoted) = line.strip_prefix('"') {
         let Some((_, rest)) = quoted.split_once('"') else {
-            return Err(invalid("程序路径的引号未闭合"));
+            return Err(invalid("Unclosed executable path quote"));
         };
         if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-            return Err(invalid("程序路径后需要空格"));
+            return Err(invalid("Expected a space after the executable path"));
         }
     }
     let wide: Vec<_> = line.encode_utf16().chain([0]).collect();
@@ -109,7 +166,7 @@ fn arguments(line: &str) -> io::Result<Vec<String>> {
         .first()
         .is_none_or(|s| s.trim().is_empty() || s.contains('"'))
     {
-        return Err(invalid("请输入程序名称"));
+        return Err(invalid("Enter an executable name"));
     }
     Ok(args)
 }
@@ -124,34 +181,26 @@ fn working_directory(cwd: &str) -> io::Result<Option<PathBuf>> {
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(cwd);
     if cwd.is_empty() || cwd.contains(['\0', '"', '\r', '\n']) {
-        return Err(invalid("工作目录无效"));
+        return Err(invalid("Invalid working directory"));
     }
     let cwd = expand(cwd.to_owned())?;
     let path = PathBuf::from(cwd);
     if let Ok(rest) = path.strip_prefix("~") {
-        let home = directory_var("USERPROFILE").ok_or_else(|| invalid("找不到用户目录"))?;
+        let home = directory_var("USERPROFILE").ok_or_else(|| invalid("No user directory"))?;
         return Ok(Some(home.join(rest)));
     }
     Ok(Some(path))
 }
 
-pub fn custom(name: &str, command_line: &str, cwd: &str) -> io::Result<Profile> {
+pub fn custom(name: &str, command_line: &str) -> io::Result<Profile> {
     let name = name.trim();
     if name.is_empty() || name.contains(char::is_control) {
-        return Err(invalid("请输入配置名称"));
-    }
-    let command = arguments(command_line)?;
-    let cwd = working_directory(cwd)?;
-    if let Some(path) = &cwd {
-        let absolute = std::path::absolute(path)?;
-        if !local_path(&absolute) || !absolute.is_dir() {
-            return Err(invalid("请选择已存在的本地工作目录"));
-        }
+        return Err(invalid("Enter a profile name"));
     }
     Ok(Profile {
         name: name.into(),
-        command,
-        cwd,
+        command: arguments(command_line)?,
+        cwd: None,
     })
 }
 
@@ -200,7 +249,7 @@ pub fn local(custom: &[Profile]) -> Vec<Profile> {
             profiles.push(Profile {
                 name: name.into(),
                 command: p.command.clone(),
-                cwd: p.cwd.clone(),
+                cwd: None,
             });
         }
     }
@@ -262,7 +311,6 @@ mod tests {
         let p = custom(
             " 测试 ",
             r#"  "D:\My Tools\shell.exe" "" "a b" "a\"b" & whoami "#,
-            " ",
         )
         .unwrap();
         assert_eq!(p.name, "测试");
@@ -274,11 +322,43 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_executable_and_invalid_directory() {
+    fn rejects_invalid_names_and_missing_executables() {
         for line in [" ", "\"\" arg", "\"open", "cmd.exe\0ignored"] {
-            assert!(custom("profile", line, "").is_err());
+            assert!(custom("profile", line).is_err());
         }
-        assert!(custom("profile", "cmd.exe", "a\0b").is_err());
-        assert!(custom("profile", "cmd.exe", r"\\host\share").is_err());
+        for name in ["  ", "a\0b", "a\nb"] {
+            assert!(custom(name, "cmd.exe").is_err());
+        }
+    }
+
+    #[test]
+    fn command_editor_and_shortcut_arguments_round_trip() {
+        let command = [
+            r"C:\Program Files\我的终端.exe",
+            "",
+            "a\tb",
+            r#"a""b"#,
+            r#"say \"hello\\""#,
+            r"C:\a b\\",
+            r"C:\plain\",
+            " padded ",
+        ]
+        .map(str::to_owned);
+        let line = CommandLine(&command).to_string();
+        assert_eq!(custom("edited", &line).unwrap().command, command);
+        for arg in &command {
+            let args = arguments(&format!("app.exe {} next", quote_arg(arg))).unwrap();
+            assert_eq!(args, ["app.exe", arg.as_str(), "next"]);
+        }
+    }
+
+    #[test]
+    fn only_legacy_settings_contain_a_custom_working_directory() {
+        let legacy: Profile =
+            serde_json::from_str(r#"{"name":"A","command":["cmd.exe"],"cwd":"D:\\project"}"#)
+                .unwrap();
+        assert_eq!(legacy.cwd.as_deref(), Some(Path::new(r"D:\project")));
+        let saved = serde_json::to_value(custom("A", "cmd.exe").unwrap()).unwrap();
+        assert!(saved.get("cwd").is_none());
     }
 }

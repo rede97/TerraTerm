@@ -1,11 +1,12 @@
 use super::{composition::Composition, find::Find, input, render::Layout};
 use crate::{
     i18n::tr,
-    settings::ImeMode,
+    keymap::{Command, Keymap},
+    settings::{ImeMode, Settings},
     terminal::Screen,
     text::{self, Point, Span},
 };
-use cpui::{CursorIcon, IconName, Key, Rect, Response, Shortcut, Ui};
+use cpui::{CursorIcon, IconName, Key, MotionEffect, Rect, Response, Shortcut, Ui};
 use std::time::{Duration, Instant};
 use winc_pty::{
     input::{self as vt, Button, Mods, MouseAction},
@@ -19,11 +20,144 @@ pub struct Controls {
     pub ime: Composition,
     anchor: Option<(u64, ImeMode, Rect)>,
     epoch: u64,
-    wheel: f32,
+    wheel: Wheel,
     drag: Option<Drag>,
     middle_drag: bool,
     next_scroll: Option<Instant>,
     last: Option<(u16, u16)>,
+}
+
+struct WheelDelta {
+    // Positive toward older history. Only whole wheel notches have a known count.
+    rows: f64,
+    notches: usize,
+}
+
+impl WheelDelta {
+    fn from_input(ui: &Ui<'_>, layout: Layout, pixels: f32) -> Self {
+        let precise = || Self {
+            rows: f64::from(pixels) / f64::from(layout.cell_height()),
+            notches: 0,
+        };
+        if !ui.input().scroll_notches {
+            return precise();
+        }
+
+        // Undo CPUI 0.4.3's text_unit + wheel_step conversion. It adds all
+        // notches since the previous redraw and reads this setting on each turn.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+        let mut lines = 3u32;
+        // SAFETY: SPI_GETWHEELSCROLLLINES writes one UINT to the supplied address.
+        if unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0) }
+            == 0
+        {
+            lines = 3;
+        }
+        // With notches disabled, only a simultaneous pixel delta can move.
+        if lines == 0 {
+            return precise();
+        }
+        if lines == u32::MAX {
+            return Self::discrete(
+                pixels,
+                ui.window_size().1 * 0.875,
+                u32::from(layout.size.rows) - 1,
+            );
+        }
+        let size = ui.theme().font_size;
+        let m = ui.font_system().metrics(cpui::Font::ui(size));
+        let line = (size * 1.5).max((m.ascent + m.descent).ceil()).round();
+        Self::discrete(pixels, line * lines as f32, lines)
+    }
+
+    fn discrete(pixels: f32, step: f32, lines: u32) -> Self {
+        let turns = (pixels / step).round();
+        Self {
+            rows: f64::from(turns) * f64::from(lines),
+            // Bound queued application input if settings changed mid-batch.
+            notches: (turns.abs() as usize).min(32),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Wheel {
+    partial: f64,
+    modes: Modes,
+}
+
+impl Wheel {
+    fn update(
+        &mut self,
+        screen: &mut Screen,
+        cell: Option<(u16, u16)>,
+        mods: Mods,
+        delta: Option<WheelDelta>,
+        out: &mut Vec<u8>,
+    ) {
+        let mode = screen.modes;
+        let live = cell.filter(|_| screen.offset == 0 && !mods.shift);
+        if live.is_none() || self.modes != mode {
+            self.partial = 0.;
+            self.modes = mode;
+        }
+        let Some(delta) = delta else { return };
+        let mouse = live.filter(|_| vt::wants_mouse(mode));
+        let arrows = live.is_some() && mode.has(Modes::ALT_SCREEN | Modes::ALT_SCROLL);
+        if mouse.is_none() && !arrows {
+            screen.scroll_by(delta.rows);
+            #[cfg(feature = "perf-counters")]
+            crate::perf::wheel(0);
+            return;
+        }
+
+        let up = delta.rows > 0.;
+        let count = if delta.notches != 0 {
+            self.partial = 0.;
+            delta.notches
+        } else {
+            // Dampen sub-cell motion like xterm. A pixel batch crossing the
+            // threshold is one event, never a burst proportional to its size.
+            if self.partial.signum() != delta.rows.signum() {
+                self.partial = 0.;
+            }
+            self.partial += if delta.rows.abs() < 1. {
+                delta.rows * 0.3
+            } else {
+                delta.rows
+            };
+            if self.partial.abs() < 1. {
+                #[cfg(feature = "perf-counters")]
+                crate::perf::wheel(0);
+                return;
+            }
+            self.partial = self.partial.fract();
+            1
+        };
+
+        let start = out.len();
+        if let Some(cell) = mouse {
+            let button = if up {
+                Button::WheelUp
+            } else {
+                Button::WheelDown
+            };
+            if !vt::mouse(button, MouseAction::Press, cell, mods, mode, out) {
+                return;
+            }
+        } else {
+            let key = if up { vt::Key::Up } else { vt::Key::Down };
+            vt::encode(key, Mods::default(), mode, screen.keyboard, out);
+        }
+        let end = out.len();
+        for _ in 1..count {
+            out.extend_from_within(start..end);
+        }
+        #[cfg(feature = "perf-counters")]
+        crate::perf::wheel(if mouse.is_some() { count } else { 0 });
+    }
 }
 
 // Keep a drag's owner until release, even when Shift changes mid-gesture.
@@ -50,12 +184,14 @@ impl Bar {
         if history == 0 {
             return None;
         }
-        let grid = layout.grid();
-        let track = Rect::new(grid.right() + 2., grid.y, 8., grid.h);
+        let grid = layout.grid;
+        // Overlay the right edge when the user leaves no scrollbar gutter.
+        let track = Rect::new(layout.viewport.w - 8., grid.y, 8., grid.h);
         let h = (track.h * visible as f32 / total as f32)
             .max(20.)
             .min(track.h);
-        let y = track.y + (track.h - h) * (1. - screen.offset as f32 / history as f32);
+        let y =
+            track.y + (track.h - h) * (1. - screen.scroll_position() / f64::from(history)) as f32;
         Some(Self {
             track,
             thumb: Rect::new(track.x + 1., y, 5., h),
@@ -64,9 +200,13 @@ impl Bar {
     }
 
     fn scroll_to(self, screen: &mut Screen, y: f32) {
-        let fraction = ((y - self.track.y) / (self.track.h - self.thumb.h).max(1.)).clamp(0., 1.);
-        let offset = ((1. - fraction) * self.history as f32).round() as i32;
-        screen.scroll(offset - screen.offset as i32);
+        let bottom = self.track.y + (self.track.h - self.thumb.h);
+        let travel = bottom - self.track.y;
+        if travel > 0. && y != self.thumb.y {
+            let fraction = (f64::from(bottom - y) / f64::from(travel)).clamp(0., 1.);
+            let offset = fraction * f64::from(self.history);
+            screen.scroll_by(offset - screen.scroll_position());
+        }
     }
 }
 
@@ -78,56 +218,73 @@ enum Action {
     Find,
 }
 
-fn menu(ui: &mut Ui<'_>, area: &Response, selected: bool) -> Option<Option<Action>> {
-    ui.context_menu(area).children(|ui| {
-        let mut action = None;
-        if ui
-            .menu_item(tr("复制"))
-            .icon(IconName::Copy)
-            .shortcut(Shortcut::command('c').shift())
-            .disabled(!selected)
-            .clicked()
-        {
-            action = Some(Action::Copy);
-        }
-        if ui
-            .menu_item(tr("粘贴"))
-            .icon(IconName::Clipboard)
-            .shortcut(Shortcut::command('v'))
-            .clicked()
-        {
-            action = Some(Action::Paste);
-        }
-        ui.menu_separator();
-        if ui
-            .menu_item(tr("全选"))
-            .shortcut(Shortcut::command('a').shift())
-            .clicked()
-        {
-            action = Some(Action::All);
-        }
-        if ui
-            .menu_item(tr("查找"))
-            .icon(IconName::Search)
-            .shortcut(Shortcut::command('f').shift())
-            .clicked()
-        {
-            action = Some(Action::Find);
-        }
-        action
+fn menu(ui: &mut Ui<'_>, area: &Response, selected: bool, keys: &Keymap) -> Option<Option<Action>> {
+    let theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
+    ui.with_theme(theme, |ui| {
+        ui.context_menu(area).children(|ui| {
+            let mut action = None;
+            for (item, label, icon, key) in [
+                (
+                    Action::Copy,
+                    tr("Copy"),
+                    Some(IconName::Copy),
+                    keys.get(Command::Copy),
+                ),
+                (
+                    Action::Paste,
+                    tr("Paste"),
+                    Some(IconName::Clipboard),
+                    Some(Shortcut::command('v')),
+                ),
+                (
+                    Action::All,
+                    tr("Select all"),
+                    None,
+                    keys.get(Command::SelectAll),
+                ),
+                (
+                    Action::Find,
+                    tr("Find"),
+                    Some(IconName::Search),
+                    keys.get(Command::Find),
+                ),
+            ] {
+                if item == Action::All {
+                    ui.menu_separator();
+                }
+                let mut row = ui
+                    .menu_item(label)
+                    .disabled(item == Action::Copy && !selected);
+                if let Some(icon) = icon {
+                    row = row.icon(icon);
+                }
+                if let Some(key) = key {
+                    row = row.shortcut(key);
+                }
+                if row.clicked() {
+                    action = Some(item);
+                }
+            }
+            action
+        })
     })
 }
 
-fn shortcut(input: &cpui::Input, selected: bool) -> Option<Action> {
-    let has = |s| input.shortcuts.contains(&s);
-    if has(Shortcut::command('f').shift()) {
-        Some(Action::Find)
-    } else if has(Shortcut::command('a').shift()) {
-        Some(Action::All)
-    } else if has(Shortcut::command('c').shift()) || (selected && input.keys.contains(&Key::Copy)) {
-        Some(Action::Copy)
-    } else {
-        None
+fn shortcut(input: &cpui::Input, selected: bool, keys: &Keymap) -> Option<Action> {
+    match keys.pressed(input) {
+        Some(Command::Find) => Some(Action::Find),
+        Some(Command::SelectAll) => Some(Action::All),
+        Some(Command::Copy) => Some(Action::Copy),
+        // Ctrl+C still interrupts the shell when nothing is selected.
+        None if selected
+            && input.keys.contains(&Key::Copy)
+            && (input.shortcuts.is_empty()
+                || input.shortcuts.contains(&Shortcut::command('c'))
+                || input.shortcuts.contains(&Shortcut::new(Key::Insert).ctrl())) =>
+        {
+            Some(Action::Copy)
+        }
+        _ => None,
     }
 }
 
@@ -138,7 +295,7 @@ impl Controls {
         self.middle_drag = false;
         self.next_scroll = None;
         self.last = None;
-        self.wheel = 0.;
+        self.wheel = Wheel::default();
         if let Some(find) = &mut self.find {
             find.focus(None);
         }
@@ -155,14 +312,14 @@ impl Controls {
         self.select(screen, None);
         self.blur();
         self.find = Some(find);
-        screen.revision += 1;
+        screen.invalidate();
     }
 
     fn select(&mut self, screen: &mut Screen, selection: Option<Span>) {
         let selection = selection.filter(|s| s.start != s.end);
         if selection != self.selection {
             self.selection = selection;
-            screen.revision += 1;
+            screen.invalidate();
         }
     }
 
@@ -192,10 +349,14 @@ impl Controls {
                 || area.clicked()
                 || area.secondary_clicked()
                 || area.middle_clicked());
-        let pos = pointer.filter(|_| inside).map(|(x, y)| layout.hit(x, y));
+        let grid = layout.grid;
+        let in_grid = inside && pointer.is_some_and(|(x, y)| grid.contains(x, y));
+        let pos = pointer.filter(|_| in_grid).map(|(x, y)| layout.hit(x, y));
         let bar = Bar::for_view(layout, screen);
-        let over = bar.filter(|b| inside && pointer.is_some_and(|(x, y)| b.track.contains(x, y)));
-        if inside
+        let over = bar.filter(|b| {
+            inside && (local || !in_grid) && pointer.is_some_and(|(x, y)| b.track.contains(x, y))
+        });
+        if (in_grid || over.is_some())
             && i.pressed
             && (area.pressed() || area.clicked())
             && let Some((x, y)) = pointer
@@ -220,7 +381,7 @@ impl Controls {
             None => !local && over.is_none(),
         };
         if i.middle_pressed {
-            self.middle_drag = report && inside;
+            self.middle_drag = report && in_grid;
         }
         let mut auto_scroll = false;
         if let Some((x, y)) = pointer {
@@ -231,7 +392,6 @@ impl Controls {
                     }
                 }
                 Some(Drag::Text(anchor)) => {
-                    let grid = layout.grid();
                     if i.down && (y < grid.y || y > grid.bottom()) {
                         let now = Instant::now();
                         auto_scroll = true;
@@ -247,8 +407,8 @@ impl Controls {
                 }
                 _ => {}
             }
-            if inside && !report && over.is_none() && area.clicks() >= 2 {
-                let (c, r) = layout.hit(x, y);
+            if in_grid && !report && over.is_none() && area.clicks() >= 2 {
+                let (c, r) = layout.cell_at(screen, x, y);
                 let row = screen.top() + u64::from(r);
                 let span = if area.double_clicked() {
                     text::word(
@@ -271,7 +431,9 @@ impl Controls {
             }
         }
         let left_drag = matches!(self.drag, Some(Drag::Application));
-        if let Some(cell) = pos.or(self.last) {
+        if screen.offset == 0
+            && let Some(cell) = pos.or(self.last)
+        {
             let mut send = |button, action| {
                 vt::mouse(button, action, cell, mods, mode, out);
             };
@@ -287,12 +449,12 @@ impl Controls {
             if self.middle_drag && i.middle_released {
                 send(Button::Middle, MouseAction::Release);
             }
-            if report && inside && area.secondary_clicked() {
+            if report && in_grid && area.secondary_clicked() {
                 send(Button::Right, MouseAction::Press);
                 send(Button::Right, MouseAction::Release);
             }
             if report
-                && inside
+                && in_grid
                 && self.last.is_some()
                 && pos != self.last
                 && !i.pressed
@@ -319,36 +481,25 @@ impl Controls {
         if i.middle_released || !i.middle_down {
             self.middle_drag = false;
         }
-        if inside || (self.drag.is_none() && !self.middle_drag) {
+        if in_grid || (self.drag.is_none() && !self.middle_drag) {
             self.last = pos;
         }
-        if inside {
-            self.wheel -= i.scroll / layout.cell_height();
+        // CPUI turns Shift+wheel horizontal. Recover it for the local override.
+        let pixels = if i.shift && i.scroll == 0. {
+            -i.scroll_x
+        } else {
+            -i.scroll
+        };
+        if i.scroll_began {
+            self.wheel.partial = 0.;
         }
-        let lines = self.wheel.trunc() as i32;
-        self.wheel -= lines as f32;
-        if lines != 0 {
-            if report && let Some(cell) = pos {
-                let button = if lines > 0 {
-                    Button::WheelUp
-                } else {
-                    Button::WheelDown
-                };
-                for _ in 0..lines.unsigned_abs().min(32) {
-                    vt::mouse(button, MouseAction::Press, cell, mods, mode, out);
-                }
-            } else if mode.has(Modes::ALT_SCREEN) && mode.has(Modes::ALT_SCROLL) && !i.shift {
-                let key = if lines > 0 {
-                    vt::Key::Up
-                } else {
-                    vt::Key::Down
-                };
-                for _ in 0..lines.unsigned_abs().min(32) {
-                    vt::encode(key, Mods::default(), mode, screen.keyboard, out);
-                }
-            } else {
-                screen.scroll(lines);
-            }
+        if pixels != 0. || self.wheel.partial != 0. {
+            let delta = (pixels != 0. && (in_grid || over.is_some()))
+                .then(|| WheelDelta::from_input(ui, layout, pixels));
+            let cell = pos.filter(|_| {
+                over.is_none() && !matches!(self.drag, Some(Drag::Scroll(_) | Drag::Text(_)))
+            });
+            self.wheel.update(screen, cell, mods, delta, out);
         }
         if auto_scroll {
             ui.request_repaint_after(Duration::from_millis(45));
@@ -358,10 +509,10 @@ impl Controls {
                 area,
                 format_args!(
                     "{} {} / {} {}",
-                    tr("向上回溯"),
+                    tr("Scrolled back"),
                     screen.offset,
                     bar.history,
-                    tr("行 · 拖动滚动条 · Shift + ←/→ 横向查看")
+                    tr("lines · drag the scrollbar · Shift + ←/→ to scroll sideways")
                 ),
             );
         } else if local && inside && area.hovered() {
@@ -375,9 +526,10 @@ impl Controls {
         area: &Response,
         layout: Layout,
         screen: &mut Screen,
-        ime_mode: ImeMode,
+        settings: &Settings,
         out: &mut Vec<u8>,
-    ) -> bool {
+    ) {
+        let ime_mode = settings.ime;
         if self.epoch != screen.epoch
             || self.selection.is_some_and(|s| {
                 let loaded = screen.loaded();
@@ -387,12 +539,13 @@ impl Controls {
             self.epoch = screen.epoch;
             self.select(screen, None);
             self.drag = None;
+            self.wheel = Wheel::default();
         }
         let mode = screen.modes;
         let rows = layout.size.rows;
         let composing = !ui.input().preedit.is_empty();
         let action = if !composing && (area.focused() || self.find.is_some()) {
-            shortcut(ui.input(), self.selection.is_some())
+            shortcut(ui.input(), self.selection.is_some(), &settings.keybindings)
         } else {
             None
         };
@@ -403,18 +556,21 @@ impl Controls {
             if !find.show(ui, screen, layout, area) {
                 self.find = None;
                 ui.focus(area);
-                screen.revision += 1;
+                screen.invalidate();
             }
-            return false;
+            return;
         }
         let local = !vt::wants_mouse(mode) || ui.input().shift || screen.offset != 0;
         let chosen = if local || !ui.input().secondary {
-            menu(ui, area, self.selection.is_some())
+            menu(ui, area, self.selection.is_some(), &settings.keybindings)
         } else {
             None
         };
+        if chosen.is_some() {
+            self.wheel.partial = 0.;
+        }
         if matches!(chosen, Some(None)) {
-            return false;
+            return;
         }
         if !area.focused() && !ui.input().pressed {
             ui.focus(area);
@@ -429,7 +585,7 @@ impl Controls {
             Some(Action::All) => {
                 let range = screen.loaded();
                 if range.is_empty() {
-                    return false;
+                    return;
                 }
                 self.select(
                     screen,
@@ -514,9 +670,9 @@ impl Controls {
                 };
                 if self
                     .ime
-                    .update(text, cursor, anchor, layout.grid(), layout.cell_width())
+                    .update(text, cursor, anchor, layout.grid, layout.cell_width())
                 {
-                    screen.revision += 1;
+                    screen.invalidate();
                 }
                 ui.set_ime_caret(
                     area,
@@ -526,9 +682,7 @@ impl Controls {
                         self.ime.caret()
                     },
                 );
-                if input::collect(ui, area, mode, screen.keyboard, out) {
-                    return true;
-                }
+                input::collect(ui, area, mode, screen.keyboard, out);
             }
         }
         if out.len() > before {
@@ -537,6 +691,125 @@ impl Controls {
                 screen.bottom();
             }
         }
-        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winc_pty::protocol::Size;
+
+    fn screen() -> Screen {
+        Screen::preview(
+            Size {
+                cols: 8,
+                rows: 3,
+                width: 80,
+                height: 60,
+            },
+            Default::default(),
+            "1\r\n2\r\n3\r\n4\r\n5\r\n6",
+        )
+    }
+
+    fn precise(rows: f64) -> Option<WheelDelta> {
+        Some(WheelDelta { rows, notches: 0 })
+    }
+
+    #[test]
+    fn application_wheel_counts_notches_not_lines_or_pixels() {
+        let mut screen = screen();
+        screen.modes = Modes(Modes::MOUSE_PRESS | Modes::MOUSE_SGR);
+        let mut wheel = Wheel::default();
+        let mut out = Vec::new();
+        for (step, lines) in [(14., 1), (60., 3), (240., 10), (700., 2)] {
+            let delta = WheelDelta::discrete(step, step, lines);
+            wheel.update(
+                &mut screen,
+                Some((2, 1)),
+                Mods::default(),
+                Some(delta),
+                &mut out,
+            );
+            assert_eq!(out, b"\x1b[<64;3;2M");
+            out.clear();
+        }
+        let batch = WheelDelta::discrete(-180., 60., 3);
+        wheel.update(
+            &mut screen,
+            Some((2, 1)),
+            Mods::default(),
+            Some(batch),
+            &mut out,
+        );
+        assert_eq!(out, b"\x1b[<65;3;2M".repeat(3));
+        out.clear();
+        wheel.update(
+            &mut screen,
+            Some((2, 1)),
+            Mods::default(),
+            precise(8.),
+            &mut out,
+        );
+        assert_eq!(out, b"\x1b[<64;3;2M");
+    }
+
+    #[test]
+    fn precision_wheel_reverses_without_debt_and_resets_between_protocols() {
+        let mut screen = screen();
+        screen.modes = Modes(Modes::ALT_SCREEN | Modes::ALT_SCROLL | Modes::APP_CURSOR);
+        let mut wheel = Wheel::default();
+        let mut out = Vec::new();
+        let cell = Some((0, 0));
+        for rows in [0.5; 6].into_iter().chain([-0.5; 7]) {
+            wheel.update(&mut screen, cell, Mods::default(), precise(rows), &mut out);
+        }
+        assert_eq!(out, b"\x1bOB");
+        out.clear();
+        for _ in 0..6 {
+            wheel.update(&mut screen, cell, Mods::default(), precise(0.5), &mut out);
+        }
+        screen.modes =
+            Modes(Modes::MOUSE_PRESS | Modes::MOUSE_SGR | Modes::ALT_SCREEN | Modes::ALT_SCROLL);
+        wheel.update(&mut screen, cell, Mods::default(), precise(0.5), &mut out);
+        assert!(out.is_empty());
+        wheel.update(&mut screen, cell, Mods::default(), precise(1.), &mut out);
+        assert_eq!(out, b"\x1b[<64;1;1M");
+    }
+
+    #[test]
+    fn history_is_fractional_and_only_the_live_grid_reports() {
+        let mut screen = screen();
+        let mut wheel = Wheel::default();
+        let mut out = Vec::new();
+        let cell = Some((1, 1));
+        wheel.update(&mut screen, cell, Mods::default(), precise(0.25), &mut out);
+        assert_eq!(screen.scroll_position(), 0.25);
+        screen.modes = Modes(Modes::MOUSE_PRESS | Modes::MOUSE_SGR);
+        wheel.update(&mut screen, cell, Mods::default(), precise(-1.), &mut out);
+        assert_eq!(screen.scroll_position(), 0.);
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        wheel.update(
+            &mut screen,
+            cell,
+            shift,
+            Some(WheelDelta::discrete(40., 40., 2)),
+            &mut out,
+        );
+        assert_eq!(screen.scroll_position(), 2.);
+        assert!(out.is_empty());
+
+        let bar = Bar {
+            track: Rect::new(0., 10., 8., 60.),
+            thumb: Rect::new(1., 20., 5., 30.),
+            history: 3,
+        };
+        bar.scroll_to(&mut screen, 25.);
+        assert_eq!(screen.scroll_position(), 1.5);
+        bar.scroll_to(&mut screen, 40.);
+        assert_eq!(screen.scroll_position(), 0.);
     }
 }

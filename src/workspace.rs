@@ -2,6 +2,7 @@
 use crate::i18n::tr;
 use crate::{
     profiles::{self, Profile},
+    recent::{Change, Entry, History},
     serial,
     settings::Bookmark,
 };
@@ -21,6 +22,7 @@ pub enum Launch {
     #[default]
     Restore,
     New,
+    Profile(String),
     Attach(String),
     Local(Vec<String>),
     Ssh(String),
@@ -74,6 +76,7 @@ pub enum Job {
     Join(String, Option<Bookmark>, Size),
     Sessions,
     Local(Vec<Profile>),
+    History(Change),
     Ssh,
     Ports,
     Terminate(Bookmark),
@@ -85,7 +88,9 @@ pub enum Event {
         mark: Bookmark,
         view: View,
         size: Size,
+        directory: Option<PathBuf>,
     },
+    Folders(Vec<Entry>),
     Sessions(Vec<SessionInfo>),
     Local(Vec<Profile>),
     Ssh(Vec<String>),
@@ -95,23 +100,28 @@ pub enum Event {
 
 fn detached(info: &SessionInfo, saved: Option<&Bookmark>) -> io::Result<u32> {
     let reason = match info.status {
-        Status::Attached => tr("其他窗口正在使用，未抢占"),
-        Status::Exited => tr("进程已退出，未重新执行命令"),
-        Status::Unavailable => info.error.as_deref().unwrap_or(tr("无法验证会话")),
+        Status::Attached => tr("Another window uses it; not taken over"),
+        Status::Exited => tr("The process exited; the command was not run again"),
+        Status::Unavailable => info
+            .error
+            .as_deref()
+            .unwrap_or(tr("The session cannot be verified")),
         Status::Detached => {
             if let Some(host) = &info.host
                 && saved.is_none_or(|m| m.name == info.name && m.pid == host.pid)
             {
                 return Ok(host.pid);
             }
-            tr("原宿主已更换，请手动选择")
+            tr("The host changed; choose it by hand")
         }
     };
     Err(io::Error::other(format!("{} · {reason}", info.name)))
 }
 
-fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
+fn execute(runtime: &Runtime, folders: &mut History, job: Job) -> io::Result<Event> {
+    let mut directory = None;
     let (session, restored, label, size) = match job {
+        Job::History(edit) => return folders.update(edit).map(Event::Folders),
         Job::Sessions => return runtime.sessions().map(Event::Sessions),
         Job::Local(custom) => return Ok(Event::Local(profiles::local(&custom))),
         Job::Ssh => return Ok(Event::Ssh(profiles::ssh_hosts())),
@@ -125,7 +135,9 @@ fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
             let session = runtime.get(&mark.name)?;
             let info = session.info()?;
             if info.status != Status::Attached || info.host.is_none_or(|h| h.pid != mark.pid) {
-                return Err(io::Error::other(tr("原会话已断开，未终止进程")));
+                return Err(io::Error::other(tr(
+                    "The session was disconnected; the process was not ended",
+                )));
             }
             session.terminate()?;
             return Ok(Event::Stopping(mark));
@@ -135,7 +147,7 @@ fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
             let (exe, args) = profile
                 .command
                 .split_first()
-                .ok_or_else(|| io::Error::other(tr("未指定可执行文件")))?;
+                .ok_or_else(|| io::Error::other(tr("No executable was given")))?;
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(io::Error::other)?
@@ -143,7 +155,16 @@ fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
             let name = lifetime.name(stamp);
             let mut builder = runtime.session(&name).history(history);
             if let Some(cwd) = profile.cwd {
-                builder = builder.cwd(cwd);
+                if !cwd.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("{}: {}", tr("Folder not found"), cwd.display()),
+                    ));
+                }
+                builder = builder.cwd(&cwd);
+                if matches!(lifetime, Lifetime::Regular) {
+                    directory = Some(cwd);
+                }
             }
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             let session = builder.start(exe, &args)?;
@@ -163,7 +184,7 @@ fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
         return Err(io::Error::other(format!(
             "{} · {}",
             info.name,
-            tr("会话身份已变更")
+            tr("The session identity changed")
         )));
     }
     let label = restored.map_or(label, |m| m.label);
@@ -173,7 +194,12 @@ fn execute(runtime: &Runtime, job: Job) -> io::Result<Event> {
         pid,
         session_id,
     };
-    Ok(Event::Joined { mark, view, size })
+    Ok(Event::Joined {
+        mark,
+        view,
+        size,
+        directory,
+    })
 }
 
 // Keep discovery, process startup and registry I/O off the event loop. An
@@ -185,14 +211,14 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(runtime: Runtime, wake: Waker) -> io::Result<Self> {
+    pub fn new(runtime: Runtime, wake: Waker, mut folders: History) -> io::Result<Self> {
         let (jobs, requests) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         thread::Builder::new()
             .name("TerraTerm registry".into())
             .spawn(move || {
                 for job in requests {
-                    if tx.send(execute(&runtime, job)).is_err() {
+                    if tx.send(execute(&runtime, &mut folders, job)).is_err() {
                         break;
                     }
                     wake.wake();
@@ -208,7 +234,7 @@ impl Worker {
     pub fn send(&mut self, job: Job) -> io::Result<()> {
         self.jobs
             .send(job)
-            .map_err(|_| io::Error::other(tr("会话线程已退出")))?;
+            .map_err(|_| io::Error::other(tr("The session thread exited")))?;
         self.pending += 1;
         Ok(())
     }

@@ -2,11 +2,12 @@
 //! Fixed-height caption. The tab strip owns one pointer surface; drawing, hit
 //! testing and drag previews use the very same logical-pixel coordinates.
 pub(super) mod groups;
+pub(crate) mod jump_list;
 mod tabstrip;
 pub(super) mod taskbar;
 
 use super::{
-    Tab,
+    SPLIT_PANES, Tab,
     kit::{self, CLEAR, white},
     palette::{Action, Page},
     theme::{
@@ -14,8 +15,8 @@ use super::{
         TAB_FADE, TAB_GAP, TAB_H, TAB_W_MAX, TAB_W_MIN, Tokens, WEIGHT_UI, WIN_BTN, WIN_BTN_GAP,
     },
 };
-use crate::i18n::tr;
-use cpui::{Color, CursorIcon, Font, Gradient, IconName as Icon, Place, Rect, Style, Ui};
+use crate::{i18n::tr, keymap::Command, settings::Settings};
+use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Place, Rect, Style, Ui};
 use groups::{DropTarget, Groups};
 use reconsole::{Activity, ActivityKind};
 use std::time::Duration;
@@ -35,7 +36,7 @@ fn strip_space(width: f32) -> f32 {
 }
 
 #[derive(Default)]
-pub struct Chrome {
+pub(super) struct Chrome {
     strip: Strip,
     close_press: Option<usize>,
     divider: Option<usize>,
@@ -158,13 +159,13 @@ impl Chrome {
             && let Some(target) = hit
         {
             match target {
-                Hit::Close(_) => ui.tooltip(surface, tr("关闭标签")),
+                Hit::Close(_) => ui.tooltip(surface, tr("Close tab")),
                 Hit::Body(i) => {
                     let tab = &tabs[i];
                     let kind = if tab.temporary() {
-                        tr("临时会话")
+                        tr("Temporary session")
                     } else {
-                        tr("会话")
+                        tr("Session")
                     };
                     ui.tooltip(
                         surface,
@@ -193,15 +194,16 @@ impl Chrome {
         let t = skin.tokens();
         let space = strip_space(ui.window_size().0);
         let gap = if skin == Skin::Cursor { TAB_GAP } else { 0. };
-        let limit = (space - OVERFLOW_W - 16.).clamp(TAB_W_MIN, TAB_W_MAX);
-        let font = Font::ui(FS_BODY).weight(WEIGHT_UI);
-        let widths = tabs.iter().map(|tab| {
-            (TAB_CHROME + ui.font_system().measure(font, &tab.mark.label))
-                .ceil()
-                .clamp(TAB_W_MIN, limit)
-        });
-        self.strip
-            .layout(widths, gap, space, OVERFLOW_W, Some(active));
+        // TTerm uses equal boxes: scale the label budget, never measure individual titles.
+        let preferred = TAB_CHROME + (TAB_W_MAX - TAB_CHROME) * ui.theme().text_scale.max(1.);
+        let tab_width = (space - OVERFLOW_W - 16.).clamp(TAB_W_MIN, preferred.ceil());
+        self.strip.layout(
+            std::iter::repeat_n(tab_width, tabs.len()),
+            gap,
+            space,
+            OVERFLOW_W,
+            Some(active),
+        );
         let width = self.strip.width();
         let mut action = None;
         ui.stack()
@@ -332,7 +334,7 @@ impl Chrome {
                             });
                     }
                 }
-                let fade = ((width - limit) / 2.).clamp(0., TAB_FADE);
+                let fade = ((width - tab_width) / 2.).clamp(0., TAB_FADE);
                 let offset = self.strip.scroll();
                 fades(
                     ui,
@@ -358,7 +360,7 @@ impl Chrome {
                                 .text_color(if over { t.text } else { t.chrome_text });
                         });
                 });
-            ui.tooltip(&hit, tr("切换标签"));
+            ui.tooltip(&hit, tr("Switch tab"));
             if hit.clicked() {
                 action = Some(Action::Show(Page::Tabs));
             }
@@ -372,68 +374,89 @@ impl Chrome {
         tabs: &[Tab],
         groups: &Groups,
         active: Option<usize>,
-        skin: Skin,
+        settings: &Settings,
         enabled: bool,
         anchor: &mut Rect,
     ) -> Option<Action> {
+        let skin = settings.skin;
+        let keys = &settings.keybindings;
         let t = &skin.tokens();
-        ui.row()
-            .w_fill()
-            .h(BAR_H)
-            .pl(BAR_MARGIN)
-            .bg(t.tab_bar)
-            .items_center()
-            .drag_window()
-            .children(|ui| {
-                let mut action = None;
-                if kit::chrome_button(ui, t, Icon::Prompt, tr("命令面板  Ctrl+Shift+P")) {
-                    action = Some(Action::Show(Page::Commands));
-                }
-                if kit::chrome_button(ui, t, Icon::Layers, tr("ReConsole 会话  Ctrl+Shift+R")) {
-                    action = Some(Action::Show(Page::Sessions));
-                }
-                if let Some(index) = active {
-                    let picked = ui.key("tabs", |ui| {
-                        self.tabs(ui, tabs, groups, index, skin, enabled)
-                    });
-                    action = action.or(picked);
-                }
-                if kit::chrome_button(ui, t, Icon::Plus, tr("新建默认终端")) {
-                    action = Some(Action::Default);
-                }
-                let (_, menu) =
-                    kit::interactive(ui, Style::column().size(COMPACT_W, BAR_H), |ui, over| {
-                        ui.row()
-                            .absolute()
-                            .inset(0.)
-                            .center()
-                            .bg(if over { t.chrome_hover } else { CLEAR })
-                            .children(|ui| {
-                                ui.icon(Icon::ChevronDown).size(12.).text_color(if over {
-                                    t.accent
-                                } else {
-                                    t.chrome_text
-                                });
+        caption(ui, t, |ui| {
+            let mut action = None;
+            if kit::chrome_button(
+                ui,
+                t,
+                Icon::Prompt,
+                tr("Command palette"),
+                keys.label(Command::Palette),
+            ) {
+                action = Some(Action::Show(Page::Commands));
+            }
+            if kit::chrome_button(
+                ui,
+                t,
+                Icon::Layers,
+                tr("ReConsole sessions"),
+                keys.label(Command::Sessions),
+            ) {
+                action = Some(Action::Show(Page::Sessions));
+            }
+            if let Some(index) = active {
+                let picked = ui.key("tabs", |ui| {
+                    self.tabs(ui, tabs, groups, index, skin, enabled)
+                });
+                action = action.or(picked);
+            }
+            if kit::chrome_button(
+                ui,
+                t,
+                Icon::Plus,
+                tr("New default terminal"),
+                keys.label(Command::NewTab),
+            ) {
+                action = Some(Action::Default);
+            }
+            let (_, menu) =
+                kit::interactive(ui, Style::column().size(COMPACT_W, BAR_H), |ui, over| {
+                    ui.row()
+                        .absolute()
+                        .inset(0.)
+                        .center()
+                        .bg(if over { t.chrome_hover } else { CLEAR })
+                        .children(|ui| {
+                            ui.icon(Icon::ChevronDown).size(12.).text_color(if over {
+                                t.accent
+                            } else {
+                                t.chrome_text
                             });
-                    });
-                ui.tooltip(&menu, tr("选择终端  Ctrl+T"));
-                *anchor = menu.rect();
-                if menu.clicked() {
-                    action = Some(Action::Flyout);
-                }
-                ui.row().w_fill().h(BAR_H).children(|_| {});
-                if kit::chrome_button(ui, t, Icon::Search, tr("查找  Ctrl+Shift+F")) {
-                    action = Some(Action::Find);
-                }
-                if kit::chrome_button(ui, t, Icon::Settings, tr("设置  Ctrl+,")) {
-                    action = Some(Action::Settings);
-                }
-                kit::divider(ui, t);
-                if window_controls(ui, t) {
-                    action = Some(Action::Close);
-                }
-                action
-            })
+                        });
+                });
+            kit::shortcut_tip(
+                ui,
+                &menu,
+                tr("Choose a terminal"),
+                keys.label(Command::Choose),
+            );
+            *anchor = menu.rect();
+            if menu.clicked() {
+                action = Some(Action::Flyout);
+            }
+            ui.row().w_fill().h(BAR_H).children(|_| {});
+            if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
+                action = Some(Action::Find);
+            }
+            if kit::chrome_button(
+                ui,
+                t,
+                Icon::Settings,
+                tr("Settings"),
+                keys.label(Command::Settings),
+            ) {
+                action = Some(Action::Settings);
+            }
+            kit::divider(ui, t);
+            action
+        })
     }
 
     /// Called after the panes: draw the drop preview above them, then apply
@@ -451,7 +474,7 @@ impl Chrome {
             return false;
         };
         let selected = strip.selection();
-        let target = if !strip.dragging() {
+        let target = if !strip.dragging() || (strip.outside() && !SPLIT_PANES) {
             None
         } else if strip.outside() {
             ui.pointer().and_then(|point| {
@@ -481,8 +504,8 @@ impl Chrome {
                     .border(1., t.line_strong)
                     .children(|ui| {
                         let hint = match target {
-                            DropTarget::New(_) => tr("移到新分栏"),
-                            DropTarget::Into { .. } => tr("移入此栏"),
+                            DropTarget::New(_) => tr("Move to a new column"),
+                            DropTarget::Into { .. } => tr("Move into this column"),
                         };
                         ui.text(format_args!("{hint} · {}", tabs[primary].mark.label))
                             .w_fill()
@@ -614,6 +637,43 @@ fn fades(ui: &mut Ui<'_>, color: Color, fade: f32, left: f32, right: f32) {
     }
 }
 
+fn caption<R>(ui: &mut Ui<'_>, t: &Tokens, content: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    ui.row()
+        .w_fill()
+        .h(BAR_H)
+        .pl(BAR_MARGIN)
+        .bg(t.tab_bar)
+        .items_center()
+        .drag_window()
+        .children(|ui| {
+            let result = content(ui);
+            if window_controls(ui, t) {
+                ui.request_close();
+            }
+            result
+        })
+}
+
+pub(super) fn settings_bar(ui: &mut Ui<'_>, skin: Skin) {
+    let t = skin.tokens();
+    caption(ui, &t, |ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .pl(6.)
+            .gap(8.)
+            .children(|ui| {
+                ui.canvas(15., 15.).pointer_events_none().paint(|p| {
+                    p.icon(Icon::Settings, Rect::new(0., 0., 15., 15.), t.chrome_text);
+                });
+                ui.text(format_args!("{} — TerraTerm", tr("Settings")))
+                    .text_size(FS_BODY)
+                    .font_weight(WEIGHT_UI)
+                    .text_color(t.chrome_text);
+            });
+    });
+}
+
 // WinC's glyph sizes refer to the actual stroke endpoints, not the outer
 // viewBox of a padded icon. Keep the hit column live all the way to the top.
 fn window_controls(ui: &mut Ui<'_>, t: &Tokens) -> bool {
@@ -623,9 +683,13 @@ fn window_controls(ui: &mut Ui<'_>, t: &Tokens) -> bool {
         .gap(WIN_BTN_GAP)
         .children(|ui| {
             let mut close = false;
-            for (i, tip) in [tr("最小化"), tr("最大化或还原"), tr("关闭窗口")]
-                .into_iter()
-                .enumerate()
+            for (i, tip) in [
+                tr("Minimize"),
+                tr("Maximize or restore"),
+                tr("Close window"),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let hit = ui.canvas(WIN_BTN, BAR_H).paint(|p| {
                     let over = p.response().hovered();

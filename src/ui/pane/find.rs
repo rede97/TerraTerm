@@ -60,7 +60,7 @@ impl Find {
         } else {
             0
         };
-        screen.revision += 1;
+        screen.invalidate();
     }
 
     fn reveal(&self, screen: &mut Screen, rows: u16) {
@@ -115,12 +115,13 @@ impl Find {
                 .border(1., t.line_strong)
                 .rounded(4.)
                 .children(|ui| {
-                    let field = ui
-                        .text_input(&mut self.query)
-                        .mono()
-                        .w_fill()
-                        .placeholder(tr("查找…"))
-                        .response();
+                    let field = kit::editors(ui, |ui| {
+                        ui.text_input(&mut self.query)
+                            .mono()
+                            .w_fill()
+                            .placeholder(tr("Find…"))
+                            .response()
+                    });
                     let focus = std::mem::take(&mut self.focus);
                     if focus {
                         ui.focus(&field);
@@ -135,7 +136,7 @@ impl Find {
                             ui,
                             &t,
                             IconName::ChevronUp,
-                            tr("上一个 (Shift+Enter)"),
+                            tr("Previous (Shift+Enter)"),
                             count == 0,
                         );
                     let next = !compact
@@ -143,7 +144,7 @@ impl Find {
                             ui,
                             &t,
                             IconName::ChevronDown,
-                            tr("下一个 (Enter)"),
+                            tr("Next (Enter)"),
                             count == 0,
                         );
                     if !compact {
@@ -153,14 +154,14 @@ impl Find {
                                 .text_color(t.muted);
                         });
                     }
-                    close = button(ui, &t, IconName::Close, tr("关闭 (Esc)"), false);
+                    close = button(ui, &t, IconName::Close, tr("Close (Esc)"), false);
                     let navigate = !composing && (field.submitted() || step || prev || next);
                     if navigate && count > 0 {
                         let backwards = prev || (shift && !next);
                         self.current =
                             (self.current + if backwards { count - 1 } else { 1 }) % count;
                         ui.focus(&field);
-                        screen.revision += 1;
+                        screen.invalidate();
                     }
                     if edited || focus || navigate {
                         self.reveal(screen, layout.size.rows);

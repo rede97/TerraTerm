@@ -3,9 +3,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The CPUI terminal pane, text selection, input, scrollback and taskbar code
 are adapted from ConView (e7dc9dd). This independent distribution does not
-require ConView. TTerm's Windows profile and terminal interaction conventions
+require ConView. TTerm's terminal color schemes, Windows profile and interaction conventions
 are used under the MIT license; see LICENSE-TTerm.
 TTerm source: https://github.com/rede97/tterm
+
+JetBrains Mono v2.304 (variable TrueType)
+Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+Licensed under the SIL Open Font License 1.1. See assets/fonts/OFL.txt
+in the source tree or OFL.txt in the portable package.
 
 ConView
 Copyright 2026 ConView contributors
@@ -27,8 +32,8 @@ Source: https://github.com/DEEIX-AI/Winc
 
 ConView uses winc-pty and winc-emoji from Winc v0.1.970 (b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf).
 The grid and Powerline drawing routines are adapted for CPUI and ConView.
-TerraTerm adapts WinC's tab dragging, terminal group layout and window
-control drawing for its CPUI workspace.
+TerraTerm adapts WinC's tab dragging, terminal group layout, Windows Jump
+List and window control drawing for its CPUI workspace.
 No Winc editor, PTY helper or Microsoft binaries are bundled in the client.
 
 CPUI

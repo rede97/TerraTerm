@@ -23,12 +23,12 @@ impl fmt::Display for Label {
         match self.0.kind {
             Idle => Ok(()),
             Progress => write!(f, "[{}%]  ", self.0.value),
-            Error => write!(f, "[{} {}%]  ", tr("错误"), self.0.value),
-            Busy => f.write_str(tr("[进行中]  ")),
-            Paused => write!(f, "[{} {}%]  ", tr("暂停"), self.0.value),
-            Success => f.write_str(tr("[成功]  ")),
-            Failure => f.write_str(tr("[失败]  ")),
-            Finished => f.write_str(tr("[已结束]  ")),
+            Error => write!(f, "[{} {}%]  ", tr("error"), self.0.value),
+            Busy => f.write_str(tr("[running]  ")),
+            Paused => write!(f, "[{} {}%]  ", tr("paused"), self.0.value),
+            Success => f.write_str(tr("[done]  ")),
+            Failure => f.write_str(tr("[failed]  ")),
+            Finished => f.write_str(tr("[finished]  ")),
         }
     }
 }

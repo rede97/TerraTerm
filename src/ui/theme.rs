@@ -3,7 +3,6 @@
 //! No frosted glass: every floating surface is opaque, as in TTerm's default.
 use cpui::{Color, FontWeight, Theme};
 use serde::{Deserialize, Serialize};
-use winc_pty::protocol::Theme as TerminalTheme;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,10 +62,6 @@ pub const SETTINGS_STEP_W: f32 = 28.;
 pub const SETTINGS_VALUE_W: f32 = 36.;
 pub const SETTINGS_SWITCH_W: f32 = 32.;
 pub const SETTINGS_SWITCH_H: f32 = 18.;
-
-const fn rgb(hex: u32) -> [u8; 3] {
-    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
-}
 
 const fn white(a: f32) -> Color {
     Color {
@@ -217,74 +212,12 @@ const VSCODE_TOKENS: Tokens = Tokens {
     radius_opt: 3.,
 };
 
-const CURSOR: TerminalTheme = TerminalTheme {
-    fg: rgb(0xf0f0f0),
-    bg: rgb(0x141414),
-    cursor: rgb(0xf0f0f0),
-    palette: [
-        rgb(0x242424),
-        rgb(0xfc6b83),
-        rgb(0x3fa266),
-        rgb(0xd2943e),
-        rgb(0x81a1c1),
-        rgb(0xb48ead),
-        rgb(0x88c0d0),
-        rgb(0xf0f0f0),
-        rgb(0x989898),
-        rgb(0xfc6b83),
-        rgb(0x70b489),
-        rgb(0xf1b467),
-        rgb(0x87a6c4),
-        rgb(0xb48ead),
-        rgb(0x88c0d0),
-        rgb(0xffffff),
-    ],
-};
-const VSCODE: TerminalTheme = TerminalTheme {
-    fg: rgb(0xd4d4d4),
-    bg: rgb(0x1e1e1e),
-    cursor: rgb(0xffffff),
-    palette: [
-        rgb(0x000000),
-        rgb(0xcd3131),
-        rgb(0x0dbc79),
-        rgb(0xe5e510),
-        rgb(0x2472c8),
-        rgb(0xbc3fbc),
-        rgb(0x11a8cd),
-        rgb(0xe5e5e5),
-        rgb(0x666666),
-        rgb(0xf14c4c),
-        rgb(0x23d18b),
-        rgb(0xf5f543),
-        rgb(0x3b8eea),
-        rgb(0xd670d6),
-        rgb(0x29b8db),
-        rgb(0xffffff),
-    ],
-};
-
 impl Skin {
     pub fn tokens(self) -> Tokens {
         match self {
             Self::Cursor => CURSOR_TOKENS,
             Self::VsCode => VSCODE_TOKENS,
         }
-    }
-
-    // Indexed cells, history, and replies to OSC queries share one palette.
-    pub fn terminal(self) -> &'static TerminalTheme {
-        match self {
-            Self::Cursor => &CURSOR,
-            Self::VsCode => &VSCODE,
-        }
-    }
-
-    pub fn terminal_selection(self) -> Color {
-        Color::hex(match self {
-            Self::Cursor => 0x2e2e2e,
-            Self::VsCode => 0x264f78,
-        })
     }
 
     pub fn highlight(self) -> Color {

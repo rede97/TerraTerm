@@ -26,8 +26,8 @@ for exe in terraterm.exe terraterm-serial.exe; do
     check_x64 "target/release/$exe"
     cp "target/release/$exe" "$stage/"
 done
-cp LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE "$stage/"
+cp LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE assets/fonts/OFL.txt "$stage/"
 zip=terraterm-windows-x64.zip
-"$tar" -a -cf "$stage/$zip" -C "$stage" terraterm.exe terraterm-serial.exe OpenConsole.exe LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE
+"$tar" -a -cf "$stage/$zip" -C "$stage" terraterm.exe terraterm-serial.exe OpenConsole.exe LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
 mv "$stage/$zip" target/dist/
 (cd target/dist && sha256sum "$zip" | tee "$zip.sha256")

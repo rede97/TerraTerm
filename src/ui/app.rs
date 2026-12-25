@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    Tab,
+    SPLIT_PANES, Tab,
     chrome::{
         self,
         groups::{DropTarget, Groups},
@@ -15,10 +15,11 @@ use crate::{
     activity,
     i18n::{self, tr},
     profiles::{self, Profile},
+    recent::{self, Change, Entry},
     settings::{Layout, SavedGroup, Settings, Store},
     workspace::{Event, Job, Launch, Lifetime, Options, Worker},
 };
-use cpui::{App, AppControl, Font, Frame, Key, Rect, Shortcut, Ui, Window};
+use cpui::{App, AppControl, FileDialog, Frame, Key, Rect, Ui, Window};
 use reconsole::Runtime;
 use std::{io, path::PathBuf, time::Duration};
 use winc_pty::protocol::Size;
@@ -30,11 +31,13 @@ enum Mode {
     Full,
 }
 
+const PICK_FOLDER: &str = "working-directory";
+
 fn settings_window() -> Window {
     Window::named("settings")
 }
 
-/// One terminal workspace and its owned settings window share a single model.
+/// The terminal workspace and settings window share a single model.
 pub struct TerraTerm {
     instance: String,
     store: Store,
@@ -52,6 +55,8 @@ pub struct TerraTerm {
     palette: Palette,
     flyout: Flyout,
     page: Option<SettingsPage>,
+    new_profile: bool,
+    profile_launch: Option<(Profile, bool)>,
     close_pending: bool,
     taskbar: Taskbar,
     dirty: bool,
@@ -64,12 +69,14 @@ impl TerraTerm {
         let instance = options.instance.to_ascii_lowercase();
         let runtime = Runtime::open(&instance)?;
         let store = Store::open(&instance, matches!(options.launch, Launch::Restore))?;
-        let settings = store.settings()?;
+        let settings = store.settings(&instance)?;
         i18n::set(settings.language);
         Ok(Self {
             instance,
             store,
             page: None,
+            new_profile: false,
+            profile_launch: None,
             settings,
             initial: Some((runtime, options.launch, options.cwd)),
             worker: None,
@@ -93,12 +100,13 @@ impl TerraTerm {
 
     pub fn window_options(&self) -> cpui::Options {
         cpui::Options::new("TerraTerm · ReConsole")
-            .app_id("ReConsole.TerraTerm")
+            .app_id(recent::app_id(&self.instance))
             .size(980, 600)
             .min_size(540, 410)
             .centered()
             .decorations(false)
             .theme(self.settings.skin.ui())
+            .text_scale(self.settings.ui_text_scale())
             .locale(i18n::locale())
             .fonts(pane::render::fonts(&self.settings.font_list()))
     }
@@ -106,7 +114,7 @@ impl TerraTerm {
     fn send(&mut self, job: Job) -> io::Result<()> {
         self.worker
             .as_mut()
-            .ok_or_else(|| io::Error::other(tr("无法连接 ReConsole")))?
+            .ok_or_else(|| io::Error::other(tr("Cannot reach ReConsole")))?
             .send(job)
     }
 
@@ -122,27 +130,36 @@ impl TerraTerm {
         ))
     }
 
-    fn default_profile(&mut self) -> io::Result<Profile> {
+    fn local_profile(&mut self, specified: Option<&str>) -> io::Result<Profile> {
         if self.palette.local.is_empty() {
             self.palette.local = profiles::local(&self.settings.profiles);
         }
-        let default = &self.settings.default_profile;
-        if default.is_empty() {
+        let name = specified.unwrap_or(&self.settings.default_profile);
+        if name.is_empty() {
             return Ok(self.palette.local[0].clone());
         }
         self.palette
             .local
             .iter()
-            .find(|p| p.name == *default)
+            .find(|p| p.name == name)
             .cloned()
-            .ok_or_else(|| io::Error::other(tr("默认配置已失效，请在设置中重新选择")))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{}: {name}", tr("Profile not found")),
+                )
+            })
     }
 
     fn initialize(&mut self, ui: &Ui<'_>, size: Size) -> io::Result<()> {
         let Some((runtime, launch, cwd)) = self.initial.take() else {
             return Ok(());
         };
-        self.worker = Some(Worker::new(runtime, ui.waker())?);
+        self.worker = Some(Worker::new(
+            runtime,
+            ui.waker(),
+            self.store.history(&self.instance),
+        )?);
         match launch {
             Launch::Attach(name) => self.send(Job::Join(name, None, size)),
             Launch::Local(command) => {
@@ -150,12 +167,12 @@ impl TerraTerm {
                     .first()
                     .and_then(|p| std::path::Path::new(p).file_stem())
                     .and_then(|n| n.to_str())
-                    .ok_or_else(|| io::Error::other(tr("缺少程序名")))?
+                    .ok_or_else(|| io::Error::other(tr("The program name is missing")))?
                     .to_owned();
                 self.start(Profile { name, command, cwd }, Lifetime::Temporary, size)
             }
             Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, Lifetime::Temporary, size),
-            Launch::Restore | Launch::New => {
+            Launch::Restore | Launch::New | Launch::Profile(_) => {
                 if matches!(launch, Launch::Restore) && self.settings.restore {
                     let layout = self.store.layout()?;
                     if !layout.tabs.is_empty() {
@@ -167,11 +184,15 @@ impl TerraTerm {
                         return Ok(());
                     }
                 }
-                let mut p = self.default_profile()?;
+                let requested = match &launch {
+                    Launch::Profile(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let mut profile = self.local_profile(requested)?;
                 if cwd.is_some() {
-                    p.cwd = cwd;
+                    profile.cwd = cwd;
                 }
-                self.start(p, Lifetime::Regular, size)
+                self.start(profile, Lifetime::Regular, size)
             }
         }
     }
@@ -252,9 +273,22 @@ impl TerraTerm {
                     self.message = Some(e.to_string());
                     false
                 }
-                Ok(Event::Joined { mark, view, size }) => {
+                Ok(Event::Joined {
+                    mut mark,
+                    view,
+                    size,
+                    directory,
+                }) => {
                     let mut pane = Pane::new(view, size, ui.waker())?;
-                    pane.set_skin(self.settings.skin);
+                    pane.set_appearance(self.settings.skin, self.settings.colors());
+                    if let Some(directory) = directory {
+                        let entry = Entry {
+                            directory,
+                            profile: mark.label,
+                        };
+                        mark.label = format!("{} - {}", entry.folder_name(), entry.profile);
+                        self.send(Job::History(Change::Opened(entry)))?;
+                    }
                     let name = mark.name.clone();
                     self.chrome.reset();
                     let index = self.groups.insert(self.current());
@@ -272,6 +306,10 @@ impl TerraTerm {
                 Ok(Event::Local(local)) => {
                     self.palette.local = local;
                     true
+                }
+                Ok(Event::Folders(folders)) => {
+                    self.flyout.folders = folders;
+                    false
                 }
                 Ok(Event::Sessions(sessions)) => {
                     self.palette.sessions = sessions;
@@ -295,13 +333,14 @@ impl TerraTerm {
                 }
             };
             if refresh && self.palette.open() {
-                self.palette.populate(&self.tabs);
+                self.palette
+                    .populate(&self.tabs, &self.settings.keybindings);
             }
         }
         if self.worker.as_ref().is_some_and(|w| w.pending == 0)
             && let Some((active, saved)) = self.restoring.take()
         {
-            if !saved.is_empty() {
+            if SPLIT_PANES && !saved.is_empty() {
                 let names: Vec<_> = self.tabs.iter().map(|t| t.mark.name.as_str()).collect();
                 self.groups.restore(&names, &saved);
             }
@@ -384,20 +423,53 @@ impl TerraTerm {
             }
             return Err(e);
         }
+        if settings.fonts != self.settings.fonts {
+            if let Err(error) = pane::render::apply_fonts(ui.font_system(), &settings.font_list()) {
+                if let Some(page) = &mut self.page {
+                    page.sync(&self.settings);
+                }
+                self.store.configure(&self.settings)?;
+                return Err(io::Error::other(error.to_string()));
+            }
+            ui.waker().wake();
+        }
         if settings.language != self.settings.language {
             i18n::set(settings.language);
             ui.set_locale(i18n::locale());
+            self.send(Job::History(Change::Language))?;
+        }
+        if settings.language != self.settings.language
+            || settings.keybindings != self.settings.keybindings
+        {
             if self.palette.open() {
-                self.palette.populate(&self.tabs);
+                self.palette.populate(&self.tabs, &settings.keybindings);
             }
+            ui.waker().wake();
+        }
+        if settings.terminal_layout != self.settings.terminal_layout
+            || settings.size != self.settings.size
+        {
+            ui.waker().wake();
+        }
+        if settings.ui_font_size != self.settings.ui_font_size {
+            ui.set_text_scale(settings.ui_text_scale());
         }
         if settings.skin != self.settings.skin {
             ui.set_theme(settings.skin.ui());
+        }
+        let colors = settings.colors();
+        if settings.skin != self.settings.skin || colors != self.settings.colors() {
             for tab in &mut self.tabs {
-                tab.pane.set_skin(settings.skin);
+                tab.pane.set_appearance(settings.skin, colors);
             }
+            ui.waker().wake();
         }
         let profiles_changed = settings.profiles != self.settings.profiles;
+        if profiles_changed
+            && let Some(edit) = Change::profile_edit(&self.settings.profiles, &settings.profiles)
+        {
+            self.send(Job::History(edit))?;
+        }
         self.dirty |= settings.restore != self.settings.restore;
         self.settings = settings;
         if ui.window() == Window::MAIN
@@ -413,20 +485,35 @@ impl TerraTerm {
     }
 
     fn settings_frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
-        ui.set_title(format_args!("{} — TerraTerm", tr("设置")));
-        let page = self
-            .page
-            .get_or_insert_with(|| SettingsPage::new(&self.settings));
-        match page.ui(
-            ui,
-            self.settings.skin,
-            &self.palette.local,
-            &self.palette.hosts,
-            &self.palette.ports,
-        ) {
+        // The independently minimized terminal may not receive frames.
+        self.receive(ui)?;
+        ui.set_title(format_args!("{} — TerraTerm", tr("Settings")));
+        let page = self.page.get_or_insert_with(|| {
+            chrome::taskbar::set_icon(ui);
+            SettingsPage::new(&self.settings)
+        });
+        if std::mem::take(&mut self.new_profile) {
+            page.new_profile(ui);
+        }
+        let event = ui.column().fill().gap(0.).children(|ui| {
+            chrome::settings_bar(ui, self.settings.skin);
+            page.ui(
+                ui,
+                self.settings.skin,
+                &self.palette.local,
+                &self.palette.hosts,
+                &self.palette.ports,
+            )
+        });
+        let launch = page.take_launch();
+        match event {
             SettingsEvent::None => {}
             SettingsEvent::Close => ui.close_window(),
             SettingsEvent::Apply(settings) => self.configure(ui, settings)?,
+        }
+        if launch.is_some() {
+            self.profile_launch = launch;
+            ui.waker().wake();
         }
         Ok(())
     }
@@ -449,31 +536,47 @@ impl TerraTerm {
                 }
                 self.palette.show(page, &self.tabs, &self.settings);
             }
+            Action::OpenFolder => {
+                let mut picker = FileDialog::open_folder().title(tr("Open folder…"));
+                if let Some(last) = self.flyout.folders.first() {
+                    picker = picker.directory(&last.directory);
+                } else if let Ok(cwd) = std::env::current_dir() {
+                    picker = picker.directory(cwd);
+                }
+                ui.show_file_dialog(PICK_FOLDER, picker);
+            }
+            Action::ForgetFolder(dir) => self.send(Job::History(Change::Forget(dir)))?,
             Action::Flyout => {
                 self.send(Job::Local(self.settings.profiles.clone()))?;
                 self.send(Job::Ssh)?;
                 self.send(Job::Ports)?;
-                self.flyout.open = true;
+                self.send(Job::History(Change::Refresh))?;
+                self.flyout.show(None);
             }
-            Action::Settings => {
+            Action::Settings | Action::NewProfile => {
+                self.new_profile = matches!(action, Action::NewProfile);
                 if self.page.is_none() {
                     self.send(Job::Local(self.settings.profiles.clone()))?;
                     self.send(Job::Ssh)?;
                     self.send(Job::Ports)?;
                 }
+                // CPUI only allows top-level windows to minimize independently.
+                let height = ui.window_monitor().map_or(724., |monitor| {
+                    (monitor.work_area.h - BAR_H).clamp(510. + BAR_H, 724.)
+                });
                 ui.open_window(
                     settings_window(),
-                    cpui::Options::new(tr("设置"))
-                        .parent(Window::MAIN)
-                        .size(900, 620)
-                        .min_size(780, 510)
+                    cpui::Options::new(tr("Settings"))
+                        .decorations(false)
+                        .size(900, height)
+                        .min_size(780, 510. + BAR_H)
                         .centered(),
                 );
             }
             Action::Start(profile) => self.start(profile, Lifetime::Regular, size)?,
             Action::StartOnce(profile) => self.start(profile, Lifetime::Temporary, size)?,
             Action::Default | Action::Temporary => {
-                let p = self.default_profile()?;
+                let p = self.local_profile(None)?;
                 let lifetime = if matches!(action, Action::Temporary) {
                     Lifetime::Temporary
                 } else {
@@ -490,9 +593,9 @@ impl TerraTerm {
                 if let Some(i) = self.current() {
                     let group = self.groups.group(i);
                     if self.groups.range(group).len() < 2 {
-                        ui.toast(tr("当前分栏只有一个标签"));
+                        ui.toast(tr("This column has only one tab"));
                     } else if !self.groups.can_split(ui.window_size().0) {
-                        ui.toast(tr("窗口太窄，无法继续分栏"));
+                        ui.toast(tr("The window is too narrow for another column"));
                     } else {
                         self.dirty |= self.groups.move_tabs(
                             &mut self.tabs,
@@ -522,7 +625,7 @@ impl TerraTerm {
                     self.tabs.iter().position(|t| t.mark.name == name)
                 } {
                     self.remove(i);
-                    ui.toast(tr("已分离 · 可从会话列表重连"));
+                    ui.toast(tr("Detached · reconnect from Sessions"));
                 }
             }
             Action::Find => {
@@ -532,15 +635,6 @@ impl TerraTerm {
             }
             Action::Fullscreen => self.mode(ui, Mode::Full),
             Action::Zen => self.mode(ui, Mode::Zen),
-            Action::SaveProfile(profile) => {
-                let mut settings = self.settings.clone();
-                settings
-                    .profiles
-                    .retain(|p| !p.name.eq_ignore_ascii_case(&profile.name));
-                settings.profiles.push(profile.clone());
-                self.configure(ui, settings)?;
-                self.start(profile, Lifetime::Regular, size)?;
-            }
             Action::ConnectSerial(profile) => {
                 let mut settings = self.settings.clone();
                 settings.serial = self.palette.serial.clone();
@@ -581,14 +675,36 @@ impl TerraTerm {
     }
 
     fn frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
+        #[cfg(feature = "perf-counters")]
+        crate::perf::frame(ui);
         self.taskbar.bind(ui);
         let (w, h) = ui.window_size();
         let top = if self.mode == Mode::Window { BAR_H } else { 0. };
         let rect = Rect::new(0., top, w, (h - top).max(1.));
-        let font = Font::mono(self.settings.size as f32);
-        let size = pane::grid(ui, font, rect);
-        self.initialize(ui, size)?;
+        let layout = pane::render::Layout::new(ui, rect, &self.settings);
+        let size = layout.size;
+        if self.initial.is_some() {
+            self.initialize(ui, size)?;
+            self.send(Job::History(Change::Refresh))?;
+        }
         self.receive(ui)?;
+        if let Some((profile, temporary)) = self.profile_launch.take() {
+            ui.focus_window();
+            self.start(
+                profile,
+                if temporary {
+                    Lifetime::Temporary
+                } else {
+                    Lifetime::Regular
+                },
+                size,
+            )?;
+        }
+        if let Some([dir]) = ui.file_dialog_result(PICK_FOLDER) {
+            self.send(Job::Local(self.settings.profiles.clone()))?;
+            self.send(Job::History(Change::Refresh))?;
+            self.flyout.show(Some(dir.clone()));
+        }
         if let Some(d) = self.update_tabs() {
             ui.request_repaint_after(d);
         }
@@ -634,20 +750,11 @@ impl TerraTerm {
                 }
                 self.chrome.reset();
             }
-            let keys = &ui.input().shortcuts;
-            if self.recent.len() > 1
-                && (keys.contains(&Shortcut::command(Key::Tab))
-                    || keys.contains(&Shortcut::command(Key::Tab).shift()))
-            {
-                let i = if ui.input().shift {
-                    0
-                } else {
-                    self.recent.len() - 2
-                };
-                action = Some(Action::Select(self.recent[i].clone()));
-            } else {
-                action = palette::shortcut(ui);
-            }
+            action = self
+                .settings
+                .keybindings
+                .pressed(ui.input())
+                .and_then(|command| palette::shortcut(command, &self.recent));
         }
         let skin = self.settings.skin;
         let t = skin.tokens();
@@ -658,7 +765,7 @@ impl TerraTerm {
                     &self.tabs,
                     &self.groups,
                     self.current(),
-                    skin,
+                    &self.settings,
                     !locked && !cancelled && ui.window_focused(),
                     &mut self.flyout.anchor,
                 );
@@ -677,7 +784,12 @@ impl TerraTerm {
                 return Ok(());
             };
             let focused = self.groups.group(current);
-            let size = pane::grid(ui, font, self.cards[focused]);
+            let focused_layout = if self.cards[focused] == rect {
+                layout
+            } else {
+                pane::render::Layout::new(ui, self.cards[focused], &self.settings)
+            };
+            let size = focused_layout.size;
             let tab = &mut self.tabs[current];
             if ui.window_focused() {
                 tab.unread = false;
@@ -707,8 +819,12 @@ impl TerraTerm {
                             .size(card.w, card.h)
                             .overflow_hidden()
                             .children(|ui| {
-                                let result =
-                                    tab.pane.ui(ui, card, font, self.settings.ime, interactive);
+                                let grid = if g == focused {
+                                    focused_layout
+                                } else {
+                                    pane::render::Layout::new(ui, card, &self.settings)
+                                };
+                                let result = tab.pane.ui(ui, grid, &self.settings, interactive);
                                 if self.cards.len() > 1 && g == focused {
                                     ui.row()
                                         .absolute()
@@ -722,13 +838,9 @@ impl TerraTerm {
                                 result
                             })
                     });
-                    match result {
-                        Ok(true) => action = Some(Action::Detach(tab.mark.name.clone())),
-                        Ok(false) => {}
-                        Err(e) => {
-                            self.remove(index);
-                            return Err(e);
-                        }
+                    if let Err(e) = result {
+                        self.remove(index);
+                        return Err(e);
                     }
                     if g + 1 < self.cards.len()
                         && self.chrome.divider(
@@ -797,19 +909,30 @@ impl App for TerraTerm {
             app.quit();
             return;
         }
+        if self.profile_launch.is_some() && app.is_window_minimized(Window::MAIN) {
+            app.focus_window(Window::MAIN);
+        }
         if self.page.is_some() && !app.windows().contains(&settings_window()) {
             self.page = None;
         }
-        self.update_tabs();
+        // Visible windows drain once in frame(), not again on every reader
+        // wake. Hidden terminals must still answer VT queries and release buffers.
+        if !app.is_window_visible(Window::MAIN) || app.is_window_minimized(Window::MAIN) {
+            self.update_tabs();
+        }
     }
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.pane.id() == tag) {
-            tab.pane.paint(frame, rect);
+        let id = tag & !pane::BACKGROUND;
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.pane.id() == id) {
+            tab.pane.paint(tag, frame, rect);
         }
     }
 }
 
 pub fn run(options: Options) -> io::Result<()> {
     let app = TerraTerm::new(options)?;
-    cpui::run(app.window_options(), app).map_err(|e| io::Error::other(e.to_string()))
+    let result = cpui::run(app.window_options(), app).map_err(|e| io::Error::other(e.to_string()));
+    #[cfg(feature = "perf-counters")]
+    crate::perf::flush();
+    result
 }

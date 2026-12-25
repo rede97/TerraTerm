@@ -23,15 +23,9 @@ pub const KEYS: &[Key] = &[
     Key::F12,
 ];
 
-pub fn collect(
-    ui: &mut Ui<'_>,
-    response: &Response,
-    mode: Modes,
-    keyboard: u8,
-    out: &mut Vec<u8>,
-) -> bool {
+pub fn collect(ui: &mut Ui<'_>, response: &Response, mode: Modes, keyboard: u8, out: &mut Vec<u8>) {
     let Some(ime) = ui.ime_on(response) else {
-        return false;
+        return;
     };
     let text = ime.text();
     if !text.is_empty() {
@@ -44,11 +38,12 @@ pub fn collect(
         }
     }
     // Candidate navigation and editing belong to the IME, not the shell.
-    let detach = ime.preedit().is_empty() && keys(ui.input(), mode, keyboard, out);
+    if ime.preedit().is_empty() {
+        keys(ui.input(), mode, keyboard, out);
+    }
     if ui.input().keys.contains(&Key::Tab) {
         ui.take_key(Key::Tab);
     }
-    detach
 }
 
 // Winc's paste uses CR even inside brackets and leaves other controls intact.
@@ -75,7 +70,7 @@ pub(super) fn paste(text: &str, bracketed: bool, out: &mut Vec<u8>) {
     }
 }
 
-fn keys(input: &Input, mode: Modes, keyboard: u8, out: &mut Vec<u8>) -> bool {
+fn keys(input: &Input, mode: Modes, keyboard: u8, out: &mut Vec<u8>) {
     // Shortcuts retain modifiers even for keys claimed by .ime(). CPUI also
     // emits an editing key for each named key and Ctrl+A/C/X/Y/Z. Pair them
     // once: CPUI can defer a suffix of the editing keys to a later UI pass.
@@ -93,9 +88,6 @@ fn keys(input: &Input, mode: Modes, keyboard: u8, out: &mut Vec<u8>) -> bool {
                 }
                 if mods.alt || c == 'v' {
                     continue;
-                }
-                if c == ']' && !mods.shift {
-                    return true;
                 }
                 // CPUI gives the unshifted key. Legacy Ctrl+? sends DEL, but
                 // Kitty reports the slash key and Shift separately.
@@ -124,7 +116,6 @@ fn keys(input: &Input, mode: Modes, keyboard: u8, out: &mut Vec<u8>) -> bool {
     for &key in editing {
         named(key, held, mode, keyboard, out);
     }
-    false
 }
 
 fn named(key: Key, mut mods: Mods, mode: Modes, keyboard: u8, out: &mut Vec<u8>) {
@@ -195,12 +186,13 @@ mod tests {
             input.push_shortcut(Shortcut::new(c).ctrl());
         }
         let mut out = Vec::new();
-        assert!(keys(&input, Modes::default(), 0, &mut out));
-        assert_eq!(out, b"\x03\x04\x1a");
+        keys(&input, Modes::default(), 0, &mut out);
+        // A rebound detach key no longer consumes Ctrl+] in the terminal.
+        assert_eq!(out, b"\x03\x04\x1a\x1d");
     }
 
     #[test]
-    fn kitty_disambiguates_shortcuts_but_keeps_paste_and_detach_local() {
+    fn kitty_disambiguates_shortcuts_but_keeps_paste_local() {
         let mut input = Input::default();
         input.push_shortcut(Shortcut::new('c').ctrl());
         input.push_shortcut(Shortcut::new('v').ctrl());
@@ -210,8 +202,8 @@ mod tests {
         input.push_shortcut(Shortcut::new(Key::Escape));
         input.push_shortcut(Shortcut::new(']').ctrl());
         let mut out = Vec::new();
-        assert!(keys(&input, Modes::default(), DISAMBIGUATE, &mut out));
-        assert_eq!(out, b"\x1b[99;5u\x1b[32;5u\x1b[47;6u\x1b[27u");
+        keys(&input, Modes::default(), DISAMBIGUATE, &mut out);
+        assert_eq!(out, b"\x1b[99;5u\x1b[32;5u\x1b[47;6u\x1b[27u\x1b[93;5u");
     }
 
     #[test]

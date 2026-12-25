@@ -5,7 +5,7 @@ use super::theme::{
     BAR_H, COMPACT_W, CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_MICRO, SETTINGS_CONTROL_H,
     SETTINGS_STEP_W, SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_VALUE_W, Tokens, WEIGHT_TITLE,
 };
-use cpui::{Color, Direction, IconName as Icon, Response, Style, Ui};
+use cpui::{Color, Direction, IconName as Icon, MotionEffect, Response, Sizing, Style, Ui};
 use std::panic::Location;
 
 pub const CLEAR: Color = Color {
@@ -22,6 +22,26 @@ pub const fn white(a: f32) -> Color {
         b: 1.,
         a,
     }
+}
+
+/// CPUI already colors the 1px field border on focus. Skip the additional
+/// outer ring on editors, not on buttons that rely on it for keyboard focus.
+pub fn editors<R>(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    let mut theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
+    theme.accent = theme.ring;
+    theme.ring = CLEAR;
+    ui.with_theme(theme, body)
+}
+
+/// Keep the menu highlight on the hovered row, as in editable combo boxes.
+pub fn select<V: PartialEq + Clone>(
+    ui: &mut Ui<'_>,
+    value: &mut V,
+    options: &[(V, &str)],
+    width: impl Into<Sizing>,
+) -> bool {
+    let theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
+    ui.with_theme(theme, |ui| ui.select(value, options).w(width).changed())
 }
 
 /// Open a built-in link with the user's browser, without invoking a shell.
@@ -42,8 +62,11 @@ pub fn open_url(ui: &mut Ui<'_>, url: &'static str) {
         )
     };
     if result as isize <= 32 {
-        ui.toast(format_args!("{}: {url}", crate::i18n::tr("无法打开链接")))
-            .danger();
+        ui.toast(format_args!(
+            "{}: {url}",
+            crate::i18n::tr("Could not open link")
+        ))
+        .danger();
     }
 }
 
@@ -83,26 +106,6 @@ pub fn interactive_keyed<R>(
     })
 }
 
-/// Rows with an independent child button must leave the child's hit area free.
-#[track_caller]
-pub fn compound_keyed<R>(
-    ui: &mut Ui<'_>,
-    key: &str,
-    mut style: Style,
-    draw: impl FnOnce(&mut Ui<'_>, bool) -> R,
-) -> (R, Response) {
-    style.direction = Direction::Stack;
-    ui.key((Location::caller(), key), |ui| {
-        let over = ui.local("hover", || false);
-        let (drawn, hit) = ui
-            .stack()
-            .style(style)
-            .children_with_response(|ui| draw(ui, over));
-        hover(ui, over, &hit);
-        (drawn, hit)
-    })
-}
-
 fn hover(ui: &mut Ui<'_>, over: bool, hit: &Response) {
     if over != hit.hovered() {
         ui.local_mut("hover", || false, |value| *value = hit.hovered());
@@ -110,8 +113,16 @@ fn hover(ui: &mut Ui<'_>, over: bool, hit: &Response) {
     }
 }
 
+pub fn shortcut_tip(ui: &mut Ui<'_>, hit: &Response, label: &str, shortcut: &str) {
+    if shortcut.is_empty() {
+        ui.tooltip(hit, label);
+    } else {
+        ui.tooltip(hit, format_args!("{label}  {shortcut}"));
+    }
+}
+
 /// `.chrome-icon-btn`: 30px, chrome text, chrome hover, accent while hovered.
-pub fn chrome_button(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str) -> bool {
+pub fn chrome_button(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str, shortcut: &str) -> bool {
     let (_, hit) = interactive_keyed(
         ui,
         tip,
@@ -130,7 +141,7 @@ pub fn chrome_button(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str) -> bool
                 });
         },
     );
-    ui.tooltip(&hit, tip);
+    shortcut_tip(ui, &hit, tip, shortcut);
     hit.clicked()
 }
 

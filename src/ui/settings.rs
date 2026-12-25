@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Contents of the native settings window. Edits take effect immediately;
-//! only the font picker keeps its own draft until Apply.
+//! Contents of the native settings window. Font and shortcut edits take
+//! effect on confirmation; other controls apply their changes immediately.
+mod colors;
 mod fontpicker;
+mod profiles;
+mod shortcuts;
 
 use super::{
     kit::{self, ButtonKind, CLEAR},
-    pane::render::CHROME_MONO,
     theme::{
         CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_DESC, FS_LABEL, FS_XL, SETTINGS_BOTTOM,
         SETTINGS_BUTTON_W, SETTINGS_CHOICE_W, SETTINGS_CONTROL_H, SETTINGS_GROUP_GAP,
@@ -17,7 +19,7 @@ use crate::{
     i18n::{Lang, tr},
     profiles::Profile,
     serial::{Flow, Mode, Parity},
-    settings::{ImeMode, Settings},
+    settings::{Alignment, ImeMode, MAX_PADDING, Settings, UI_FONT_SIZES},
 };
 use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
 use fontpicker::{FontPicker, Outcome};
@@ -30,15 +32,17 @@ const ABOUT_BUTTON_W: f32 = 148.;
 enum Panel {
     General,
     Appearance,
+    Shortcuts,
     Profile,
     Ssh,
     Serial,
 }
 
 impl Panel {
-    const ALL: [Panel; 5] = [
+    const ALL: [Panel; 6] = [
         Panel::General,
         Panel::Appearance,
+        Panel::Shortcuts,
         Panel::Profile,
         Panel::Ssh,
         Panel::Serial,
@@ -46,11 +50,12 @@ impl Panel {
 
     fn label(self) -> &'static str {
         match self {
-            Self::General => tr("通用"),
-            Self::Appearance => tr("外观"),
-            Self::Profile => tr("配置"),
+            Self::General => tr("General"),
+            Self::Appearance => tr("Appearance"),
+            Self::Shortcuts => tr("Shortcuts"),
+            Self::Profile => tr("Profiles"),
             Self::Ssh => "SSH",
-            Self::Serial => tr("串口"),
+            Self::Serial => tr("Serial"),
         }
     }
 
@@ -58,6 +63,7 @@ impl Panel {
         match self {
             Self::General => Icon::Checklist,
             Self::Appearance => Icon::Palette,
+            Self::Shortcuts => Icon::Keyboard,
             Self::Profile => Icon::FileShell,
             Self::Ssh => Icon::Globe,
             Self::Serial => Icon::Usb,
@@ -73,8 +79,11 @@ enum Setting {
     History,
     Ime,
     Skin,
+    UiFontSize,
     Fonts,
     Size,
+    Padding,
+    Alignment,
     DefaultProfile,
     Port,
     Baud,
@@ -85,15 +94,41 @@ enum Setting {
     Flow,
 }
 
+fn segments<V: PartialEq, const N: usize>(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    setting: Setting,
+    value: &mut V,
+    options: [(V, &str); N],
+) -> bool {
+    let theme = Theme {
+        muted: t.inset,
+        surface: t.btn_solid,
+        ..ui.theme()
+    };
+    ui.with_theme(theme, |ui| {
+        ui.segmented(value)
+            .aria_label(setting.label())
+            .children(|group| {
+                for (choice, label) in options {
+                    group.item(choice, label);
+                }
+            })
+    })
+}
+
 impl Setting {
-    const ALL: [Setting; 15] = [
+    const ALL: [Setting; 18] = [
         Setting::Language,
         Setting::Restore,
         Setting::History,
         Setting::Ime,
         Setting::Skin,
+        Setting::UiFontSize,
         Setting::Fonts,
         Setting::Size,
+        Setting::Padding,
+        Setting::Alignment,
         Setting::DefaultProfile,
         Setting::Port,
         Setting::Baud,
@@ -107,7 +142,12 @@ impl Setting {
     fn panel(self) -> Panel {
         match self {
             Self::Language | Self::Restore | Self::History | Self::Ime => Panel::General,
-            Self::Skin | Self::Fonts | Self::Size => Panel::Appearance,
+            Self::Skin
+            | Self::UiFontSize
+            | Self::Fonts
+            | Self::Size
+            | Self::Padding
+            | Self::Alignment => Panel::Appearance,
             Self::DefaultProfile => Panel::Profile,
             Self::Port
             | Self::Baud
@@ -121,55 +161,62 @@ impl Setting {
 
     fn group(self) -> &'static str {
         match self {
-            Self::Language => tr("语言"),
-            Self::Restore | Self::History => tr("会话"),
-            Self::Ime => tr("输入法"),
-            Self::Skin => tr("界面皮肤"),
-            Self::Fonts | Self::Size => tr("字体"),
-            Self::DefaultProfile => tr("默认终端"),
+            Self::Language => tr("Language"),
+            Self::Restore | Self::History => tr("Session"),
+            Self::Ime => tr("Input method"),
+            Self::Skin | Self::UiFontSize => tr("Interface"),
+            Self::Fonts | Self::Size => tr("Terminal font"),
+            Self::Padding | Self::Alignment => tr("Terminal layout"),
+            Self::DefaultProfile => tr("Default terminal"),
             Self::Port
             | Self::Baud
             | Self::Mode
             | Self::Bits
             | Self::Parity
             | Self::Stops
-            | Self::Flow => tr("默认参数"),
+            | Self::Flow => tr("Default parameters"),
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Language => tr("界面语言"),
-            Self::Restore => tr("启动时自动重连标签"),
-            Self::History => tr("新会话历史"),
-            Self::Ime => tr("输入法定位"),
-            Self::Skin => tr("界面皮肤"),
-            Self::Fonts => tr("字体族"),
-            Self::Size => tr("字号"),
-            Self::DefaultProfile => tr("新建标签的默认终端"),
-            Self::Port => tr("设备"),
-            Self::Baud => tr("波特率"),
-            Self::Mode => tr("模式"),
-            Self::Bits => tr("数据位"),
-            Self::Parity => tr("校验"),
-            Self::Stops => tr("停止位"),
-            Self::Flow => tr("流控"),
+            Self::Language => tr("Interface language"),
+            Self::Restore => tr("Reconnect tabs on startup"),
+            Self::History => tr("New session history"),
+            Self::Ime => tr("Input method position"),
+            Self::Skin => tr("Interface skin"),
+            Self::UiFontSize => tr("Interface font size"),
+            Self::Fonts => tr("Font family"),
+            Self::Size => tr("Terminal font size"),
+            Self::Padding => tr("Padding"),
+            Self::Alignment => tr("Vertical alignment"),
+            Self::DefaultProfile => tr("Default terminal for new tabs"),
+            Self::Port => tr("Device"),
+            Self::Baud => tr("Baud rate"),
+            Self::Mode => tr("Mode"),
+            Self::Bits => tr("Data bits"),
+            Self::Parity => tr("Parity"),
+            Self::Stops => tr("Stop bits"),
+            Self::Flow => tr("Flow control"),
         }
     }
 
     fn description(self) -> Option<&'static str> {
         Some(match self {
-            Self::Language => tr("界面与设置使用的语言。"),
+            Self::Language => tr("The language of the interface and of these settings."),
             Self::Restore => {
-                tr("仅重连关闭窗口时仍打开的普通标签。临时标签和手动分离的标签不会重连。")
+                tr("Only regular tabs left open when you close the window reconnect. Temporary and manually detached tabs are excluded.")
             }
-            Self::History => tr("每个新会话保留的回滚内容上限，单位 MiB。"),
-            Self::Ime => tr("候选窗跟随终端光标，或固定在左下角。"),
-            Self::Skin => tr("作用于设置、菜单、命令面板与标签栏。"),
+            Self::History => tr("How much scrollback each new session keeps, in MiB."),
+            Self::Ime => tr("The candidate window follows the terminal cursor, or stays in the bottom left."),
+            Self::Skin => tr("Applies to settings, menus, the command palette and the tab bar."),
+            Self::UiFontSize => tr("Tabs, menus and settings, in pixels. Reset to follow the system."),
             Self::Fonts => "",
-            Self::Size => tr("终端字体的像素大小。"),
-            Self::DefaultProfile => tr("+ 按钮与命令面板使用。"),
-            Self::Port => tr("新建串口终端时预填的端口。"),
+            Self::Size => tr("Terminal text and font preview, in pixels."),
+            Self::Padding => tr("Space on all four sides of the terminal, in pixels (0–10)."),
+            Self::Alignment => tr("Keep the first or last row flush with the padding."),
+            Self::DefaultProfile => tr("Used by the + button and the command palette."),
+            Self::Port => tr("The port a new serial terminal starts with."),
             Self::Baud | Self::Mode | Self::Bits | Self::Parity | Self::Stops | Self::Flow => "",
         })
         .filter(|text| !text.is_empty())
@@ -190,8 +237,11 @@ impl Setting {
             Self::History => "history",
             Self::Ime => "ime",
             Self::Skin => "skin",
+            Self::UiFontSize => "ui-font-size",
             Self::Fonts => "fonts",
             Self::Size => "size",
+            Self::Padding => "terminal-padding",
+            Self::Alignment => "terminal-alignment",
             Self::DefaultProfile => "default-profile",
             Self::Port => "port",
             Self::Baud => "baud",
@@ -215,7 +265,10 @@ pub struct Page {
     draft: Settings,
     defaults: Settings,
     query: String,
+    shortcuts: shortcuts::Editor,
     picker: Option<FontPicker>,
+    colors: colors::Gallery,
+    profiles: profiles::Profiles,
 }
 
 impl Page {
@@ -225,11 +278,26 @@ impl Page {
             draft: settings.clone(),
             defaults: Settings::default(),
             query: String::new(),
+            shortcuts: shortcuts::Editor::default(),
             picker: None,
+            colors: colors::Gallery::default(),
+            profiles: profiles::Profiles::default(),
         }
     }
 
-    /// External changes must not reset navigation, search, or a pending font edit.
+    pub fn new_profile(&mut self, ui: &mut Ui<'_>) {
+        if self.picker.is_none() && !self.colors.open() && !self.profiles.open() {
+            self.panel = Panel::Profile;
+            self.query.clear();
+            self.profiles.new_profile(ui);
+        }
+    }
+
+    pub fn take_launch(&mut self) -> Option<(Profile, bool)> {
+        self.profiles.take_launch()
+    }
+
+    /// External changes must not reset navigation, search, or a pending edit.
     pub fn sync(&mut self, settings: &Settings) {
         self.draft.clone_from(settings);
     }
@@ -242,8 +310,11 @@ impl Page {
             Setting::History => d.history_mib != s.history_mib,
             Setting::Ime => d.ime != s.ime,
             Setting::Skin => d.skin != s.skin,
+            Setting::UiFontSize => d.ui_font_size != s.ui_font_size,
             Setting::Fonts => d.fonts != s.fonts,
             Setting::Size => d.size != s.size,
+            Setting::Padding => d.terminal_layout.padding != s.terminal_layout.padding,
+            Setting::Alignment => d.terminal_layout.alignment != s.terminal_layout.alignment,
             Setting::DefaultProfile => d.default_profile != s.default_profile,
             Setting::Port => d.serial.port != s.serial.port,
             Setting::Baud => d.serial.baud != s.serial.baud,
@@ -264,8 +335,11 @@ impl Page {
             Setting::History => d.history_mib = s.history_mib,
             Setting::Ime => d.ime = s.ime,
             Setting::Skin => d.skin = s.skin,
+            Setting::UiFontSize => d.ui_font_size = s.ui_font_size,
             Setting::Fonts => d.fonts.clone_from(&s.fonts),
             Setting::Size => d.size = s.size,
+            Setting::Padding => d.terminal_layout.padding = s.terminal_layout.padding,
+            Setting::Alignment => d.terminal_layout.alignment = s.terminal_layout.alignment,
             Setting::DefaultProfile => d.default_profile.clone_from(&s.default_profile),
             Setting::Port => d.serial.port.clone_from(&s.serial.port),
             Setting::Baud => d.serial.baud = s.serial.baud,
@@ -289,11 +363,13 @@ impl Page {
             .py(16.)
             .gap(SETTINGS_NAV_GAP)
             .children(|ui| {
-                ui.text_input(&mut self.query)
-                    .icon(Icon::Search)
-                    .placeholder(tr("搜索设置"))
-                    .clearable()
-                    .w_fill();
+                kit::editors(ui, |ui| {
+                    ui.text_input(&mut self.query)
+                        .icon(Icon::Search)
+                        .placeholder(tr("Search settings"))
+                        .clearable()
+                        .w_fill();
+                });
                 ui.column().h(6.).children(|_| {});
                 for panel in Panel::ALL {
                     let active = panel == self.panel && self.query.trim().is_empty();
@@ -398,7 +474,7 @@ impl Page {
                                         t.muted
                                     });
                                 });
-                            ui.tooltip(&hit, tr("恢复默认"));
+                            ui.tooltip(&hit, tr("Restore default"));
                             reset = hit.clicked();
                         } else {
                             ui.row().style(slot).children(|_| {});
@@ -436,37 +512,38 @@ impl Page {
         let key = setting.key();
         let width = SETTINGS_CHOICE_W.max(210.);
         match setting {
-            Setting::Language => {
-                // Always expose both languages in their own script, even if
-                // the current interface language is unfamiliar.
-                let theme = Theme {
-                    muted: t.inset,
-                    surface: t.btn_solid,
-                    ..ui.theme()
-                };
-                ui.with_theme(theme, |ui| {
-                    ui.segmented(&mut d.language)
-                        .aria_label(setting.label())
-                        .children(|group| {
-                            for lang in Lang::ALL {
-                                group.item(lang, lang.label());
-                            }
-                        })
-                })
+            Setting::Language => segments(
+                ui,
+                t,
+                setting,
+                &mut d.language,
+                Lang::ALL.map(|lang| (lang, lang.label())),
+            ),
+            Setting::Padding => {
+                kit::stepper(ui, t, &mut d.terminal_layout.padding, 0..=MAX_PADDING, key)
             }
+            Setting::Alignment => segments(
+                ui,
+                t,
+                setting,
+                &mut d.terminal_layout.alignment,
+                [
+                    (Alignment::Top, tr("Top")),
+                    (Alignment::Bottom, tr("Bottom")),
+                ],
+            ),
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
             Setting::History => kit::stepper(ui, t, &mut d.history_mib, 0..=64, key),
-            Setting::Ime => ui
-                .select(
-                    &mut d.ime,
-                    &[
-                        (ImeMode::Auto, tr("自动识别")),
-                        (ImeMode::Pinned, tr("固定在左下角")),
-                        (ImeMode::Native, tr("跟随原生光标")),
-                    ],
-                )
-                .w(width)
-                .changed(),
+            Setting::Ime => kit::select(
+                ui,
+                &mut d.ime,
+                &[
+                    (ImeMode::Auto, tr("Automatic")),
+                    (ImeMode::Pinned, tr("Bottom left")),
+                    (ImeMode::Native, tr("Follow the native cursor")),
+                ],
+                width,
+            ),
             Setting::Skin => {
                 let mut changed = false;
                 for skin in [Skin::Cursor, Skin::VsCode] {
@@ -481,7 +558,7 @@ impl Page {
                 if kit::button(
                     ui,
                     t,
-                    tr("配置…"),
+                    tr("Configure…"),
                     ButtonKind::Link,
                     SETTINGS_BUTTON_W,
                     None,
@@ -491,10 +568,20 @@ impl Page {
                 }
                 false
             }
+            Setting::UiFontSize => {
+                let mut size = d
+                    .ui_font_size
+                    .unwrap_or_else(|| ui.theme().font_size.round() as u32);
+                let changed = kit::stepper(ui, t, &mut size, UI_FONT_SIZES, key);
+                if changed {
+                    d.ui_font_size = Some(size.clamp(*UI_FONT_SIZES.start(), *UI_FONT_SIZES.end()));
+                }
+                changed
+            }
             Setting::Size => kit::stepper(ui, t, &mut d.size, 8..=36, key),
             Setting::DefaultProfile => {
                 let mut options = Vec::with_capacity(local.len().max(1));
-                options.push(("", tr("系统 cmd")));
+                options.push(("", tr("System cmd")));
                 options.extend(
                     local
                         .iter()
@@ -502,70 +589,66 @@ impl Page {
                         .map(|p| (p.name.as_str(), p.name.as_str())),
                 );
                 let mut selected = d.default_profile.as_str();
-                let changed = ui
-                    .combobox(&mut selected, &options)
-                    .placeholder(tr("请重新选择配置"))
-                    .w(width)
-                    .changed();
+                let changed = kit::editors(ui, |ui| {
+                    ui.combobox(&mut selected, &options)
+                        .placeholder(tr("Choose a profile again"))
+                        .w(width)
+                        .changed()
+                });
                 if changed {
                     d.default_profile = selected.to_owned();
                 }
                 changed
             }
-            Setting::Port => ui
-                .text_input(&mut d.serial.port)
-                .placeholder("COM1")
-                .w(width)
-                .changed(),
-            Setting::Baud => ui
-                .number_input(&mut d.serial.baud, 1..=u32::MAX)
-                .no_steppers()
-                .w(width)
-                .changed(),
-            Setting::Mode => ui
-                .select(
-                    &mut d.serial.mode,
-                    &[
-                        (Mode::Terminal, "Terminal"),
-                        (Mode::Log, tr("Log · 安全日志")),
-                        (Mode::At, tr("AT · 指令")),
-                    ],
-                )
-                .w(width)
-                .changed(),
-            Setting::Bits => ui
-                .select(
-                    &mut d.serial.bits,
-                    &[(5, "5"), (6, "6"), (7, "7"), (8, "8")],
-                )
-                .w(width)
-                .changed(),
-            Setting::Parity => ui
-                .select(
-                    &mut d.serial.parity,
-                    &[
-                        (Parity::None, tr("无")),
-                        (Parity::Odd, tr("奇")),
-                        (Parity::Even, tr("偶")),
-                    ],
-                )
-                .w(width)
-                .changed(),
-            Setting::Stops => ui
-                .select(&mut d.serial.stops, &[(1, "1"), (2, "2")])
-                .w(width)
-                .changed(),
-            Setting::Flow => ui
-                .select(
-                    &mut d.serial.flow,
-                    &[
-                        (Flow::None, tr("无")),
-                        (Flow::Hardware, "RTS / CTS"),
-                        (Flow::Software, "XON / XOFF"),
-                    ],
-                )
-                .w(width)
-                .changed(),
+            Setting::Port => kit::editors(ui, |ui| {
+                ui.text_input(&mut d.serial.port)
+                    .placeholder("COM1")
+                    .w(width)
+                    .changed()
+            }),
+            Setting::Baud => kit::editors(ui, |ui| {
+                ui.number_input(&mut d.serial.baud, 1..=u32::MAX)
+                    .no_steppers()
+                    .w(width)
+                    .changed()
+            }),
+            Setting::Mode => kit::select(
+                ui,
+                &mut d.serial.mode,
+                &[
+                    (Mode::Terminal, "Terminal"),
+                    (Mode::Log, tr("Log · security log")),
+                    (Mode::At, tr("AT · commands")),
+                ],
+                width,
+            ),
+            Setting::Bits => kit::select(
+                ui,
+                &mut d.serial.bits,
+                &[(5, "5"), (6, "6"), (7, "7"), (8, "8")],
+                width,
+            ),
+            Setting::Parity => kit::select(
+                ui,
+                &mut d.serial.parity,
+                &[
+                    (Parity::None, tr("None")),
+                    (Parity::Odd, tr("Odd")),
+                    (Parity::Even, tr("Even")),
+                ],
+                width,
+            ),
+            Setting::Stops => kit::select(ui, &mut d.serial.stops, &[(1, "1"), (2, "2")], width),
+            Setting::Flow => kit::select(
+                ui,
+                &mut d.serial.flow,
+                &[
+                    (Flow::None, tr("None")),
+                    (Flow::Hardware, "RTS / CTS"),
+                    (Flow::Software, "XON / XOFF"),
+                ],
+                width,
+            ),
         }
     }
 
@@ -651,29 +734,29 @@ impl Page {
                 .cubic_to(2.6, 11.7, 2.3, 9.3, 1.2, 9.3);
             path
         });
-        let (_, hit) =
-            kit::interactive(ui, Style::row().size(ABOUT_BUTTON_W, CTRL_H), |ui, over| {
-                ui.row()
-                    .fill()
-                    .items_center()
-                    .justify_center()
-                    .gap(6.)
-                    .rounded(t.radius_ctrl)
-                    .bg(if over {
-                        t.btn_solid.mix(t.text, 0.08)
-                    } else {
-                        t.btn_solid
-                    })
-                    .children(|ui| {
-                        ui.canvas(14., 14.).pointer_events_none().paint(|p| {
-                            p.stroke_path(&MARK, StrokeStyle::new(1.2).cap(LineCap::Round), t.text);
-                        });
-                        ui.text("TerraTerm GitHub")
-                            .text_size(FS_CTRL)
-                            .font_weight(WEIGHT_TITLE)
-                            .text_color(t.text);
+        let width = (ABOUT_BUTTON_W * ui.theme().text_scale).max(ABOUT_BUTTON_W);
+        let (_, hit) = kit::interactive(ui, Style::row().size(width, CTRL_H), |ui, over| {
+            ui.row()
+                .fill()
+                .items_center()
+                .justify_center()
+                .gap(6.)
+                .rounded(t.radius_ctrl)
+                .bg(if over {
+                    t.btn_solid.mix(t.text, 0.08)
+                } else {
+                    t.btn_solid
+                })
+                .children(|ui| {
+                    ui.canvas(14., 14.).pointer_events_none().paint(|p| {
+                        p.stroke_path(&MARK, StrokeStyle::new(1.2).cap(LineCap::Round), t.text);
                     });
-            });
+                    ui.text("TerraTerm GitHub")
+                        .text_size(FS_CTRL)
+                        .font_weight(WEIGHT_TITLE)
+                        .text_color(t.text);
+                });
+        });
         ui.tooltip(&hit, REPOSITORY_URL);
         if hit.clicked() {
             kit::open_url(ui, REPOSITORY_URL);
@@ -683,18 +766,18 @@ impl Page {
     fn overview(ui: &mut Ui<'_>, t: &Tokens, query: &str) -> bool {
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(query);
         let general = matches(Panel::General.label());
-        let about = tr("关于");
-        let description = tr("基于 ReConsole 的原生终端工作区");
+        let about = tr("About");
+        let description = tr("Native terminal workspace powered by ReConsole");
         let show_about = general
             || [
                 about,
                 description,
                 "TerraTerm",
                 crate::VERSION,
-                tr("版本"),
+                tr("Version"),
                 "TerraTerm GitHub",
                 env!("CARGO_PKG_LICENSE"),
-                tr("许可"),
+                tr("License"),
             ]
             .into_iter()
             .any(matches);
@@ -727,20 +810,21 @@ impl Page {
             });
         }
 
-        let updates = tr("更新");
-        let automatic = tr("自动检查更新");
-        let manual = tr("手动检查");
-        let check = tr("检查更新");
-        let all = general || matches(updates) || matches(tr("暂未开放"));
-        let startup = tr("启动时检查是否有新版本。");
-        let now = tr("立即检查是否有新版本。");
-        let show_auto = all || matches(automatic) || matches(tr("自动更新")) || matches(startup);
+        let updates = tr("Updates");
+        let automatic = tr("Check for updates automatically");
+        let manual = tr("Manual check");
+        let check = tr("Check for updates");
+        let all = general || matches(updates) || matches(tr("Not yet available"));
+        let startup = tr("Check for a new version at startup.");
+        let now = tr("Check for a new version now.");
+        let show_auto =
+            all || matches(automatic) || matches(tr("Automatic updates")) || matches(startup);
         let show_manual = all || matches(manual) || matches(check) || matches(now);
         if show_auto || show_manual {
             ui.column().w_fill().gap(8.).children(|ui| {
                 ui.row().items_center().gap(8.).pb(4.).children(|ui| {
                     kit::group_title(ui, updates, t.muted);
-                    ui.text(tr("暂未开放"))
+                    ui.text(tr("Not yet available"))
                         .text_size(FS_CAPTION)
                         .text_color(t.muted);
                 });
@@ -836,64 +920,31 @@ impl Page {
                 }
             });
         }
+        if (self.panel == Panel::Appearance && !searching)
+            || (searching
+                && (tr("Color scheme").to_lowercase().contains(query)
+                    || Panel::Appearance.label().to_lowercase().contains(query)
+                    || crate::schemes::BUILTINS
+                        .iter()
+                        .any(|(name, _)| name.to_lowercase().contains(query))
+                    || self
+                        .draft
+                        .custom_schemes
+                        .iter()
+                        .any(|s| s.name.to_lowercase().contains(query))))
+        {
+            found = true;
+            edited |= self.colors.section(ui, t, &mut self.draft);
+        }
+        if searching {
+            found |= self.shortcut_matches(ui, t, query);
+        }
         if searching && !found {
-            ui.text(tr("未找到匹配的设置"))
+            ui.text(tr("No matching settings"))
                 .text_size(FS_BODY)
                 .text_color(t.muted);
         }
         edited
-    }
-
-    fn profiles(&mut self, ui: &mut Ui<'_>, t: &Tokens) -> bool {
-        let mut remove = None;
-        Self::group(ui, t, tr("自定义配置"), |ui| {
-            if self.draft.profiles.is_empty() {
-                Self::note(
-                    ui,
-                    t,
-                    tr("尚无自定义配置，在命令面板中选择“自定义 Shell…”创建。"),
-                );
-            }
-            for (index, profile) in self.draft.profiles.iter().enumerate() {
-                if index > 0 {
-                    kit::hairline(ui, t);
-                }
-                ui.row()
-                    .w_fill()
-                    .px(SETTINGS_INSET)
-                    .py(10.)
-                    .gap(14.)
-                    .items_center()
-                    .children(|ui| {
-                        ui.column().w_fill().gap(3.).children(|ui| {
-                            ui.text(&profile.name)
-                                .w_fill()
-                                .text_size(FS_BODY)
-                                .text_color(t.text);
-                            let command = profile.command.join(" ");
-                            let label = ui
-                                .text(&command)
-                                .font(CHROME_MONO)
-                                .text_size(FS_LABEL)
-                                .w_fill()
-                                .truncate()
-                                .text_color(t.muted)
-                                .response();
-                            ui.tooltip(&label, &command);
-                        });
-                        if kit::square_button(ui, t, Icon::Trash, 28., tr("移除"), false) {
-                            remove = Some(index);
-                        }
-                    });
-            }
-        });
-        if let Some(index) = remove {
-            let removed = self.draft.profiles.remove(index);
-            if removed.name == self.draft.default_profile {
-                self.draft.default_profile.clear();
-            }
-        }
-        remove.is_some()
     }
 
     fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str) {
@@ -931,7 +982,7 @@ impl Page {
         ports: &[String],
     ) -> Event {
         let t = skin.tokens();
-        let mut changed = false;
+        let mut changed = self.shortcuts.input(ui, &mut self.draft.keybindings);
         let language = self.draft.language;
         ui.row().fill().bg(t.page).children(|ui| {
             self.nav(ui, &t);
@@ -939,23 +990,37 @@ impl Page {
             let panel = self.panel;
             let query = self.query.trim().to_lowercase();
             let searching = !query.is_empty();
+            let shortcuts = panel == Panel::Shortcuts && !searching;
             ui.column().fill().children(|ui| {
-                ui.row()
+                let filter_changed = ui
+                    .row()
                     .w_fill()
                     .h(SETTINGS_HEADER)
                     .px(SETTINGS_PAD)
                     .items_center()
+                    .justify_between()
                     .children(|ui| {
                         ui.text(if searching {
-                            tr("搜索结果")
+                            tr("Search results")
                         } else {
                             panel.label()
                         })
                         .text_size(FS_XL)
                         .font_weight(WEIGHT_TITLE)
                         .text_color(t.text);
+                        shortcuts && self.shortcuts.search(ui)
                     });
                 ui.key((panel, searching), |ui| {
+                    if shortcuts {
+                        changed |= self.shortcuts.ui(
+                            ui,
+                            &t,
+                            &mut self.draft.keybindings,
+                            &self.defaults.keybindings,
+                            filter_changed,
+                        );
+                        return;
+                    }
                     ui.scroll().fill().children(|ui| {
                         ui.column()
                             .w_fill()
@@ -968,13 +1033,15 @@ impl Page {
                                     return;
                                 }
                                 match panel {
-                                    Panel::Profile => changed |= self.profiles(ui, &t),
-                                    Panel::Ssh => Self::group(ui, &t, tr("主机"), |ui| {
+                                    Panel::Profile => {
+                                        self.profiles.section(ui, &t, &self.draft, local)
+                                    }
+                                    Panel::Ssh => Self::group(ui, &t, tr("Hosts"), |ui| {
                                         if hosts.is_empty() {
                                             Self::note(
                                                 ui,
                                                 &t,
-                                                tr("~/.ssh/config 中没有 Host 条目。"),
+                                                tr("~/.ssh/config has no Host entries."),
                                             );
                                         }
                                         for (i, host) in hosts.iter().enumerate() {
@@ -983,7 +1050,7 @@ impl Page {
                                     }),
                                     Panel::Serial if !ports.is_empty() => {
                                         ui.text(
-                                            tr("已检测到：{}").replace("{}", &ports.join(", ")),
+                                            tr("Detected: {}").replace("{}", &ports.join(", ")),
                                         )
                                         .w_fill()
                                         .text_size(FS_CTRL)
@@ -1002,7 +1069,7 @@ impl Page {
             self.panel = Panel::General;
         }
         if let Some(picker) = &mut self.picker {
-            match picker.ui(ui, skin, self.draft.size as f32) {
+            match picker.ui(ui, &self.draft) {
                 Outcome::None => {}
                 Outcome::Cancel => self.picker = None,
                 Outcome::Apply(chain) => {
@@ -1011,6 +1078,10 @@ impl Page {
                     changed = true;
                 }
             }
+        } else if self.colors.open() {
+            changed |= self.colors.dialog(ui, &mut self.draft);
+        } else if self.profiles.open() {
+            changed |= self.profiles.dialog(ui, &mut self.draft, local);
         } else if ui.key_pressed(Key::Escape) {
             // Unlike take_key, this leaves Escape with an open select or combobox.
             return Event::Close;

@@ -15,7 +15,7 @@ fn identifier(s: &str) -> bool {
 }
 
 pub fn ssh(destination: &str) -> io::Result<Profile> {
-    let bad = || invalid("请输入 [user@]host[:port] 或 ssh://[user@]host[:port]");
+    let bad = || invalid("Expected [user@]host[:port] or ssh://[user@]host[:port]");
     if destination.contains(char::is_control) {
         return Err(bad());
     }
@@ -30,7 +30,7 @@ pub fn ssh(destination: &str) -> io::Result<Profile> {
     };
     let (user, address) = match authority.split_once('@') {
         Some((user, address)) if identifier(user) => (Some(user), address),
-        Some(_) => return Err(invalid("仅填写 SSH 用户名，请勿输入密码")),
+        Some(_) => return Err(invalid("Enter only an SSH username, never a password")),
         None => (None, authority),
     };
     let (host, port) = if let Some(ip) = address.strip_prefix('[') {
@@ -63,7 +63,7 @@ pub fn ssh(destination: &str) -> io::Result<Profile> {
             .parse::<u16>()
             .ok()
             .filter(|&n| n != 0 && !port.starts_with('+'))
-            .ok_or_else(|| invalid("SSH 端口范围为 1 到 65535"))?;
+            .ok_or_else(|| invalid("SSH port must be between 1 and 65535"))?;
         command.extend(["-p".into(), number.to_string()]);
     }
     command.push("--".into());

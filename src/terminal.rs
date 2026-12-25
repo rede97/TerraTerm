@@ -5,17 +5,38 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use winc_pty::protocol::{Cursor, Modes, Size};
+use winc_pty::protocol::{Cursor, Modes, Size, Theme};
 use winc_pty::{Event, Line};
 
-use crate::{activity, pages::Pages, scrollback::Archive, ui::theme::Skin};
+use crate::{
+    activity,
+    pages::Pages,
+    schemes::{self, Colors},
+    scrollback::Archive,
+    ui::theme::Skin,
+};
 
 const SCROLLBACK: usize = 128;
 const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
 
+// Indexed cells (including history) and responses to OSC queries use the same palette.
+impl From<Colors> for Theme {
+    fn from(colors: Colors) -> Self {
+        Self {
+            fg: colors.foreground,
+            bg: colors.background,
+            cursor: colors.cursor,
+            palette: colors.ansi,
+        }
+    }
+}
+
 pub struct Screen {
     term: winc_pty::Terminal,
     pub skin: Skin,
+    pub theme: Theme,
+    pub cursor_text: [u8; 3],
+    pub selection: [u8; 3],
     cols: usize,
     lines: Vec<Line>,
     history: (u64, u64),
@@ -24,6 +45,13 @@ pub struct Screen {
     pan: usize,
     deadline: Option<Instant>,
     pub revision: u64,
+    // CPUI keeps damage per element. A live VT update touches only its rows;
+    // changes to the viewport or overlays invalidate the whole surface.
+    pub surface_revision: u64,
+    pub row_revisions: Vec<u64>,
+    // Fraction of the first visible row clipped off the top. `offset` is
+    // rounded up so an incomplete first row belongs to the loaded history.
+    pub clipped: f64,
     // Output changes invalidate search; only renumbering invalidates absolute selections.
     pub content_revision: u64,
     pub epoch: u64,
@@ -40,6 +68,16 @@ impl Screen {
         Self::with_history(size, false)
     }
 
+    /// Feed a local ANSI transcript through the same parser as a live session,
+    /// without registering a host or delivering its terminal events.
+    pub fn preview(size: Size, colors: Colors, transcript: &str) -> Self {
+        let mut screen = Self::with_history(size, false);
+        screen.set_appearance(screen.skin, colors);
+        screen.feed(transcript.as_bytes());
+        screen.publish();
+        screen
+    }
+
     fn with_history(size: Size, host: bool) -> Self {
         // Only one authority for scrollback. In framed mode Winc keeps the
         // live grid, but cannot add its own duplicate rows during RIS/reflow.
@@ -49,11 +87,16 @@ impl Screen {
             if host { 0 } else { SCROLLBACK },
         );
         let skin = Skin::default();
-        term.set_theme(Some(*skin.terminal()));
+        let colors = schemes::resolve("", &[], skin);
+        let theme = colors.into();
+        term.set_theme(Some(theme));
         term.resize(size); // Also supplies the pixel dimensions for window queries.
         let mut screen = Self {
             term,
             skin,
+            theme,
+            cursor_text: colors.cursor_text,
+            selection: colors.selection,
             cols: size.cols.into(),
             lines: Vec::new(),
             history: (0, 0),
@@ -62,6 +105,9 @@ impl Screen {
             pan: 0,
             deadline: None,
             revision: 0,
+            surface_revision: 0,
+            row_revisions: Vec::new(),
+            clipped: 0.,
             content_revision: 0,
             epoch: 0,
             closed: false,
@@ -74,16 +120,36 @@ impl Screen {
         screen
     }
 
-    pub fn set_skin(&mut self, skin: Skin) {
-        if skin != self.skin {
-            self.skin = skin;
-            self.term.set_theme(Some(*skin.terminal()));
-            self.revision += 1;
+    pub fn set_appearance(&mut self, skin: Skin, colors: Colors) {
+        let theme = Theme::from(colors);
+        if self.theme == theme
+            && self.skin == skin
+            && self.cursor_text == colors.cursor_text
+            && self.selection == colors.selection
+        {
+            return;
         }
+        self.skin = skin;
+        self.theme = theme;
+        self.cursor_text = colors.cursor_text;
+        self.selection = colors.selection;
+        self.term.set_theme(Some(theme));
+        self.invalidate();
+    }
+
+    pub fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.surface_revision = self.revision;
     }
 
     fn feed(&mut self, data: &[u8]) {
         self.term.feed(data);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn feed_frame(&mut self, data: &[u8]) {
+        self.feed(data);
+        self.publish();
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -94,9 +160,12 @@ impl Screen {
             self.pan = 0;
             // The painter needs the new row count even during synchronized output.
             self.publish();
-        } else {
-            self.revision = self.revision.wrapping_add(1);
         }
+        self.invalidate();
+    }
+
+    pub fn visible_rows(&self) -> usize {
+        self.lines.len() + usize::from(self.clipped > 0.)
     }
 
     pub fn line(&self, row: usize) -> &Line {
@@ -137,7 +206,7 @@ impl Screen {
     }
 
     fn visible_history(&self) -> std::ops::Range<u64> {
-        self.top()..self.top() + self.offset.min(self.lines.len()) as u64
+        self.top()..self.top() + self.offset.min(self.visible_rows()) as u64
     }
 
     pub fn pan_at(&self, row: usize) -> usize {
@@ -148,7 +217,7 @@ impl Screen {
         if self.archive.is_none() || self.offset == 0 {
             return;
         }
-        let width = (0..self.offset.min(self.lines.len()))
+        let width = (0..self.offset.min(self.visible_rows()))
             .map(|row| {
                 winc_pty::width::cells(&self.line(row).text)
                     .map(|(_, n)| n)
@@ -160,7 +229,7 @@ impl Screen {
         let next = self.pan.saturating_add_signed(delta as isize).min(limit);
         if self.pan != next {
             self.pan = next;
-            self.revision += 1;
+            self.invalidate();
         }
     }
 
@@ -176,19 +245,19 @@ impl Screen {
             return None;
         }
         if a.failed && self.offset != 0 {
-            return Some(tr("历史暂不可用 · 滚动重试"));
+            return Some(tr("History is unavailable · scroll to retry"));
         }
         if a.lost {
-            return Some(tr("历史已截断 · 已定位到最早保留行"));
+            return Some(tr("History was truncated · at the oldest kept line"));
         }
         if self.offset == 0 {
             return None;
         }
         if a.missing(self.visible_history()).is_some() {
-            return Some(tr("正在读取历史…"));
+            return Some(tr("Reading history…"));
         }
         if self.top() == a.mark.first && (a.mark.first > 0 || a.mark.generation > 0) {
-            return Some(tr("更早的历史已被回收"));
+            return Some(tr("Older history was dropped"));
         }
         None
     }
@@ -213,22 +282,45 @@ impl Screen {
         }
     }
 
+    pub fn scroll_position(&self) -> f64 {
+        self.offset as f64 - self.clipped
+    }
+
+    pub fn scroll_by(&mut self, delta: f64) {
+        self.set_scroll(self.scroll_position() + delta);
+    }
+
     pub fn scroll(&mut self, delta: i32) {
-        let old = self.offset;
+        self.set_scroll(self.offset as f64 + f64::from(delta));
+    }
+
+    fn set_scroll(&mut self, position: f64) {
         if let Some(a) = &mut self.archive
             && (a.failed || a.lost)
         {
             a.failed = false;
             a.lost = false;
-            self.revision += 1;
+            self.invalidate();
         }
-        let top = self.top().saturating_add_signed(-i64::from(delta));
-        self.viewport(self.history, top, false);
-        if self.offset != old {
-            self.revision = self.revision.wrapping_add(1);
-            if self.archive.is_some() {
-                self.content_revision += 1;
-            }
+        let limit = self.history.1 - self.range().start;
+        let position = position.clamp(0., limit as f64);
+        let rows = position.ceil();
+        let old = self.offset;
+        let clipped = rows - position;
+        if old == rows as usize && self.clipped == clipped {
+            return;
+        }
+        let previous = self.clipped;
+        self.clipped = clipped;
+        self.viewport(self.history, self.history.1 - rows as u64, false);
+        if self.offset != rows as usize {
+            // An unpublished synchronized frame evicted the requested lines.
+            self.clipped = previous;
+            return;
+        }
+        self.invalidate();
+        if self.archive.is_some() && self.offset != old {
+            self.content_revision += 1;
         }
     }
 
@@ -246,7 +338,10 @@ impl Screen {
             top.clamp(first, end)
         };
         let offset = (end - top) as usize;
-        let count = offset.min(self.lines.len());
+        if offset == 0 || reset || self.top() < first {
+            self.clipped = 0.;
+        }
+        let count = offset.min(self.visible_rows());
         if count == 0 {
             self.pan = 0;
         }
@@ -291,7 +386,7 @@ impl Screen {
                 if self.offset == 0 { mark.next } else { old },
                 reset,
             );
-            self.revision += 1;
+            self.invalidate();
             self.content_revision += 1;
         }
     }
@@ -317,7 +412,8 @@ impl Screen {
         let Some(frame) = self.term.take_frame() else {
             return;
         };
-        if frame.full || self.modes.has(Modes::ALT_SCREEN) != frame.modes.has(Modes::ALT_SCREEN) {
+        let switched = self.modes.has(Modes::ALT_SCREEN) != frame.modes.has(Modes::ALT_SCREEN);
+        if frame.full || switched {
             self.epoch = self.epoch.wrapping_add(1);
         }
         let history = if self.archive.is_some() {
@@ -325,15 +421,48 @@ impl Screen {
         } else {
             frame.history
         };
-        if frame.full || !frame.lines.is_empty() || self.history != history || frame.scroll != 0 {
+        let full = frame.full
+            || switched
+            || frame.scroll != 0
+            || self.lines.len() != usize::from(frame.rows)
+            || self.history != history
+            || self.modes.has(Modes::REVERSE) != frame.modes.has(Modes::REVERSE);
+        self.revision = self.revision.wrapping_add(1);
+        if full {
+            self.surface_revision = self.revision;
+        }
+        self.lines.resize_with(frame.rows.into(), Line::default);
+        self.row_revisions.resize(self.lines.len(), 0);
+        self.lines.rotate_left(frame.scroll.into());
+        let mut changed = 0;
+        for (row, line) in frame.lines {
+            let row = usize::from(row);
+            if !full && self.lines[row] == line {
+                continue;
+            }
+            self.lines[row] = line;
+            changed += 1;
+            let visible = row + self.offset;
+            if let Some(stamp) = self.row_revisions.get_mut(visible) {
+                *stamp = self.revision;
+            }
+            // A clipped row straddles two fixed background bands.
+            if self.clipped > 0. && visible <= self.lines.len() {
+                self.row_revisions[visible - 1] = self.revision;
+            }
+        }
+        if changed != 0 || frame.full || switched || self.history != history || frame.scroll != 0 {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
-        // Even a height-only resize can replace all rows without setting full.
-        self.lines.resize_with(frame.rows.into(), Line::default);
-        self.lines.rotate_left(frame.scroll.into());
-        for (row, line) in frame.lines {
-            self.lines[usize::from(row)] = line;
+        if self.cursor != frame.cursor && self.offset == 0 && !full {
+            for cursor in [self.cursor, frame.cursor] {
+                if cursor.visible {
+                    self.row_revisions[usize::from(cursor.row)] = self.revision;
+                }
+            }
         }
+        #[cfg(feature = "perf-counters")]
+        crate::perf::publish(changed);
         self.cursor = frame.cursor;
         self.modes = frame.modes;
         self.keyboard = frame.keyboard;
@@ -342,8 +471,7 @@ impl Screen {
         } else {
             self.top()
         };
-        self.viewport(history, top, frame.full);
-        self.revision = self.revision.wrapping_add(1);
+        self.viewport(history, top, frame.full || switched);
     }
 
     fn flush(&mut self, now: Instant) -> Option<Duration> {
@@ -368,9 +496,15 @@ type Buffer = Box<[u8; CHUNK]>;
 // interrupt the decoder or wake the UI, and detaching doesn't block the UI.
 const READ_TIMEOUT_MS: u32 = 100;
 
+#[derive(Default)]
+struct ReaderState {
+    stop: AtomicBool,
+    wake_pending: AtomicBool,
+}
+
 pub struct Terminal {
     stream: Arc<View>,
-    stop: Arc<AtomicBool>,
+    reader: Arc<ReaderState>,
     output: mpsc::Receiver<io::Result<(Buffer, usize)>>,
     recycle: mpsc::SyncSender<Buffer>,
     decoder: OutputDecoder,
@@ -383,7 +517,7 @@ pub struct Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         // Dropping recycle/output also unblocks a reader waiting on a buffer.
-        self.stop.store(true, Ordering::Relaxed);
+        self.reader.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -396,8 +530,8 @@ impl Terminal {
             .session_id()
             .map(|_| Pages::new(Arc::downgrade(&stream), waker.clone()));
         let reader = stream.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
+        let state = Arc::new(ReaderState::default());
+        let signal = state.clone();
         let (recycle, free) = mpsc::sync_channel::<Buffer>(BUFFERS);
         let (send, output) = mpsc::sync_channel(BUFFERS);
         for _ in 0..BUFFERS {
@@ -408,7 +542,7 @@ impl Terminal {
             .spawn(move || {
                 'read: for mut buf in free {
                     let n = loop {
-                        if stopping.load(Ordering::Relaxed) {
+                        if signal.stop.load(Ordering::Relaxed) {
                             return;
                         }
                         match reader.read_chunk(&mut buf[..], READ_TIMEOUT_MS) {
@@ -424,7 +558,10 @@ impl Terminal {
                     if send.send(Ok((buf, n))).is_err() {
                         return;
                     }
-                    waker.wake();
+                    // One event covers all chunks queued before the UI drains.
+                    if !signal.wake_pending.swap(true, Ordering::AcqRel) {
+                        waker.wake();
+                    }
                 }
                 drop(send);
                 waker.wake();
@@ -434,7 +571,7 @@ impl Terminal {
             decoder,
             pages,
             stream,
-            stop,
+            reader: state,
             output,
             recycle,
             activity: activity::IDLE,
@@ -443,7 +580,12 @@ impl Terminal {
     }
 
     pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
-        self.stream.input(bytes)
+        #[cfg(feature = "perf-counters")]
+        let start = Instant::now();
+        let result = self.stream.input(bytes);
+        #[cfg(feature = "perf-counters")]
+        crate::perf::input(bytes.len(), start.elapsed());
+        result
     }
 
     pub fn resize(&mut self, size: Size, old: Size) -> io::Result<()> {
@@ -459,11 +601,20 @@ impl Terminal {
         if screen.closed {
             return Ok(None);
         }
+        #[cfg(feature = "perf-counters")]
+        let (started, mut bytes, mut commits) = (Instant::now(), 0, 0);
+        // Rearm before receiving: a concurrent enqueue either belongs to this
+        // bounded batch or leaves a wake for the next, even when minimized.
+        self.reader.wake_pending.swap(false, Ordering::AcqRel);
         let mut received = 0;
         for _ in 0..BUFFERS {
             match self.output.try_recv() {
                 Ok(result) => {
                     let (buf, n) = result?;
+                    #[cfg(feature = "perf-counters")]
+                    {
+                        bytes += n;
+                    }
                     let mut result = Ok(());
                     self.decoder.feed(&buf[..n], |record| {
                         if result.is_err() {
@@ -471,7 +622,13 @@ impl Terminal {
                         }
                         match record {
                             Output::Bytes(data) => screen.feed(data),
-                            Output::Commit(mark) => result = screen.commit(mark),
+                            Output::Commit(mark) => {
+                                #[cfg(feature = "perf-counters")]
+                                {
+                                    commits += 1;
+                                }
+                                result = screen.commit(mark);
+                            }
                             Output::Activity(state, initial) => {
                                 self.notify |= activity::alert(state, self.activity, initial);
                                 self.activity = state;
@@ -504,40 +661,47 @@ impl Terminal {
             if commands {
                 let _ = screen.term.take_blocks();
             }
-            // Queries must not wait for the end of a synchronized frame.
-            let responses = screen.term.take_responses();
-            if !responses.is_empty() && !screen.closed {
-                self.stream.input(&responses)?;
-            }
         }
-        // A wake for EOF or another chunk may have coalesced with this batch.
-        let next = (received == BUFFERS).then_some(Duration::ZERO);
+        // Don't wait for a synchronized frame or another read: changing the
+        // palette can itself enqueue a light/dark notification (mode 2031).
+        let responses = screen.term.take_responses();
+        if !responses.is_empty() && !screen.closed {
+            self.stream.input(&responses)?;
+        }
+        #[cfg(feature = "perf-counters")]
+        if received != 0 {
+            crate::perf::output(bytes, received, commits, started.elapsed());
+        }
         if let Some(pages) = &mut self.pages {
             let visible = screen.visible_history();
-            let archive = screen.archive.as_mut().unwrap();
             if let Some(result) = pages.poll() {
-                archive.accept(result, visible.clone());
+                screen
+                    .archive
+                    .as_mut()
+                    .unwrap()
+                    .accept(result, visible.clone());
                 screen.content_revision += 1;
-                screen.revision += 1;
+                screen.invalidate();
             }
+            let archive = screen.archive.as_mut().unwrap();
             if let Some((before, rows)) = archive.request(visible) {
                 let mark = archive.mark;
                 if pages.request(mark.generation, before, rows).is_ok() {
                     archive.pending = Some((mark.generation, before, mark.sequence));
                 } else {
                     archive.failed = true;
-                    screen.revision += 1;
+                    screen.invalidate();
                 }
             }
             // Do not expose partially received snapshots just because the pipe
             // split a large payload. Only a marker (or sync timeout) publishes.
             if screen.deadline.is_none() || !screen.term.syncing() {
-                return Ok(next);
+                return Ok(None);
             }
         } else if received == 0 && screen.deadline.is_none() {
             return Ok(None);
         }
-        Ok(next.or(screen.flush(Instant::now())))
+        Ok(screen.flush(Instant::now()))
     }
 }
 
@@ -555,22 +719,40 @@ mod tests {
     }
 
     #[test]
+    fn changing_palette_without_changing_skin_updates_live_color_queries() {
+        let mut screen = Screen::new(size(2));
+        let mut colors = schemes::resolve("", &[], screen.skin);
+        colors.foreground = [0x12, 0x34, 0x56];
+        colors.background = [0xff, 0xee, 0xdd];
+        colors.cursor = [0x10, 0x20, 0x30];
+        colors.ansi[13] = [0xab, 0xcd, 0xef];
+        screen.set_appearance(screen.skin, colors);
+        screen.feed(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;13;?\x1b\\");
+        assert_eq!(
+            screen.term.take_responses(),
+            b"\x1b]10;rgb:1212/3434/5656\x1b\\\x1b]11;rgb:ffff/eeee/dddd\x1b\\\
+              \x1b]12;rgb:1010/2020/3030\x1b\\\x1b]4;13;rgb:abab/cdcd/efef\x1b\\"
+        );
+    }
+
+    #[test]
     fn local_commands_and_preedit_never_type_into_the_shell() {
         use crate::{
-            settings::ImeMode,
+            settings::Settings,
             ui::pane::{controls::Controls, input, render::Layout},
         };
-        use cpui::{App, Context, Font, Key, Offscreen, Rect, Shortcut, Sizing, Theme, Ui};
+        use cpui::{App, Context, Key, Offscreen, Rect, Shortcut, Sizing, Theme, Ui};
 
         struct Client {
             screen: Option<Screen>,
+            settings: Settings,
             controls: Controls,
             sent: Vec<u8>,
         }
         impl App for Client {
             fn ui(&mut self, ui: &mut Ui<'_>) {
                 let rect = Rect::new(0., 0., 640., 340.);
-                let layout = Layout::new(ui, Font::mono(16.), rect);
+                let layout = Layout::new(ui, rect, &self.settings);
                 let screen = self.screen.get_or_insert_with(|| {
                     let mut screen = Screen::new(layout.size);
                     screen.feed("first hit\r\n界e\u{301}".as_bytes());
@@ -587,11 +769,12 @@ mod tests {
                     .ime()
                     .response();
                 self.controls
-                    .update(ui, &area, layout, screen, ImeMode::Auto, &mut self.sent);
+                    .update(ui, &area, layout, screen, &self.settings, &mut self.sent);
             }
         }
         let mut client = Client {
             screen: None,
+            settings: Settings::default(),
             controls: Controls::default(),
             sent: Vec::new(),
         };
@@ -630,21 +813,38 @@ mod tests {
         ctx.input.push_shortcut(Shortcut::command('c'));
         ctx.frame(&mut target, &mut client);
         assert_eq!(client.sent, "你\x03".as_bytes());
+
+        // A remapped find command is local, but the previous key now belongs
+        // to the running shell. CPUI must not steal the new key as text.
+        let new_find = Shortcut::command('g').shift();
+        assert!(
+            client
+                .settings
+                .keybindings
+                .set(crate::keymap::Command::Find, Some(new_find))
+        );
+        ctx.input.push_shortcut(Shortcut::command('f').shift());
+        ctx.frame(&mut target, &mut client);
+        assert_eq!(client.sent, "你\x03\x06".as_bytes());
+        ctx.input.push_shortcut(new_find);
+        ctx.frame(&mut target, &mut client);
+        assert!(client.controls.find.is_some());
+        assert_eq!(client.sent, "你\x03\x06".as_bytes());
     }
 
     #[test]
     fn embedded_grid_offsets_mouse_and_ime_but_ignores_the_tab_strip() {
         use crate::{
-            settings::ImeMode,
+            settings::{ImeMode, Settings},
             ui::pane::{controls::Controls, input, render::Layout},
         };
-        use cpui::{App, Context, Font, Offscreen, Rect, Sizing, Theme, Ui};
+        use cpui::{App, Context, Offscreen, Rect, Sizing, Theme, Ui};
 
         struct Client {
             controls: Controls,
             layout: Option<Layout>,
             screen: Screen,
-            mode: ImeMode,
+            settings: Settings,
             sent: Vec<u8>,
         }
         impl App for Client {
@@ -652,7 +852,7 @@ mod tests {
                 ui.column().w_fill().h_fill().gap(0).children(|ui| {
                     ui.custom_area(1, Sizing::FILL, 40);
                     let rect = Rect::new(0., 40., 640., 300.);
-                    let layout = Layout::new(ui, Font::mono(16.), rect);
+                    let layout = Layout::new(ui, rect, &self.settings);
                     if self.layout.is_none() {
                         self.screen.resize(layout.size);
                         // A long inverse heading near the parked cursor and a
@@ -675,7 +875,7 @@ mod tests {
                         &area,
                         layout,
                         &mut self.screen,
-                        self.mode,
+                        &self.settings,
                         &mut self.sent,
                     );
                 });
@@ -685,7 +885,7 @@ mod tests {
             controls: Controls::default(),
             layout: None,
             screen: Screen::new(size(4)),
-            mode: ImeMode::Auto,
+            settings: Settings::default(),
             sent: Vec::new(),
         };
         let mut target = Offscreen::new(640., 340., 1.).unwrap();
@@ -695,16 +895,16 @@ mod tests {
         }
         let layout = client.layout.unwrap();
         let (w, h) = (layout.cell_width(), layout.cell_height());
-        let x = layout.grid().x;
+        let (x, y) = (layout.grid.x, 40. + layout.grid.y);
         let auto = ctx.frame(&mut target, &mut client).ime_area.unwrap();
-        assert_eq!(auto, Rect::new(x + 2. * w, 40. + h, 2. * w, h));
-        client.mode = ImeMode::Native;
+        assert_eq!(auto, Rect::new(x + 2. * w, y + h, 2. * w, h));
+        client.settings.ime = ImeMode::Native;
         let native = ctx.frame(&mut target, &mut client).ime_area.unwrap();
-        assert_eq!((native.x, native.y), (x + 6. * w, 40.));
-        client.mode = ImeMode::Pinned;
+        assert_eq!((native.x, native.y), (x + 6. * w, y));
+        client.settings.ime = ImeMode::Pinned;
         let pinned = ctx.frame(&mut target, &mut client).ime_area.unwrap();
-        assert_eq!((pinned.x, pinned.bottom()), (x, 40. + layout.grid().h));
-        client.mode = ImeMode::Auto;
+        assert_eq!((pinned.x, pinned.bottom()), (x, y + layout.grid.h));
+        client.settings.ime = ImeMode::Auto;
         client.screen.feed(b"\x1b[?25h");
         client.screen.publish();
         assert_eq!(ctx.frame(&mut target, &mut client).ime_area, Some(native));
@@ -714,7 +914,14 @@ mod tests {
         ctx.input.secondary = true;
         ctx.frame(&mut target, &mut client);
         assert!(client.sent.is_empty());
-        ctx.input.pointer = Some((x + 1., 41.));
+        ctx.input.pointer = Some((x + 1., y - 1.));
+        ctx.input.scroll = -h;
+        ctx.frame(&mut target, &mut client);
+        assert!(
+            client.sent.is_empty(),
+            "blank padding is not a terminal cell"
+        );
+        ctx.input.pointer = Some((x + 1., y + 1.));
         ctx.input.scroll = -h;
         ctx.frame(&mut target, &mut client);
         assert_eq!(client.sent, b"\x1b[<64;1;1M");
@@ -883,6 +1090,33 @@ mod tests {
         assert_eq!(screen.line(0).text, "");
         assert_eq!(screen.flush(now + SYNC_TIMEOUT), None);
         assert_eq!(screen.line(0).text, "ab");
+    }
+
+    #[test]
+    fn fractional_scroll_stays_anchored_across_output_and_clamps_at_both_ends() {
+        let mut screen = Screen::new(size(3));
+        screen.feed_frame(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng");
+        screen.scroll_by(0.25);
+        assert_eq!(screen.line(0).text, "d");
+        assert_eq!(screen.line(3).text, "g");
+        screen.feed_frame(b"\r\nh");
+        assert_eq!(screen.scroll_position(), 1.25);
+        assert_eq!(screen.line(0).text, "d");
+        assert_eq!(screen.line(3).text, "g");
+        screen.scroll_by(2.25);
+        assert_eq!(screen.line(0).text, "b");
+        assert_eq!(screen.line(3).text, "e");
+        screen.scroll_by(100.);
+        assert_eq!(screen.line(0).text, "a");
+        assert_eq!(screen.visible_rows(), 3);
+        screen.scroll_by(-100.);
+        assert_eq!(screen.scroll_position(), 0.);
+        assert_eq!(screen.line(2).text, "h");
+        screen.scroll_by(0.5);
+        screen.feed_frame(b"\x1b[?1049h\x1b[Halt");
+        assert_eq!(screen.scroll_position(), 0.);
+        assert_eq!(screen.visible_rows(), 3);
+        assert_eq!(screen.line(0).text, "alt");
     }
 
     #[test]

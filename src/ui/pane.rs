@@ -6,11 +6,17 @@ pub(crate) mod controls;
 mod find;
 pub(crate) mod input;
 pub(crate) mod render;
+#[cfg(test)]
+mod tests;
 
 use super::theme::Skin;
-use crate::{settings::ImeMode, terminal::Terminal};
+use crate::{
+    schemes::Colors,
+    settings::Settings,
+    terminal::{Screen, Terminal},
+};
 use controls::Controls;
-use cpui::{Font, Frame, Rect, Sizing, Ui, Waker};
+use cpui::{Frame, Rect, Response, Sizing, Ui, Waker};
 use reconsole::{Activity, View};
 use render::Layout;
 use std::io;
@@ -21,8 +27,40 @@ use winc_pty::{
     protocol::{Attrs, Modes, Size},
 };
 
-pub fn grid(ui: &Ui<'_>, font: Font, rect: Rect) -> Size {
-    Layout::new(ui, font, rect).size
+// CPUI tracks damage at element granularity. Give each background row its
+// own revision, but keep a single foreground for text, focus, mouse and IME.
+// This lets the renderer merge adjacent damage and repair older swap buffers
+// without making a second pixel copy of the terminal.
+pub(super) const BACKGROUND: u32 = 1;
+
+fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: bool) -> Response {
+    ui.stack().fill().children(|ui| {
+        ui.column().fill().gap(0.).children(|ui| {
+            let rows = &screen.row_revisions;
+            for (i, &revision) in rows.iter().enumerate() {
+                let height = if i + 1 == rows.len() {
+                    Sizing::FILL
+                } else {
+                    Sizing::Fixed(layout.cell_height() + if i == 0 { layout.grid.y } else { 0. })
+                };
+                ui.custom_area(id | BACKGROUND, Sizing::FILL, height)
+                    .revision(revision)
+                    .pointer_events_none()
+                    .response();
+            }
+        });
+        let area = ui
+            .custom_area(id, Sizing::FILL, Sizing::FILL)
+            .revision(screen.surface_revision);
+        if !focused {
+            return area.pointer_events_none().response();
+        }
+        let area = area.keys(input::KEYS).ime();
+        let track = screen.modes.has(Modes::MOUSE_MOTION)
+            || screen.offset != 0
+            || screen.top() > screen.range().start;
+        if track { area.track_pointer() } else { area }.response()
+    })
 }
 
 pub struct Pane {
@@ -38,9 +76,10 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(view: View, size: Size, waker: Waker) -> io::Result<Self> {
-        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+        // The low bit distinguishes the background and foreground paint tags.
+        static NEXT_ID: AtomicU32 = AtomicU32::new(2);
         Ok(Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: NEXT_ID.fetch_add(2, Ordering::Relaxed),
             terminal: Terminal::open(view, size, waker)?,
             size,
             layout: None,
@@ -61,8 +100,8 @@ impl Pane {
         self.id
     }
 
-    pub fn set_skin(&mut self, skin: Skin) {
-        self.terminal.screen.set_skin(skin);
+    pub fn set_appearance(&mut self, skin: Skin, colors: Colors) {
+        self.terminal.screen.set_appearance(skin, colors);
     }
 
     pub fn activity(&self) -> Activity {
@@ -95,7 +134,7 @@ impl Pane {
             self.controls.blur();
         }
         vt::focus(focused, screen.modes, &mut self.input);
-        screen.revision += 1;
+        screen.invalidate();
     }
 
     pub fn blur(&mut self) -> io::Result<()> {
@@ -117,26 +156,24 @@ impl Pane {
     pub fn ui(
         &mut self,
         ui: &mut Ui<'_>,
-        rect: Rect,
-        font: Font,
-        ime: ImeMode,
+        layout: Layout,
+        settings: &Settings,
         interactive: bool,
-    ) -> io::Result<bool> {
-        let layout = Layout::new(ui, font, rect);
+    ) -> io::Result<()> {
         if self.size != layout.size {
             self.terminal.resize(layout.size, self.size)?;
             self.size = layout.size;
         }
         if self.layout != Some(layout) {
             self.layout = Some(layout);
-            self.terminal.screen.revision += 1;
+            self.terminal.screen.invalidate();
         }
         self.input.clear();
         self.focus(interactive && ui.window_focused() && !self.closed());
         let screen = &mut self.terminal.screen;
         // Do not install an animation timer for inactive or plain-text tabs.
         let blink = self.focused
-            && (0..usize::from(self.size.rows)).any(|row| {
+            && (0..screen.visible_rows()).any(|row| {
                 screen
                     .line(row)
                     .runs
@@ -152,48 +189,41 @@ impl Pane {
         };
         if self.blink_hidden != hidden {
             self.blink_hidden = hidden;
-            screen.revision += 1;
+            screen.invalidate();
         }
 
         // The tag remains valid if a drop changes the tab order before paint.
         let revision = screen.revision;
-        let stamp = (u64::from(self.id) << 32) | u64::from(revision as u32);
-        let detach = ui.key(("terminal", self.id), |ui| {
-            let area = ui
-                .custom_area(self.id, Sizing::FILL, Sizing::FILL)
-                .opaque()
-                .revision(stamp);
-            if !self.focused {
-                area.pointer_events_none().response();
-                return false;
+        ui.key(("terminal", self.id), |ui| {
+            let area = surface(ui, self.id, layout, screen, self.focused);
+            if self.focused {
+                self.controls
+                    .update(ui, &area, layout, screen, settings, &mut self.input);
             }
-            let area = area.keys(input::KEYS).ime();
-            let track = screen.modes.has(Modes::MOUSE_MOTION)
-                || screen.offset != 0
-                || screen.top() > screen.range().start;
-            let area = if track { area.track_pointer() } else { area }.response();
-            self.controls
-                .update(ui, &area, layout, screen, ime, &mut self.input)
         });
         if screen.revision != revision {
             ui.request_repaint();
         }
-        if !detach {
-            self.send()?;
-        }
-        Ok(detach)
+        self.send()
     }
 
-    pub fn paint(&self, frame: &mut Frame<'_>, rect: Rect) {
-        if let Some(layout) = self.layout {
-            layout.paint(
+    pub fn paint(&self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        let screen = &self.terminal.screen;
+        if tag & BACKGROUND != 0 {
+            render::background(frame, rect, screen);
+        } else if let Some(layout) = self.layout {
+            #[cfg(feature = "perf-counters")]
+            let start = std::time::Instant::now();
+            let _painted = layout.paint_content(
                 frame,
                 rect,
-                &self.terminal.screen,
+                screen,
                 self.focused,
                 self.blink_hidden,
                 &self.controls,
             );
+            #[cfg(feature = "perf-counters")]
+            crate::perf::paint(_painted, screen.visible_rows(), start.elapsed());
         }
     }
 }

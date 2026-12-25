@@ -2,8 +2,13 @@
 //! TerraTerm: a CPUI workspace for ReConsole's registered, persistent sessions.
 mod activity;
 mod i18n;
+mod keymap;
 mod pages;
+#[cfg(feature = "perf-counters")]
+mod perf;
 mod profiles;
+mod recent;
+mod schemes;
 mod scrollback;
 pub mod serial;
 mod settings;

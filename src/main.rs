@@ -4,7 +4,7 @@ use std::{env, io, process::ExitCode};
 use terraterm::{Launch, Options};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
-const HELP: &str = "TerraTerm · ReConsole\n\nterraterm [--instance NAME] [--cwd DIR] [--new | -- PROGRAM ARGS...]\nterraterm [--instance NAME] --attach NAME\nterraterm [--instance NAME] --ssh USER@HOST\n\nWithout arguments, reconnect regular tabs left open at window close.\n-- PROGRAM and --ssh are temporary and never auto-reconnect.\nCtrl+Shift+P opens commands. Ctrl+W offers end or detach. Ctrl+] detaches.\nArguments are stored by ReConsole; do not put credentials in them.";
+const HELP: &str = "TerraTerm · ReConsole\n\nterraterm [--instance NAME] [--cwd DIR] [--profile NAME | --new | -- PROGRAM ARGS...]\nterraterm [--instance NAME] --attach NAME\nterraterm [--instance NAME] --ssh USER@HOST\n\nWithout arguments, reconnect regular tabs left open at window close.\n-- PROGRAM and --ssh are temporary and never auto-reconnect.\nDefault shortcuts: Ctrl+Shift+P opens commands. Ctrl+W offers end or detach. Ctrl+] detaches.\nArguments are stored by ReConsole; do not put credentials in them.";
 
 fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> {
     let mut opts = Options::default();
@@ -13,8 +13,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> 
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--instance" => opts.instance = args.next().ok_or_else(invalid)?,
-            "--cwd" => opts.cwd = Some(std::path::absolute(args.next().ok_or_else(invalid)?)?),
-            "--" => {
+            "--cwd" => {
+                let path = args.next().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+                opts.cwd = Some(std::path::absolute(path)?);
+            }
+            "--profile" if matches!(opts.launch, Launch::Restore) => {
+                let name = args
+                    .next()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(invalid)?;
+                opts.launch = Launch::Profile(name);
+            }
+            "--" if matches!(opts.launch, Launch::Restore) => {
                 let cmd: Vec<_> = args.collect();
                 if cmd.first().is_none_or(String::is_empty) {
                     return Err(invalid());
@@ -22,7 +32,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> 
                 opts.launch = Launch::Local(cmd);
                 break;
             }
-            "--attach" | "--new" | "--ssh" => {
+            "--attach" | "--new" | "--ssh" if matches!(opts.launch, Launch::Restore) => {
                 opts.launch = match arg.as_str() {
                     "--new" => Launch::New,
                     "--attach" => Launch::Attach(args.next().ok_or_else(invalid)?),
@@ -78,6 +88,24 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_profile_and_working_directory_are_independent_launch_options() {
+        for args in [
+            ["--cwd", r"C:\work tree", "--profile", "omp dev"],
+            ["--profile", "omp dev", "--cwd", r"C:\work tree"],
+        ] {
+            let options = parse(args.map(String::from).into_iter()).unwrap().unwrap();
+            assert!(matches!(options.launch, Launch::Profile(name) if name == "omp dev"));
+            assert_eq!(options.cwd.unwrap(), std::path::Path::new(r"C:\work tree"));
+        }
+        for args in [
+            ["--profile", "dev", "--", "cmd"],
+            ["--profile", "dev", "--attach", "work"],
+        ] {
+            assert!(parse(args.map(String::from).into_iter()).is_err());
+        }
+    }
+
     #[test]
     fn explicit_attach_never_accepts_a_fallback_program() {
         assert!(

@@ -74,14 +74,17 @@ fn port_number(name: &str) -> Option<u16> {
 
 impl Settings {
     fn validate(&self) -> io::Result<(DataBits, StopBits)> {
-        port_number(&self.port).ok_or_else(|| invalid("请输入串口名称，例如 COM1"))?;
+        port_number(&self.port).ok_or_else(|| invalid("Expected a COM port such as COM1"))?;
         if self.baud == 0 {
-            return Err(invalid("波特率必须为正数"));
+            return Err(invalid("Baud rate must be positive"));
         }
-        let bits = DataBits::try_from(self.bits).map_err(|_| invalid("数据位范围为 5 到 8"))?;
-        let stops = StopBits::try_from(self.stops).map_err(|_| invalid("停止位必须为 1 或 2"))?;
+        let bits = DataBits::try_from(self.bits).map_err(|_| invalid("Expected 5–8 data bits"))?;
+        let stops =
+            StopBits::try_from(self.stops).map_err(|_| invalid("Expected 1 or 2 stop bits"))?;
         if bits == DataBits::Five && stops == StopBits::Two {
-            return Err(invalid("Windows 不支持 5 个数据位与 2 个停止位的组合"));
+            return Err(invalid(
+                "Windows does not support 5 data bits with 2 stop bits",
+            ));
         }
         Ok((bits, stops))
     }
@@ -106,7 +109,7 @@ pub fn command(s: &Settings) -> io::Result<Vec<String>> {
             io::ErrorKind::NotFound,
             format!(
                 "{}: {}",
-                crate::i18n::tr("找不到串口辅助程序"),
+                crate::i18n::tr("Missing serial helper"),
                 exe.display()
             ),
         ));
@@ -114,7 +117,7 @@ pub fn command(s: &Settings) -> io::Result<Vec<String>> {
     let exe = exe
         .into_os_string()
         .into_string()
-        .map_err(|_| invalid("辅助程序路径无效"))?;
+        .map_err(|_| invalid("Invalid helper path"))?;
     Ok(vec![exe, serde_json::to_string(s)?])
 }
 

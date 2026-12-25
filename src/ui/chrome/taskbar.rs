@@ -22,6 +22,35 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+/// Use the same multi-resolution icon for Explorer, Alt+Tab and both windows.
+pub fn set_icon(ui: &Ui<'_>) {
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SendMessageW, WM_SETICON,
+        },
+    };
+
+    let Ok(handle) = ui.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the window is live on this thread. winresource assigns ID 1;
+    // LR_SHARED keeps both handles valid without transferring ownership.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        for (kind, size) in [(ICON_SMALL, 16.), (ICON_BIG, 32.)] {
+            let px = (size * ui.scale_factor()).round() as i32;
+            let icon = LoadImageW(module, 1 as _, IMAGE_ICON, px, px, LR_SHARED);
+            if !icon.is_null() {
+                SendMessageW(window.hwnd.get() as _, WM_SETICON, kind as _, icon as _);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Taskbar {
     button: Rc<Button>,
@@ -51,6 +80,7 @@ impl Taskbar {
             return;
         }
         self.detach();
+        set_icon(ui);
         // SAFETY: CPUI owns this live window on our thread. The subclass owns a
         // strong reference until detach or WM_NCDESTROY, whichever comes first.
         unsafe {

@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{i18n::Lang, profiles::Profile, serial, ui::theme::Skin};
+use crate::{
+    i18n::Lang,
+    keymap::Keymap,
+    profiles::Profile,
+    recent::History,
+    schemes::{self, Colors, Scheme},
+    serial,
+    ui::theme::{FS_BODY, Skin},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     env,
@@ -7,6 +15,33 @@ use std::{
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
 };
+
+pub const DEFAULT_FONT: &str = "JetBrains Mono";
+pub const UI_FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=18;
+pub const MAX_PADDING: u32 = 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Alignment {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalLayout {
+    pub padding: u32,
+    pub alignment: Alignment,
+}
+
+impl Default for TerminalLayout {
+    fn default() -> Self {
+        Self {
+            padding: 2,
+            alignment: Alignment::Bottom,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,14 +56,22 @@ pub enum ImeMode {
 pub struct Settings {
     pub language: Lang,
     pub skin: Skin,
+    /// Empty follows the interface skin until the user picks a terminal scheme.
+    pub color_scheme: String,
+    pub custom_schemes: Vec<Scheme>,
+    /// No override: keep the system text scale, including accessibility changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_font_size: Option<u32>,
     pub fonts: String,
     pub size: u32,
+    pub terminal_layout: TerminalLayout,
     pub history_mib: u32,
     pub ime: ImeMode,
     pub restore: bool,
     pub profiles: Vec<Profile>,
     pub default_profile: String,
     pub serial: serial::Settings,
+    pub keybindings: Keymap,
 }
 
 impl Default for Settings {
@@ -36,19 +79,35 @@ impl Default for Settings {
         Self {
             language: Lang::default(),
             skin: Skin::default(),
-            fonts: "Consolas, JetBrainsMono NF, Microsoft YaHei".into(),
+            color_scheme: String::new(),
+            custom_schemes: Vec::new(),
+            ui_font_size: None,
+            fonts: DEFAULT_FONT.into(),
             size: 16,
+            terminal_layout: TerminalLayout::default(),
             history_mib: 1,
             ime: ImeMode::Auto,
             restore: true,
             profiles: Vec::new(),
             default_profile: String::new(),
             serial: serial::Settings::default(),
+            keybindings: Keymap::default(),
         }
     }
 }
 
 impl Settings {
+    pub fn colors(&self) -> Colors {
+        schemes::resolve(&self.color_scheme, &self.custom_schemes, self.skin)
+    }
+
+    pub fn ui_text_scale(&self) -> cpui::TextScale {
+        match self.ui_font_size {
+            Some(px) => cpui::TextScale::Fixed(px as f32 / FS_BODY),
+            None => cpui::TextScale::System,
+        }
+    }
+
     pub fn font_list(&self) -> Vec<String> {
         self.fonts
             .split(',')
@@ -105,7 +164,7 @@ pub struct Store {
     _lease: File,
 }
 
-fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+pub(crate) fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data).map_err(|e| {
             io::Error::new(ErrorKind::InvalidData, format!("{}: {e}", path.display()))
@@ -115,7 +174,7 @@ fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     }
 }
 
-fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let data = serde_json::to_vec_pretty(value)?;
     File::create(&tmp)?.write_all(&data)?;
@@ -163,9 +222,23 @@ impl Store {
         unreachable!()
     }
 
-    pub fn settings(&self) -> io::Result<Settings> {
+    pub fn history(&self, instance: &str) -> History {
+        History::new(&self.dir, instance)
+    }
+
+    pub fn settings(&self, instance: &str) -> io::Result<Settings> {
         let mut s: Settings = load(&self.dir.join("settings.json"))?;
+        // Older custom shells carried a fixed cwd. Preserve these pairs before
+        // removing the paths so that a failed migration remains retryable.
+        if s.profiles.iter().any(|p| p.cwd.is_some()) {
+            self.history(instance).import(&mut s.profiles)?;
+            self.configure(&s)?;
+        }
+        if let Some(size) = &mut s.ui_font_size {
+            *size = (*size).clamp(*UI_FONT_SIZES.start(), *UI_FONT_SIZES.end());
+        }
         s.size = s.size.clamp(8, 36);
+        s.terminal_layout.padding = s.terminal_layout.padding.min(MAX_PADDING);
         s.history_mib = s.history_mib.min(64);
         Ok(s)
     }

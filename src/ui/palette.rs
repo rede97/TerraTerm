@@ -4,20 +4,19 @@
 pub(super) mod flyout;
 
 use super::{
-    Tab,
+    SPLIT_PANES, Tab,
     kit::{self, ButtonKind, CLEAR, white},
     pane::render::CHROME_MONO,
     theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, FS_MD, Skin, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{
     i18n::tr,
+    keymap::{Command, Keymap},
     profiles::{self, Profile},
     serial::{self, Flow, Mode, Parity},
     settings::{Bookmark, Settings},
 };
-use cpui::{
-    FileDialog, IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Theme, Ui,
-};
+use cpui::{IconName as Icon, Key, Place, Response, Sizing, Style, Theme, Ui};
 use reconsole::{SessionInfo, Status};
 use std::io;
 
@@ -42,7 +41,6 @@ pub enum Page {
     Tabs,
     Sessions,
     Local,
-    Custom,
     Ssh,
     Temporary,
     Serial,
@@ -55,18 +53,17 @@ pub enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Commands => tr("命令面板"),
-            Self::Tabs => tr("切换标签"),
-            Self::Sessions => tr("ReConsole 会话"),
-            Self::Local => tr("新建本地终端"),
-            Self::Custom => tr("自定义 Shell"),
+            Self::Commands => tr("Command palette"),
+            Self::Tabs => tr("Switch tab"),
+            Self::Sessions => tr("ReConsole sessions"),
+            Self::Local => tr("New local terminal"),
             Self::Ssh => "SSH · OpenSSH",
-            Self::Temporary => tr("临时 SSH 连接"),
-            Self::Serial => tr("新建串口终端"),
-            Self::Details => tr("会话详情"),
-            Self::Terminate => tr("关闭标签？"),
-            Self::CloseWindow => tr("关闭窗口？"),
-            Self::Forget => tr("移除已退出的会话？"),
+            Self::Temporary => tr("Quick SSH connection"),
+            Self::Serial => tr("New serial terminal"),
+            Self::Details => tr("Session details"),
+            Self::Terminate => tr("Close tab?"),
+            Self::CloseWindow => tr("Close window?"),
+            Self::Forget => tr("Remove the exited session?"),
         }
     }
 
@@ -74,8 +71,7 @@ impl Page {
     fn dialog(self) -> bool {
         matches!(
             self,
-            Self::Custom
-                | Self::Temporary
+            Self::Temporary
                 | Self::Serial
                 | Self::Details
                 | Self::Terminate
@@ -86,12 +82,12 @@ impl Page {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::Commands => tr("输入命令…"),
-            Self::Tabs => tr("跳转到标签 — 序号或名称"),
-            Self::Sessions => tr("搜索会话…"),
-            Self::Local => tr("搜索终端…"),
-            Self::Ssh => tr("搜索主机…"),
-            _ => tr("搜索名称或命令…"),
+            Self::Commands => tr("Type a command…"),
+            Self::Tabs => tr("Jump to a tab — its number or name"),
+            Self::Sessions => tr("Search sessions…"),
+            Self::Local => tr("Search terminals…"),
+            Self::Ssh => tr("Search hosts…"),
+            _ => tr("Search names or commands…"),
         }
     }
 
@@ -99,9 +95,9 @@ impl Page {
     fn footer(self) -> Vec<(&'static str, &'static str)> {
         match self {
             Self::Commands => Vec::new(),
-            Self::Sessions | Self::Ssh => vec![("↑↓", tr("选择")), ("↵", tr("连接"))],
-            Self::Temporary => vec![("↵", tr("连接"))],
-            _ => vec![("↑↓", tr("选择")), ("↵", tr("打开"))],
+            Self::Sessions | Self::Ssh => vec![("↑↓", tr("Select")), ("↵", tr("Connect"))],
+            Self::Temporary => vec![("↵", tr("Connect"))],
+            _ => vec![("↑↓", tr("Select")), ("↵", tr("Open"))],
         }
     }
 }
@@ -127,7 +123,9 @@ pub enum Action {
     Find,
     Fullscreen,
     Zen,
-    SaveProfile(Profile),
+    NewProfile,
+    OpenFolder,
+    ForgetFolder(std::path::PathBuf),
     ConnectSerial(Profile),
     Remove(String),
     Forget(String),
@@ -136,34 +134,40 @@ pub enum Action {
     Close,
 }
 
-pub fn shortcut(ui: &Ui<'_>) -> Option<Action> {
-    let input = ui.input();
-    if !input.preedit.is_empty() {
-        return None;
-    }
+pub fn shortcut(command: Command, recent: &[String]) -> Option<Action> {
     use Action::*;
-    let has = |s| input.shortcuts.contains(&s);
-    if has(Shortcut::command('p').shift()) {
-        Some(Show(Page::Commands))
-    } else if has(Shortcut::command('p')) {
-        Some(Show(Page::Tabs))
-    } else if has(Shortcut::command('r').shift()) {
-        Some(Show(Page::Sessions))
-    } else if has(Shortcut::command('t')) {
-        Some(Flyout)
-    } else if has(Shortcut::command(',')) {
-        Some(Settings)
-    } else if has(Shortcut::command('w')) {
-        Some(CloseTab(String::new()))
-    } else if has(Shortcut::command('n').shift()) {
-        Some(Window)
-    } else if has(Shortcut::new(Key::F11).shift()) {
-        Some(Zen)
-    } else if has(Shortcut::new(Key::F11)) {
-        Some(Fullscreen)
-    } else {
-        None
-    }
+    Some(match command {
+        Command::Palette => Show(Page::Commands),
+        Command::Tabs => Show(Page::Tabs),
+        Command::Sessions => Show(Page::Sessions),
+        Command::Choose => Flyout,
+        Command::OpenFolder => OpenFolder,
+        Command::NewTab => Default,
+        Command::Temporary => Temporary,
+        Command::Settings => Settings,
+        Command::CloseTab => CloseTab(String::new()),
+        Command::Detach => Detach(String::new()),
+        Command::PreviousTab | Command::OldestTab => {
+            let [older @ .., previous, _] = recent else {
+                return None;
+            };
+            let target = if command == Command::PreviousTab {
+                previous
+            } else {
+                older.first().unwrap_or(previous)
+            };
+            Select(target.clone())
+        }
+        Command::NewWindow => Window,
+        Command::Fullscreen => Fullscreen,
+        Command::Zen => Zen,
+        Command::Ssh => Show(Page::Ssh),
+        Command::QuickSsh => Show(Page::Temporary),
+        Command::Serial => Show(Page::Serial),
+        Command::Details => Details(String::new()),
+        // The focused pane owns selection, clipboard and the find field.
+        Command::Find | Command::Copy | Command::SelectAll => return None,
+    })
 }
 
 struct Item {
@@ -230,9 +234,6 @@ pub struct Palette {
     selected: usize,
     submitted: bool,
     target: String,
-    name: String,
-    command: String,
-    cwd: String,
     pub ports: Vec<String>,
     pub serial: serial::Settings,
     pub local: Vec<Profile>,
@@ -254,12 +255,7 @@ impl Palette {
         if page == Page::Serial {
             self.serial = settings.serial.clone();
         }
-        if matches!(page, Page::Custom | Page::Local) {
-            self.name.clear();
-            self.command.clear();
-            self.cwd.clear();
-        }
-        self.populate(tabs);
+        self.populate(tabs, &settings.keybindings);
     }
 
     pub fn close(&mut self) {
@@ -270,115 +266,92 @@ impl Palette {
         self.ports = ports;
     }
 
-    pub fn populate(&mut self, tabs: &[Tab]) {
+    pub fn populate(&mut self, tabs: &[Tab], keys: &Keymap) {
         use Action::*;
         self.items.clear();
         match self.page {
             Some(Page::Commands) => {
-                for (label, icon, kbd, group, action) in [
+                let session = tr("Session");
+                let view = tr("View");
+                let window = tr("Window");
+                let mut add = |label: &'static str, icon, group, action, key: &str| {
+                    let mut item = Item::new(label, "", Some(icon), Some(action)).group(group);
+                    if !key.is_empty() {
+                        item = item.kbd(key);
+                    }
+                    self.items.push(item);
+                };
+                add(
+                    tr("New local terminal"),
+                    Icon::Terminal,
+                    session,
+                    Show(Page::Local),
+                    "",
+                );
+                for (command, icon, group, action) in [
+                    (Command::Choose, Icon::ChevronDown, session, Flyout),
+                    (Command::OpenFolder, Icon::FolderOpen, session, OpenFolder),
+                    (Command::NewTab, Icon::Plus, session, Default),
+                    (Command::Temporary, Icon::Terminal, session, Temporary),
+                    (Command::Ssh, Icon::Globe, session, Show(Page::Ssh)),
                     (
-                        tr("新建本地终端"),
-                        Icon::Terminal,
-                        "Ctrl+T",
-                        tr("会话"),
-                        Show(Page::Local),
-                    ),
-                    (
-                        tr("新建临时终端"),
-                        Icon::Terminal,
-                        "",
-                        tr("会话"),
-                        Temporary,
-                    ),
-                    (
-                        tr("新建 SSH 终端"),
-                        Icon::Globe,
-                        "",
-                        tr("会话"),
-                        Show(Page::Ssh),
-                    ),
-                    (
-                        tr("临时 SSH 连接"),
+                        Command::QuickSsh,
                         Icon::ArrowUpRight,
-                        "",
-                        tr("会话"),
+                        session,
                         Show(Page::Temporary),
                     ),
+                    (Command::Serial, Icon::Usb, session, Show(Page::Serial)),
                     (
-                        tr("新建串口终端"),
-                        Icon::Usb,
-                        "",
-                        tr("会话"),
-                        Show(Page::Serial),
-                    ),
-                    (
-                        tr("连接已有会话"),
+                        Command::Sessions,
                         Icon::Layers,
-                        "Ctrl+Shift+R",
-                        tr("会话"),
+                        session,
                         Show(Page::Sessions),
                     ),
+                    (Command::Tabs, Icon::List, session, Show(Page::Tabs)),
                     (
-                        tr("切换标签"),
-                        Icon::List,
-                        "Ctrl+P",
-                        tr("会话"),
-                        Show(Page::Tabs),
-                    ),
-                    (
-                        tr("会话详情"),
+                        Command::Details,
                         Icon::Info,
-                        "",
-                        tr("会话"),
+                        session,
                         Details(String::new()),
                     ),
                     (
-                        tr("关闭标签"),
+                        Command::CloseTab,
                         Icon::Close,
-                        "Ctrl+W",
-                        tr("会话"),
+                        session,
                         CloseTab(String::new()),
                     ),
                     (
-                        tr("分离当前标签"),
+                        Command::Detach,
                         Icon::Unlink,
-                        "Ctrl+]",
-                        tr("会话"),
+                        session,
                         Detach(String::new()),
                     ),
-                    (
-                        tr("查找终端内容"),
-                        Icon::Search,
-                        "Ctrl+Shift+F",
-                        tr("视图"),
-                        Find,
-                    ),
-                    (
-                        tr("移到新分栏"),
-                        Icon::FloatingWindow,
-                        "",
-                        tr("视图"),
-                        Split,
-                    ),
-                    (tr("合并所有分栏"), Icon::Layers, "", tr("视图"), Merge),
-                    (tr("设置"), Icon::Settings, "Ctrl+,", tr("视图"), Settings),
-                    (tr("切换全屏"), Icon::Expand, "F11", tr("视图"), Fullscreen),
-                    (tr("切换禅模式"), Icon::Shrink, "Shift+F11", tr("视图"), Zen),
-                    (
-                        tr("新建窗口"),
-                        Icon::FloatingWindow,
-                        "Ctrl+Shift+N",
-                        tr("窗口"),
-                        Window,
-                    ),
-                    (tr("关闭窗口"), Icon::Close, "Alt+F4", tr("窗口"), Close),
+                    (Command::Find, Icon::Search, view, Find),
+                    (Command::Settings, Icon::Settings, view, Settings),
+                    (Command::Fullscreen, Icon::Expand, view, Fullscreen),
+                    (Command::Zen, Icon::Shrink, view, Zen),
                 ] {
-                    let mut item = Item::new(label, "", Some(icon), Some(action)).group(group);
-                    if !kbd.is_empty() {
-                        item = item.kbd(kbd);
-                    }
-                    self.items.push(item);
+                    add(command.label(), icon, group, action, keys.label(command));
                 }
+                add(tr("New profile…"), Icon::Plus, session, NewProfile, "");
+                if SPLIT_PANES {
+                    add(
+                        tr("Move to a new column"),
+                        Icon::FloatingWindow,
+                        view,
+                        Split,
+                        "",
+                    );
+                    add(tr("Merge all columns"), Icon::Layers, view, Merge, "");
+                }
+                add(
+                    Command::NewWindow.label(),
+                    Icon::FloatingWindow,
+                    window,
+                    Window,
+                    keys.label(Command::NewWindow),
+                );
+                add(tr("Close window"), Icon::Close, window, Close, "Alt+F4");
             }
             Some(Page::Tabs) => {
                 for (index, tab) in tabs.iter().enumerate() {
@@ -386,7 +359,7 @@ impl Palette {
                         Item::new(
                             &tab.mark.label,
                             if tab.temporary() {
-                                tr("临时会话")
+                                tr("Temporary session")
                             } else {
                                 &tab.mark.name
                             },
@@ -415,15 +388,15 @@ impl Palette {
                     ));
                 }
                 self.items.push(Item::new(
-                    tr("自定义 Shell…"),
-                    tr("命令及工作目录"),
+                    tr("New profile…"),
+                    "",
                     Some(Icon::Plus),
-                    Some(Show(Page::Custom)),
+                    Some(NewProfile),
                 ));
             }
             Some(Page::Ssh) => {
                 self.items.push(Item::new(
-                    tr("临时连接…"),
+                    tr("Quick connect…"),
                     "user@host:port",
                     Some(Icon::Plus),
                     Some(Show(Page::Temporary)),
@@ -442,13 +415,13 @@ impl Palette {
             Some(Page::Sessions) => {
                 for s in &self.sessions {
                     let (hint, action) = if tabs.iter().any(|t| t.mark.name == s.name) {
-                        (tr("切换"), Some(Select(s.name.clone())))
+                        (tr("Switch"), Some(Select(s.name.clone())))
                     } else {
                         match s.status {
-                            Status::Detached => (tr("重连"), Some(Join(s.name.clone()))),
-                            Status::Attached => (tr("已占用"), None),
-                            Status::Unavailable => (tr("不可用"), None),
-                            Status::Exited => (tr("已退出 · 移除"), Some(Remove(s.name.clone()))),
+                            Status::Detached => (tr("Reconnect"), Some(Join(s.name.clone()))),
+                            Status::Attached => (tr("In use"), None),
+                            Status::Unavailable => (tr("Unavailable"), None),
+                            Status::Exited => (tr("Exited · remove"), Some(Remove(s.name.clone()))),
                         }
                     };
                     let exe = s
@@ -551,7 +524,7 @@ impl Palette {
                 }
                 let theme = Theme {
                     muted_foreground: t.faint,
-                    font_size: FS_MD,
+                    font_size: ui.theme().text_size(FS_MD),
                     ..ui.theme()
                 };
                 ui.with_theme(theme, |ui| {
@@ -594,11 +567,11 @@ impl Palette {
         let submitted = std::mem::take(&mut self.submitted);
         let height = (ui.window_size().1 * 0.52)
             .min(420.)
-            .min((count.max(1) as f32 * 30. + 8.).max(44.));
+            .min((count.max(1) as f32 * (ui.theme().row_height + 2.) + 8.).max(44.));
         ui.scroll().w_fill().h(height).py(4.).children(|ui| {
             if count == 0 {
                 ui.column().w_fill().py(16.).center().children(|ui| {
-                    ui.text(tr("没有匹配项"))
+                    ui.text(tr("No matches"))
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                 });
@@ -646,7 +619,7 @@ impl Palette {
                     if kit::button(
                         ui,
                         t,
-                        tr("串口"),
+                        tr("Serial"),
                         ButtonKind::Ghost,
                         0.,
                         Some(Icon::Usb),
@@ -654,32 +627,19 @@ impl Palette {
                     ) {
                         action = Some(Action::Show(Page::Serial));
                     }
-                    if let Some([path]) = ui.file_dialog_result("local-dir") {
-                        self.cwd = path.display().to_string();
-                    }
-                    ui.text(&self.cwd)
-                        .font(CHROME_MONO)
-                        .text_size(FS_CAPTION)
-                        .w_fill()
-                        .truncate()
-                        .text_color(t.muted);
+                    ui.spacer();
                     if kit::button(
                         ui,
                         t,
-                        tr("工作目录"),
+                        tr("Open folder…"),
                         ButtonKind::Ghost,
                         0.,
                         Some(Icon::FolderOpen),
                         false,
                     ) {
-                        ui.show_file_dialog("local-dir", FileDialog::open_folder());
+                        action = Some(Action::OpenFolder);
                     }
                 });
-            if let Some(Action::Start(profile)) = &mut action
-                && !self.cwd.is_empty()
-            {
-                profile.cwd = Some(self.cwd.as_str().into());
-            }
         } else if page == Page::Sessions {
             kit::hairline(ui, t);
             ui.row()
@@ -691,7 +651,7 @@ impl Palette {
                     if kit::button(
                         ui,
                         t,
-                        tr("刷新"),
+                        tr("Refresh"),
                         ButtonKind::Ghost,
                         0.,
                         Some(Icon::Refresh),
@@ -706,59 +666,70 @@ impl Palette {
 
     fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens) {
         let s = &mut self.serial;
-        field(ui, t, tr("设备"), |ui| {
-            ui.text_input(&mut s.port).w_fill().placeholder("COM1");
-            if !self.ports.is_empty() {
-                let options: Vec<(String, String)> = self
-                    .ports
-                    .iter()
-                    .map(|port| (port.clone(), port.clone()))
-                    .collect();
-                ui.combobox(&mut s.port, &options)
-                    .placeholder(tr("选择设备"))
-                    .w(138.);
-            }
+        field(ui, t, tr("Device"), |ui| {
+            kit::editors(ui, |ui| {
+                ui.text_input(&mut s.port).w_fill().placeholder("COM1");
+                if !self.ports.is_empty() {
+                    let options: Vec<(String, String)> = self
+                        .ports
+                        .iter()
+                        .map(|port| (port.clone(), port.clone()))
+                        .collect();
+                    ui.combobox(&mut s.port, &options)
+                        .placeholder(tr("Choose a device"))
+                        .w(138.);
+                }
+            })
         });
-        field(ui, t, tr("模式"), |ui| {
-            ui.select(
+        field(ui, t, tr("Mode"), |ui| {
+            kit::select(
+                ui,
                 &mut s.mode,
                 &[
                     (Mode::Terminal, "Terminal"),
-                    (Mode::Log, tr("Log · 安全日志")),
-                    (Mode::At, tr("AT · 指令")),
+                    (Mode::Log, tr("Log · security log")),
+                    (Mode::At, tr("AT · commands")),
                 ],
-            )
-            .w_fill();
+                Sizing::FILL,
+            );
         });
-        field(ui, t, tr("波特率"), |ui| {
-            ui.number_input(&mut s.baud, 1..=u32::MAX).no_steppers();
+        field(ui, t, tr("Baud rate"), |ui| {
+            kit::editors(ui, |ui| {
+                ui.number_input(&mut s.baud, 1..=u32::MAX).no_steppers();
+            });
         });
-        field(ui, t, tr("数据 / 校验 / 停止"), |ui| {
-            ui.select(&mut s.bits, &[(5, "5"), (6, "6"), (7, "7"), (8, "8")])
-                .w(73.);
-            ui.select(
+        field(ui, t, tr("Data / parity / stop"), |ui| {
+            kit::select(
+                ui,
+                &mut s.bits,
+                &[(5, "5"), (6, "6"), (7, "7"), (8, "8")],
+                73.,
+            );
+            kit::select(
+                ui,
                 &mut s.parity,
                 &[
-                    (Parity::None, tr("无")),
-                    (Parity::Odd, tr("奇")),
-                    (Parity::Even, tr("偶")),
+                    (Parity::None, tr("None")),
+                    (Parity::Odd, tr("Odd")),
+                    (Parity::Even, tr("Even")),
                 ],
-            )
-            .w_fill();
-            ui.select(&mut s.stops, &[(1, "1"), (2, "2")]).w(73.);
+                Sizing::FILL,
+            );
+            kit::select(ui, &mut s.stops, &[(1, "1"), (2, "2")], 73.);
         });
-        field(ui, t, tr("流控"), |ui| {
-            ui.select(
+        field(ui, t, tr("Flow control"), |ui| {
+            kit::select(
+                ui,
                 &mut s.flow,
                 &[
-                    (Flow::None, tr("无")),
+                    (Flow::None, tr("None")),
                     (Flow::Hardware, "RTS / CTS"),
                     (Flow::Software, "XON / XOFF"),
                 ],
-            )
-            .w_fill();
+                Sizing::FILL,
+            );
         });
-        ui.text(tr("Ctrl+A 后按 R 重连、B 切速率、N 切换 AT 行尾、Q 退出"))
+        ui.text(tr("After Ctrl+A press R to reconnect, B to change the baud rate, N to switch the AT line ending, Q to quit"))
             .text_size(FS_CAPTION)
             .text_color(t.muted);
     }
@@ -779,44 +750,21 @@ impl Palette {
             .gap(12.)
             .children(|ui| match page {
                 Page::Temporary => {
-                    ui.text(tr("由 Windows OpenSSH 处理主机密钥验证和登录。"))
+                    ui.text(tr("Windows OpenSSH handles host key verification and login."))
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
-                    primary = ui
-                        .text_input(&mut self.query)
-                        .placeholder("user@host:2222")
-                        .autofocus()
-                        .w_fill()
-                        .submitted();
-                }
-                Page::Custom => {
-                    ui.text_input(&mut self.name)
-                        .placeholder(tr("配置名称"))
-                        .autofocus()
-                        .w_fill();
-                    ui.text_input(&mut self.command)
-                        .placeholder(tr(r#"命令行，例如 cmd.exe /d"#))
-                        .w_fill();
-                    ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                        ui.text_input(&mut self.cwd)
-                            .placeholder(tr("工作目录（可选）"))
-                            .w_fill();
-                        if kit::square_button(ui, t, Icon::FolderOpen, 28., tr("选择目录"), false)
-                        {
-                            ui.show_file_dialog("cwd", FileDialog::open_folder());
-                        }
+                    primary = kit::editors(ui, |ui| {
+                        ui.text_input(&mut self.query)
+                            .placeholder("user@host:2222")
+                            .autofocus()
+                            .w_fill()
+                            .submitted()
                     });
-                    if let Some([path]) = ui.file_dialog_result("cwd") {
-                        self.cwd = path.display().to_string();
-                    }
-                    ui.text(tr("参数将写入本机注册记录，请勿填写密码或令牌。"))
-                        .text_size(FS_CAPTION)
-                        .text_color(t.muted);
                 }
                 Page::Serial => self.serial(ui, t),
                 Page::Details | Page::Terminate => {
                     let Some(tab) = current else {
-                        ui.text(tr("会话已断开")).text_color(t.muted);
+                        ui.text(tr("The session was disconnected")).text_color(t.muted);
                         return;
                     };
                     let mark = &tab.mark;
@@ -830,17 +778,17 @@ impl Palette {
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                     if tab.temporary() {
-                        ui.text(tr("临时会话 · 不自动恢复"))
+                        ui.text(tr("Temporary · no auto-restore"))
                             .text_size(FS_LABEL)
                             .text_color(t.warn);
                     }
                     if page == Page::Terminate {
-                        ui.text(tr("分离会保留后台进程，可从会话列表手动重连。"))
+                        ui.text(tr("Detach keeps the process running. Reconnect from Sessions."))
                             .w_fill()
                             .text_size(FS_BODY)
                             .line_height(20.)
                             .text_color(t.text);
-                        ui.text(tr("终止会结束进程，未保存的工作将丢失。"))
+                        ui.text(tr("Ending the process discards unsaved work."))
                             .w_fill()
                             .text_size(FS_BODY)
                             .line_height(20.)
@@ -848,12 +796,12 @@ impl Palette {
                     }
                 }
                 Page::CloseWindow => {
-                    ui.text(tr("普通会话将分离。临时会话不会自动恢复，是否终止？"))
+                    ui.text(tr("Regular sessions will detach. Temporary sessions won’t reopen automatically. End them now?"))
                         .w_fill()
                         .text_size(FS_BODY)
                         .line_height(20.)
                         .text_color(t.text);
-                    ui.text(tr("终止会结束进程，未保存的工作将丢失。"))
+                    ui.text(tr("Ending the process discards unsaved work."))
                         .w_fill()
                         .text_size(FS_BODY)
                         .line_height(20.)
@@ -861,7 +809,7 @@ impl Palette {
                 }
                 Page::Forget => {
                     ui.text(&self.target).font(CHROME_MONO).text_color(t.text);
-                    ui.text(tr("删除注册记录和对应凭据。仅能移除已确认退出的会话。"))
+                    ui.text(tr("Deletes the registry record and its credentials. Only a session confirmed exited can be removed."))
                         .text_size(FS_BODY)
                         .w_fill()
                         .line_height(20.)
@@ -876,31 +824,27 @@ impl Palette {
         }
         kit::dialog_footer(ui, t, |ui| match page {
             Page::Temporary => {
-                primary |= kit::button(ui, t, tr("连接"), ButtonKind::Primary, 88., None, false);
+                primary |= kit::button(ui, t, tr("Connect"), ButtonKind::Primary, 88., None, false);
             }
-            Page::Custom => {
-                secondary = kit::button(ui, t, tr("仅本次"), ButtonKind::Ghost, 88., None, false);
+            Page::Serial => {
                 primary = kit::button(
                     ui,
                     t,
-                    tr("保存并启动"),
+                    tr("Connect the port"),
                     ButtonKind::Primary,
                     88.,
                     None,
                     false,
                 );
             }
-            Page::Serial => {
-                primary = kit::button(ui, t, tr("连接串口"), ButtonKind::Primary, 88., None, false);
-            }
             Page::Details | Page::Terminate if current.is_none() => {
-                cancel = kit::button(ui, t, tr("取消"), ButtonKind::Ghost, 88., None, false);
+                cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
             }
             Page::Details => {
                 if kit::button(
                     ui,
                     t,
-                    tr("复制名称"),
+                    tr("Copy name"),
                     ButtonKind::Ghost,
                     0.,
                     Some(Icon::Copy),
@@ -910,19 +854,19 @@ impl Palette {
                     ui.copy_text(&tab.mark.name);
                 }
                 ui.spacer();
-                secondary = kit::button(ui, t, tr("关闭…"), ButtonKind::Danger, 0., None, false);
-                primary = kit::button(ui, t, tr("分离"), ButtonKind::Primary, 88., None, false);
+                secondary = kit::button(ui, t, tr("Close…"), ButtonKind::Danger, 0., None, false);
+                primary = kit::button(ui, t, tr("Detach"), ButtonKind::Primary, 88., None, false);
             }
             Page::Terminate | Page::CloseWindow => {
                 let window = page == Page::CloseWindow;
-                cancel = kit::button(ui, t, tr("取消"), ButtonKind::Ghost, 0., None, false);
+                cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 0., None, false);
                 primary = kit::button(
                     ui,
                     t,
                     if window {
-                        tr("全部分离")
+                        tr("Detach all")
                     } else {
-                        tr("分离到后台")
+                        tr("Detach to background")
                     },
                     ButtonKind::Ghost,
                     0.,
@@ -933,9 +877,9 @@ impl Palette {
                     ui,
                     t,
                     if window {
-                        tr("终止临时会话")
+                        tr("End temporary sessions")
                     } else {
-                        tr("关闭并终止")
+                        tr("Close and end")
                     },
                     ButtonKind::DangerFill,
                     0.,
@@ -944,11 +888,11 @@ impl Palette {
                 );
             }
             Page::Forget => {
-                cancel = kit::button(ui, t, tr("取消"), ButtonKind::Ghost, 88., None, false);
+                cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
                 danger = kit::button(
                     ui,
                     t,
-                    tr("确认移除"),
+                    tr("Confirm removal"),
                     ButtonKind::DangerFill,
                     88.,
                     None,
@@ -960,17 +904,6 @@ impl Palette {
         match page {
             Page::Temporary if primary => {
                 action = Some(Action::StartOnce(profiles::ssh(&self.query)?));
-            }
-            Page::Custom if primary || secondary => {
-                let mut p = profiles::custom(&self.name, &self.command, &self.cwd)?;
-                if let Some(path) = &p.cwd {
-                    p.cwd = Some(std::path::absolute(path)?);
-                }
-                action = Some(if primary {
-                    Action::SaveProfile(p)
-                } else {
-                    Action::StartOnce(p)
-                });
             }
             Page::Serial if primary => {
                 let command = serial::command(&self.serial)?;
@@ -1008,7 +941,7 @@ impl Palette {
         let (w, h) = ui.window_size();
         let dialog = page.dialog();
         let panel_w = if dialog {
-            (w - 48.).min(460.)
+            (w - 48.).min(460. * ui.theme().text_scale.max(1.))
         } else {
             (w - 32.).min(560.)
         };

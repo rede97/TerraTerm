@@ -6,7 +6,7 @@ mod shapes;
 use super::controls::{Bar, Controls};
 use crate::{
     pages::OVERLINE,
-    settings::ImeMode,
+    settings::{Alignment, DEFAULT_FONT, ImeMode, Settings, TerminalLayout},
     terminal::Screen,
     text::{self, Point},
     ui::theme::WEIGHT_UI,
@@ -21,52 +21,63 @@ use winc_pty::protocol::{
 };
 use winc_pty::width::cells;
 
-const SIDE: f32 = 10.;
-
 /// TTerm `--tt-mono`: the chrome's monospaced face (tabs, palette rows, the
 /// profile flyout). `fonts` adds it as the first custom stack.
 pub const CHROME_MONO: FontKind = FontKind::Custom(0);
 
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono.ttf");
+
+// cpui-render 0.4.3 resolves the first 16 entries of each list.
+pub const FONT_LIMIT: usize = 16;
+
 pub fn fonts(names: &[String]) -> FontSet {
     let mut set = FontSet::default();
-    let named = |list: &[&str]| {
-        list.iter()
-            .map(|name| FontSpec::Name((*name).into()))
-            .collect::<Vec<_>>()
-    };
-    // --tt-mono: JetBrains Mono for Latin, then the CJK fallbacks.
-    set.add(FontStack::monospaced(named(&[
-        "JetBrains Mono",
-        "Consolas",
-        "Noto Sans SC",
-        "Noto Sans JP",
-        "Noto Sans KR",
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-    ])));
-    // --tt-ui: Inter for Latin, Segoe UI font-links to YaHei for CJK.
-    set.ui = named(&["Inter", "Segoe UI", "Microsoft YaHei UI"]);
-    let mut weights = FontWeights::uniform(WEIGHT_UI);
-    weights.mono = FontWeight::NORMAL;
-    set.weights = weights;
-    for name in names {
-        let name = match name.as_str() {
-            "微软雅黑" => "Microsoft YaHei",
-            "微软雅黑 UI" => "Microsoft YaHei UI",
-            name => name,
-        };
-        set.mono.push(if Path::new(name).is_absolute() {
-            FontSpec::Path(name.into())
-        } else {
-            FontSpec::Name(name.into())
-        });
-    }
+    set.add(FontStack::monospaced(vec![FontSpec::Bytes(JETBRAINS_MONO)]));
+    set.ui = vec![
+        FontSpec::Name("Inter".into()),
+        FontSpec::Generic(cpui::GenericFamily::SystemUi),
+    ];
+    set.weights = FontWeights::uniform(WEIGHT_UI);
+    set.weights.mono = FontWeight::NORMAL;
+    set.mono = names
+        .iter()
+        .take(FONT_LIMIT)
+        .map(|name| {
+            if name.eq_ignore_ascii_case(DEFAULT_FONT) {
+                FontSpec::Bytes(JETBRAINS_MONO)
+            } else if Path::new(name).is_absolute() {
+                FontSpec::Path(name.into())
+            } else {
+                FontSpec::Name(name.clone())
+            }
+        })
+        .collect();
+    // Leave cjk_language unset: glyph forms follow the user's system language,
+    // independently of the language chosen for TerraTerm's menus.
     set
+}
+
+/// CPUI windows share a FontSystem. Only Renderer exposes set_fonts in 0.4.3;
+/// attach a tiny offscreen renderer to that cache rather than rebuilding windows.
+pub fn apply_fonts(system: &cpui::FontSystem, names: &[String]) -> Result<(), cpui_render::Error> {
+    let mut renderer = cpui_render::Renderer::offscreen(1., 1., 1., Color::hex(0))?;
+    renderer.set_font_system(system.clone());
+    renderer.set_fonts(&fonts(names))
 }
 
 fn ink([r, g, b]: [u8; 3]) -> Color {
     Color::hex(u32::from_be_bytes([0, r, g, b]))
 }
+pub(super) fn background(frame: &mut Frame<'_>, rect: Rect, screen: &Screen) {
+    let theme = &screen.theme;
+    let bg = if screen.modes.has(Modes::REVERSE) {
+        theme.fg
+    } else {
+        theme.bg
+    };
+    frame.rect(rect, ink(bg));
+}
+
 fn resolve(theme: &Theme, value: Ansi, default: Color) -> Color {
     match value {
         Ansi::Default => default,
@@ -158,7 +169,12 @@ fn inverse_caret(screen: &Screen, rows: u16) -> Option<(usize, usize)> {
 pub struct Layout {
     pub size: Size,
     pub viewport: Rect,
+    // Local to the pane. Rendering, hit testing and IME share this origin.
+    pub grid: Rect,
     font: Font,
+    // Equal metrics do not imply equal glyphs, especially for fallback changes.
+    font_revision: u64,
+    scale: f32,
     width: f32,
     height: f32,
     baseline: f32,
@@ -166,25 +182,56 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(ui: &Ui<'_>, font: Font, viewport: Rect) -> Self {
-        let scale = ui.scale_factor();
-        let metrics = ui.font_system().metrics(font).on_pixel_grid(scale);
+    pub fn new(ui: &Ui<'_>, viewport: Rect, settings: &Settings) -> Self {
+        Self::with_fonts(
+            ui.font_system(),
+            ui.scale_factor(),
+            Font::mono(settings.size as f32),
+            viewport,
+            settings.terminal_layout,
+        )
+    }
+
+    pub fn with_fonts(
+        system: &cpui::FontSystem,
+        scale: f32,
+        font: Font,
+        viewport: Rect,
+        options: TerminalLayout,
+    ) -> Self {
+        let metrics = system.metrics(font).on_pixel_grid(scale);
         let width = metrics.cell;
         let content = metrics.ascent + metrics.descent;
-        let height = (content.max(font.size * 1.2) * scale).ceil() / scale;
+        let cell_w = (width * scale).round();
+        let cell_h = (content.max(font.size * 1.2) * scale).ceil();
+        let height = cell_h / scale;
         let baseline = ((metrics.ascent + (height - content) * 0.5) * scale).round() / scale;
-        let cols = (((viewport.w - SIDE * 2.) / width) as u16).clamp(2, 500);
-        let rows = ((viewport.h / height) as u16).clamp(2, 300);
-        let size = Size {
-            cols,
-            rows,
-            width: (width * scale * f32::from(cols)).round() as u16,
-            height: (height * scale * f32::from(rows)).round() as u16,
+
+        // Fit whole cells in device pixels. Only the origin changes when the
+        // spare space moves to the other edge; the PTY must not be resized.
+        let pad = (options.padding as f32 * scale).round();
+        let inner_w = (viewport.w * scale).round() - pad * 2.;
+        let inner_h = (viewport.h * scale).round() - pad * 2.;
+        let cols = ((inner_w / cell_w) as u16).clamp(2, 500);
+        let rows = ((inner_h / cell_h) as u16).clamp(2, 300);
+        let w = cell_w * f32::from(cols);
+        let h = cell_h * f32::from(rows);
+        let y = match options.alignment {
+            Alignment::Top => pad,
+            Alignment::Bottom => pad + (inner_h - h).max(0.),
         };
         Self {
-            size,
+            size: Size {
+                cols,
+                rows,
+                width: w as u16,
+                height: h as u16,
+            },
             viewport,
+            grid: Rect::new(pad / scale, y / scale, w / scale, h / scale),
             font,
+            font_revision: system.revision(),
+            scale,
             width,
             height,
             baseline,
@@ -192,24 +239,26 @@ impl Layout {
         }
     }
 
-    // Grid, selection, scrollbar and IME geometry are local to the custom
-    // area. Only input pointers and the Find overlay use window coordinates.
-    pub fn grid(&self) -> Rect {
-        Rect::new(
-            SIDE,
-            0.,
-            self.width * f32::from(self.size.cols),
-            self.height * f32::from(self.size.rows),
-        )
-    }
-
     pub fn cell_width(&self) -> f32 {
         self.width
     }
 
-    pub fn point(&self, screen: &Screen, x: f32, y: f32) -> Point {
+    fn scroll_clip(&self, screen: &Screen) -> f32 {
+        (screen.clipped as f32 * self.height * self.scale).round() / self.scale
+    }
+
+    pub fn cell_at(&self, screen: &Screen, x: f32, y: f32) -> (u16, u16) {
         let (col, row) = self.hit(x, y);
-        let right = x >= SIDE + (f32::from(col) + 0.5) * self.width;
+        if screen.clipped == 0. {
+            return (col, row);
+        }
+        let y = y - self.grid.y + self.scroll_clip(screen);
+        (col, ((y / self.height) as u16).min(self.size.rows))
+    }
+
+    pub fn point(&self, screen: &Screen, x: f32, y: f32) -> Point {
+        let (col, row) = self.cell_at(screen, x, y);
+        let right = x >= self.grid.x + (f32::from(col) + 0.5) * self.width;
         Point {
             row: screen.top() + u64::from(row),
             col: text::boundary(
@@ -226,15 +275,20 @@ impl Layout {
 
     pub fn hit(&self, x: f32, y: f32) -> (u16, u16) {
         (
-            (((x - SIDE) / self.width) as u16).min(self.size.cols - 1),
-            ((y / self.height) as u16).min(self.size.rows - 1),
+            (((x - self.grid.x) / self.width) as u16).min(self.size.cols - 1),
+            (((y - self.grid.y) / self.height) as u16).min(self.size.rows - 1),
         )
     }
 
     pub fn caret(&self, screen: &Screen, mode: ImeMode) -> Rect {
         let last = usize::from(self.size.rows) - 1;
         if mode == ImeMode::Pinned {
-            return Rect::new(SIDE, last as f32 * self.height, self.width, self.height);
+            return Rect::new(
+                self.grid.x,
+                self.grid.bottom() - self.height,
+                self.width,
+                self.height,
+            );
         }
         let cursor = screen.cursor;
         let fake = if mode == ImeMode::Auto && !cursor.visible && screen.offset == 0 {
@@ -256,8 +310,8 @@ impl Layout {
             .unwrap_or((col, 1));
         let x = (col as f32).min(f32::from(self.size.cols) - width as f32);
         Rect::new(
-            SIDE + x * self.width,
-            row as f32 * self.height,
+            self.grid.x + x * self.width,
+            self.grid.y + row as f32 * self.height,
             width as f32 * self.width,
             self.height,
         )
@@ -272,15 +326,31 @@ impl Layout {
         blink_hidden: bool,
         controls: &Controls,
     ) {
-        let theme = screen.skin.terminal();
+        background(frame, rect, screen);
+        self.paint_content(frame, rect, screen, focused, blink_hidden, controls);
+    }
+
+    pub(super) fn paint_content(
+        &self,
+        frame: &mut Frame<'_>,
+        rect: Rect,
+        screen: &Screen,
+        focused: bool,
+        blink_hidden: bool,
+        controls: &Controls,
+    ) -> usize {
+        let theme = &screen.theme;
         let (mut fg, mut bg) = (ink(theme.fg), ink(theme.bg));
         let reverse = screen.modes.has(Modes::REVERSE);
         if reverse {
             std::mem::swap(&mut fg, &mut bg);
         }
-        let caret = if reverse { fg } else { ink(theme.cursor) };
-        frame.rect(rect, bg);
-        let mut grid = self.grid();
+        let (caret, cursor_text) = if reverse {
+            (fg, bg)
+        } else {
+            (ink(theme.cursor), ink(screen.cursor_text))
+        };
+        let mut grid = self.grid;
         grid.x += rect.x;
         grid.y += rect.y;
         let clip = rect.intersect(grid);
@@ -293,15 +363,18 @@ impl Layout {
         } else {
             ime.bounds()
         };
-        let selection = screen.skin.terminal_selection();
+        let selection = ink(screen.selection);
         at.x += rect.x;
         at.y += rect.y;
         let mut runs = Vec::new();
-        for row in 0..usize::from(self.size.rows) {
-            let y = grid.y + row as f32 * self.height;
-            if !frame.damaged(Rect::new(grid.x, y, grid.w, self.height)) {
+        let top = grid.y - self.scroll_clip(screen);
+        let mut painted = 0;
+        for row in 0..screen.visible_rows() {
+            let y = top + row as f32 * self.height;
+            if !frame.damaged(Rect::new(grid.x, y, grid.w, self.height).intersect(clip)) {
                 continue;
             }
+            painted += 1;
             let line = screen.line(row);
             let pan = screen.pan_at(row);
             let origin = grid.x - pan as f32 * self.width;
@@ -356,7 +429,7 @@ impl Layout {
                 }
             }
             if let Some(span) = controls.selection {
-                mark(span, selection.alpha(0.94));
+                mark(span, selection);
             }
             let block = visible
                 && row == usize::from(cursor.row)
@@ -384,7 +457,7 @@ impl Layout {
                     part.text,
                     *text,
                     clip,
-                    invert.map(|r| (r.x, bg)),
+                    invert.map(|r| (r.x, cursor_text)),
                 );
                 if attrs.underline() != Underline::None {
                     let underline = resolve(theme, part.style.underline_color, *text);
@@ -460,6 +533,7 @@ impl Layout {
                 }
             }
         }
+        painted
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -551,6 +625,126 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_primary_falls_back_to_embedded_mono_and_invalidates_same_size_panes() {
+        let stack = [
+            String::from("missing://not-a-font"),
+            DEFAULT_FONT.to_owned(),
+        ];
+        let fonts = fonts(&stack);
+        let system = cpui::FontSystem::new(&fonts).unwrap();
+        let rect = Rect::new(0., 0., 500., 320.);
+        let grid = || {
+            Layout::with_fonts(
+                &system,
+                1.,
+                Font::mono(20.),
+                rect,
+                TerminalLayout::default(),
+            )
+        };
+        let before = grid();
+        // JetBrains Mono's '0' is 600 units per em. A switch of fallback
+        // fonts can leave this width intact while changing other glyphs.
+        assert_eq!(before.cell_width(), 12.);
+        apply_fonts(&system, &stack[1..]).unwrap();
+        let after = grid();
+        assert_eq!(before.size, after.size);
+        assert!(before != after);
+    }
+
+    #[test]
+    fn alignment_moves_spare_pixels_without_changing_the_pty_or_last_cell() {
+        let system = cpui::FontSystem::new(&fonts(&[DEFAULT_FONT.into()])).unwrap();
+        for scale in [1., 1.25, 1.5] {
+            for padding in 0..=crate::settings::MAX_PADDING {
+                let fit = |alignment, h| {
+                    Layout::with_fonts(
+                        &system,
+                        scale,
+                        Font::mono(16.),
+                        Rect::new(0., 32., 560., h),
+                        TerminalLayout { padding, alignment },
+                    )
+                };
+                let pad = (padding as f32 * scale).round();
+                let cell = (fit(Alignment::Top, 400.).cell_height() * scale).round();
+                let exact = 2. * pad + cell * 12.;
+                for spare in [0., 1., cell - 1.] {
+                    let h = (exact + spare) / scale;
+                    let top = fit(Alignment::Top, h);
+                    let bottom = fit(Alignment::Bottom, h);
+                    assert_eq!(top.size, bottom.size);
+                    assert_eq!(bottom.size.rows, 12);
+                    assert_eq!((top.grid.y * scale).round(), pad);
+                    assert_eq!((bottom.grid.y * scale).round(), pad + spare);
+                    assert_eq!((bottom.grid.bottom() * scale).round(), exact + spare - pad);
+                    for layout in [top, bottom] {
+                        let grid = layout.grid;
+                        assert_eq!((grid.x * scale).round(), pad);
+                        assert_eq!(layout.hit(grid.x + 1., grid.y + 1.), (0, 0));
+                        assert_eq!(
+                            layout.hit(grid.right() - 1., grid.bottom() - 1.),
+                            (layout.size.cols - 1, 11)
+                        );
+                        assert_eq!(
+                            layout.hit(grid.x + 1., grid.bottom() - layout.cell_height() - 1.),
+                            (0, 10)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_grid_distinguishes_selection_cursor_and_bright_ansi() {
+        let rect = Rect::new(0., 0., 120., 64.);
+        let mut renderer = cpui_render::Renderer::offscreen_with(
+            rect.w,
+            rect.h,
+            1.,
+            Color::hex(0),
+            &fonts(&[DEFAULT_FONT.into()]),
+        )
+        .unwrap();
+        let layout = Layout::with_fonts(
+            renderer.font_system(),
+            1.,
+            Font::mono(16.),
+            rect,
+            TerminalLayout {
+                padding: 0,
+                alignment: Alignment::Top,
+            },
+        );
+        let mut colors = crate::schemes::Colors {
+            selection: [0x11, 0x22, 0x33],
+            cursor: [0x44, 0x55, 0x66],
+            cursor_text: [0x77, 0x88, 0x99],
+            ..Default::default()
+        };
+        colors.ansi[9] = [0xaa, 0xbb, 0xcc];
+        // A half block lets us sample both inks without relying on font rasterization.
+        let screen = Screen::preview(layout.size, colors, " \x1b[101m \x1b[0m\x1b[2 q▀\x08");
+        let mut controls = Controls::default();
+        controls.selection = Some(text::Span::between(
+            Point { row: 0, col: 0 },
+            Point { row: 0, col: 1 },
+        ));
+        renderer.draw(|frame| layout.paint(frame, rect, &screen, true, false, &controls));
+        let image = renderer.snapshot().unwrap();
+        let sample = |col: f32, row: f32| {
+            let x = ((col + 0.5) * layout.cell_width()) as usize;
+            let y = (row * layout.cell_height()) as usize;
+            image.pixels[y * image.width as usize + x] & 0xffffff
+        };
+        assert_eq!(sample(0., 0.5), 0x112233);
+        assert_eq!(sample(1., 0.5), 0xaabbcc);
+        assert_eq!(sample(2., 0.25), 0x778899);
+        assert_eq!(sample(2., 0.75), 0x445566);
+    }
+
     #[test]
     fn style_changes_follow_cells_not_bytes() {
         let mut vt = winc_pty::Terminal::new(40, 2, 0);
