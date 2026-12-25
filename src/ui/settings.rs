@@ -23,7 +23,7 @@ use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme
 use fontpicker::{FontPicker, Outcome};
 use std::sync::LazyLock;
 
-const TTERM_URL: &str = "https://github.com/rede97/tterm";
+const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const ABOUT_BUTTON_W: f32 = 148.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -668,15 +668,15 @@ impl Page {
                         ui.canvas(14., 14.).pointer_events_none().paint(|p| {
                             p.stroke_path(&MARK, StrokeStyle::new(1.2).cap(LineCap::Round), t.text);
                         });
-                        ui.text("TTerm GitHub")
+                        ui.text("TerraTerm GitHub")
                             .text_size(FS_CTRL)
                             .font_weight(WEIGHT_TITLE)
                             .text_color(t.text);
                     });
             });
-        ui.tooltip(&hit, TTERM_URL);
+        ui.tooltip(&hit, REPOSITORY_URL);
         if hit.clicked() {
-            kit::open_url(ui, TTERM_URL);
+            kit::open_url(ui, REPOSITORY_URL);
         }
     }
 
@@ -692,7 +692,7 @@ impl Page {
                 "TerraTerm",
                 crate::VERSION,
                 tr("版本"),
-                "TTerm GitHub",
+                "TerraTerm GitHub",
                 env!("CARGO_PKG_LICENSE"),
                 tr("许可"),
             ]

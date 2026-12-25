@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" role="img" aria-label="TerraTerm — First Light">
+  <defs>
+    <linearGradient id="space" x1="0" y1="0" x2=".82" y2="1">
+      <stop stop-color="#162238"/>
+      <stop offset=".55" stop-color="#080f21"/>
+      <stop offset="1" stop-color="#040b19"/>
+    </linearGradient>
+    <linearGradient id="sun" x1=".24" y1="0" x2=".59" y2="1">
+      <stop stop-color="#fff9cf"/>
+      <stop offset=".44" stop-color="#ffcf64"/>
+      <stop offset="1" stop-color="#ff763c"/>
+    </linearGradient>
+    <linearGradient id="air" x1=".18" y1=".06" x2=".83" y2=".99">
+      <stop stop-color="#c3fff3"/>
+      <stop offset=".32" stop-color="#55f1d4"/>
+      <stop offset=".72" stop-color="#18aadd"/>
+      <stop offset="1" stop-color="#2268ae"/>
+    </linearGradient>
+    <radialGradient id="ocean" cx=".78" cy=".87" r=".96">
+      <stop stop-color="#071127"/>
+      <stop offset=".63" stop-color="#0b2549"/>
+      <stop offset="1" stop-color="#116782"/>
+    </radialGradient>
+    <clipPath id="globe"><circle cx="77" cy="77" r="39"/></clipPath>
+  </defs>
+  <rect width="128" height="128" rx="23" fill="url(#space)"/>
+  <path d="M33.1 78.5A34.5 34.5 0 1 1 78.5 33.1A44 44 0 0 0 33.1 78.5Z" fill="url(#sun)"/>
+  <g clip-path="url(#globe)">
+    <circle cx="77" cy="77" r="39" fill="url(#air)"/>
+    <circle cx="78.25" cy="78.25" r="36" fill="url(#ocean)"/>
+    <path fill="url(#air)" d="M40 65Q45 52 59 44L69 42L74 45L71 49L62 50L59 55L54 56L53 61L48 64L50 69L46 74L43 73L42 83L39 77ZM78 41L91 42L105 52L115 66L111 77L106 72L104 64L97 60L93 62L91 57L85 57L80 52L74 52L77 47L84 46ZM41 84L48 81L53 85L53 92L57 96L55 101L58 109L48 105L42 95Z"/>
+  </g>
+  <path fill="#fff" d="M58 66L64 60L82 78L64 96L58 90L70 78ZM80 88H101V96H80Z"/>
+  <path fill="#fff6cc" d="M100 12C101.3 19 102 20 109 21C102 22.3 101.3 23 100 30C98.7 23 98 22.3 91 21C98 20 98.7 19 100 12Z"/>
+  <rect x=".5" y=".5" width="127" height="127" rx="22.5" fill="none" stroke="#a9d9ff" stroke-opacity=".15"/>
+</svg>

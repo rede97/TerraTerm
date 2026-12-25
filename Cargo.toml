@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Native CPUI session workspace for ReConsole"
+repository = "https://github.com/rede97/TerraTerm"
 license = "GPL-3.0-or-later"
 default-run = "terraterm"
 publish = false
 
 [dependencies]
 cpui = "0.4.3"
-reconsole = { version = "0.1.0", path = "../console_test/crates/reconsole" }
+reconsole = { git = "https://github.com/rede97/ReConsole.git", rev = "6126245e4bfa84cc4566eb6ff5052e6c61308f7a" }
 # Keep Winc's glyph width and input tables from the same revision.
 winc-pty = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf" }
 winc-emoji = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf" }

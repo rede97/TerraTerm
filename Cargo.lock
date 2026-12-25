@@ -1965,6 +1965,7 @@ dependencies = [
 [[package]]
 name = "reconsole"
 version = "0.1.0"
+source = "git+https://github.com/rede97/ReConsole.git?rev=6126245e4bfa84cc4566eb6ff5052e6c61308f7a#6126245e4bfa84cc4566eb6ff5052e6c61308f7a"
 dependencies = [
  "close_fds",
  "libc",
@@ -1979,6 +1980,7 @@ dependencies = [
 [[package]]
 name = "reconsole-platform-windows"
 version = "0.1.0"
+source = "git+https://github.com/rede97/ReConsole.git?rev=6126245e4bfa84cc4566eb6ff5052e6c61308f7a#6126245e4bfa84cc4566eb6ff5052e6c61308f7a"
 dependencies = [
  "getrandom",
  "reconsole-tty",
@@ -1990,6 +1992,7 @@ dependencies = [
 [[package]]
 name = "reconsole-tty"
 version = "0.1.0"
+source = "git+https://github.com/rede97/ReConsole.git?rev=6126245e4bfa84cc4566eb6ff5052e6c61308f7a#6126245e4bfa84cc4566eb6ff5052e6c61308f7a"
 dependencies = [
  "getrandom",
  "hmac",
