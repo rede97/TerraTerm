@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! TTerm kit controls (`src/ui/kit/controls.css`, `src/styles.css`) as CPUI
+//! containers. Every metric and color comes from `theme::Tokens`.
+use super::theme::{
+    BAR_H, COMPACT_W, CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_MICRO, SETTINGS_CONTROL_H,
+    SETTINGS_STEP_W, SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_VALUE_W, Tokens, WEIGHT_TITLE,
+};
+use cpui::{Color, Direction, IconName as Icon, Response, Style, Ui};
+use std::panic::Location;
+
+pub const CLEAR: Color = Color {
+    r: 0.,
+    g: 0.,
+    b: 0.,
+    a: 0.,
+};
+
+pub const fn white(a: f32) -> Color {
+    Color {
+        r: 1.,
+        g: 1.,
+        b: 1.,
+        a,
+    }
+}
+
+/// Open a built-in link with the user's browser, without invoking a shell.
+pub fn open_url(ui: &mut Ui<'_>, url: &'static str) {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+    // SAFETY: the null-terminated URL lives through this call. The other
+    // parameters use the default verb, working directory and window owner.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            wide.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        ui.toast(format_args!("{}: {url}", crate::i18n::tr("无法打开链接")))
+            .danger();
+    }
+}
+
+/// Leaf controls have a single pointer target, declared last so glyphs, text
+/// and canvases (including an absolutely positioned icon) cannot take a hit.
+#[track_caller]
+pub fn interactive<R>(
+    ui: &mut Ui<'_>,
+    style: Style,
+    draw: impl FnOnce(&mut Ui<'_>, bool) -> R,
+) -> (R, Response) {
+    interactive_keyed(ui, "", style, draw)
+}
+
+#[track_caller]
+pub fn interactive_keyed<R>(
+    ui: &mut Ui<'_>,
+    key: &str,
+    mut style: Style,
+    draw: impl FnOnce(&mut Ui<'_>, bool) -> R,
+) -> (R, Response) {
+    style.direction = Direction::Stack;
+    ui.key((Location::caller(), key), |ui| {
+        ui.stack().style(style).children(|ui| {
+            let over = ui.local("hover", || false);
+            let drawn = draw(ui, over);
+            let (_, hit) = ui.key("hit", |ui| {
+                ui.column()
+                    .absolute()
+                    .inset(0.)
+                    .active(|s| s.bg(white(0.08)))
+                    .children_with_response(|_| {})
+            });
+            hover(ui, over, &hit);
+            (drawn, hit)
+        })
+    })
+}
+
+/// Rows with an independent child button must leave the child's hit area free.
+#[track_caller]
+pub fn compound_keyed<R>(
+    ui: &mut Ui<'_>,
+    key: &str,
+    mut style: Style,
+    draw: impl FnOnce(&mut Ui<'_>, bool) -> R,
+) -> (R, Response) {
+    style.direction = Direction::Stack;
+    ui.key((Location::caller(), key), |ui| {
+        let over = ui.local("hover", || false);
+        let (drawn, hit) = ui
+            .stack()
+            .style(style)
+            .children_with_response(|ui| draw(ui, over));
+        hover(ui, over, &hit);
+        (drawn, hit)
+    })
+}
+
+fn hover(ui: &mut Ui<'_>, over: bool, hit: &Response) {
+    if over != hit.hovered() {
+        ui.local_mut("hover", || false, |value| *value = hit.hovered());
+        ui.request_repaint();
+    }
+}
+
+/// `.chrome-icon-btn`: 30px, chrome text, chrome hover, accent while hovered.
+pub fn chrome_button(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str) -> bool {
+    let (_, hit) = interactive_keyed(
+        ui,
+        tip,
+        Style::column().size(COMPACT_W, BAR_H),
+        |ui, over| {
+            ui.column()
+                .absolute()
+                .inset(0.)
+                .items_center()
+                .justify_center()
+                .bg(if over { t.chrome_hover } else { CLEAR })
+                .children(|ui| {
+                    ui.icon(icon)
+                        .size(15.)
+                        .text_color(if over { t.accent } else { t.chrome_text });
+                });
+        },
+    );
+    ui.tooltip(&hit, tip);
+    hit.clicked()
+}
+
+/// `.win-divider`: 1px × 14px hairline between the two chrome clusters.
+pub fn divider(ui: &mut Ui<'_>, t: &Tokens) {
+    ui.column().w(1.).h(14.).mx(4.).bg(t.line).children(|_| {});
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ButtonKind {
+    /// `.tt-btn-primary`: accent fill, accent text.
+    Primary,
+    /// `.tt-btn-ghost`: muted text, hover fill.
+    Ghost,
+    /// `.tt-btn-danger`: red outline.
+    Danger,
+    /// `.tt-btn-danger-fill`: the tab-close red.
+    DangerFill,
+    /// `.tt-btn-link`: plain text, hover fill.
+    Link,
+}
+
+impl ButtonKind {
+    fn colors(self, t: &Tokens, over: bool) -> (Color, Option<Color>, Color) {
+        match self {
+            Self::Primary => {
+                let fill = if over { t.accent } else { t.accent_fill };
+                (fill, Some(fill), t.accent_text)
+            }
+            Self::Ghost => (
+                if over { t.hover } else { CLEAR },
+                None,
+                if over { t.text } else { t.muted },
+            ),
+            Self::Danger => (
+                if over { t.bad.alpha(0.14) } else { CLEAR },
+                Some(t.bad.alpha(0.45)),
+                t.bad,
+            ),
+            Self::DangerFill => {
+                let fill = if over {
+                    t.close_confirm.mix(white(1.), 0.08)
+                } else {
+                    t.close_confirm
+                };
+                (fill, None, white(1.))
+            }
+            Self::Link => (if over { t.hover } else { CLEAR }, None, t.text),
+        }
+    }
+}
+
+/// `.tt-btn` and its variants. `min_width` is the control column width
+/// (148px in Settings, 88px in dialog footers); 0 fits the label.
+pub fn button(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    label: &str,
+    kind: ButtonKind,
+    min_width: f32,
+    icon: Option<Icon>,
+    disabled: bool,
+) -> bool {
+    let width = if min_width > 0. {
+        Style::column().min_w(min_width)
+    } else {
+        Style::column()
+    };
+    let (_, hit) = interactive_keyed(ui, label, width.h(CTRL_H), |ui, over| {
+        let over = over && !disabled;
+        let (background, border, foreground) = kind.colors(t, over);
+        // The surface sits behind the content, which stays in flow so a
+        // button without a fixed width is as wide as its label.
+        let mut surface = ui
+            .column()
+            .absolute()
+            .inset(0.)
+            .rounded(t.radius_ctrl)
+            .bg(background);
+        if let Some(border) = border {
+            surface = surface.border(1., border);
+        }
+        if disabled {
+            surface = surface.opacity(0.45);
+        }
+        surface.children(|_| {});
+        ui.row()
+            .w_fill()
+            .h_fill()
+            .items_center()
+            .justify_center()
+            .gap(6.)
+            .px(14.)
+            .children(|ui| {
+                if let Some(icon) = icon {
+                    ui.icon(icon).size(14.).text_color(foreground);
+                }
+                if !label.is_empty() {
+                    ui.text(label)
+                        .text_size(FS_CTRL)
+                        .font_weight(WEIGHT_TITLE)
+                        .text_color(foreground);
+                }
+            });
+    });
+    hit.clicked() && !disabled
+}
+
+/// `.stepper-btn` / `.fp-font-add`: a square icon button on an inset well.
+pub fn square_button(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    icon: Icon,
+    size: f32,
+    tip: &str,
+    disabled: bool,
+) -> bool {
+    let (_, hit) = interactive_keyed(ui, tip, Style::column().size(size, size), |ui, over| {
+        let over = over && !disabled;
+        let mut style = ui
+            .row()
+            .absolute()
+            .inset(0.)
+            .items_center()
+            .justify_center()
+            .rounded(t.radius_ctrl)
+            .bg(if over { t.hover } else { t.inset });
+        if !disabled {
+            style = style.border(1., if over { t.muted } else { t.line_strong });
+        }
+        if disabled {
+            style = style.opacity(0.45);
+        }
+        style.children(|ui| {
+            ui.icon(icon)
+                .size(12.)
+                .text_color(if over { t.text } else { t.muted });
+        });
+    });
+    if !tip.is_empty() {
+        ui.tooltip(&hit, tip);
+    }
+    hit.clicked() && !disabled
+}
+
+/// `.pal-kbd`: a key chip; `lit` is the selected-row variant.
+pub fn kbd(ui: &mut Ui<'_>, t: &Tokens, text: &str, lit: bool) {
+    let (color, border, background) = if lit {
+        (white(0.70), white(0.20), white(0.08))
+    } else {
+        (t.faint, white(0.14), white(0.06))
+    };
+    ui.row()
+        .px(5.)
+        .py(1.)
+        .rounded(4.)
+        .border(1., border)
+        .bg(background)
+        .children(|ui| {
+            ui.text(text)
+                .mono()
+                .text_size(FS_CAPTION)
+                .letter_spacing(0.02)
+                .text_color(color);
+        });
+}
+
+/// `.pal-badge` / `.tab-badge`: the index chip.
+pub fn badge(ui: &mut Ui<'_>, t: &Tokens, text: &str, lit: bool) {
+    ui.row()
+        .min_w(20.)
+        .h(18.)
+        .px(5.)
+        .items_center()
+        .justify_center()
+        .rounded(t.radius_ctrl)
+        .bg(if lit { white(0.16) } else { t.switch_off })
+        .children(|ui| {
+            ui.text(text)
+                .mono()
+                .text_size(FS_CAPTION)
+                .text_color(if lit { t.text } else { t.muted });
+        });
+}
+
+/// `.pal-group` / `.section-title` / `.profile-section-title`: the uppercase
+/// caption that heads a group.
+pub fn group_title(ui: &mut Ui<'_>, text: &str, color: Color) {
+    ui.text(text.to_uppercase())
+        .text_size(FS_CAPTION)
+        .font_weight(WEIGHT_TITLE)
+        .letter_spacing(0.5)
+        .text_color(color);
+}
+
+/// A switch, 32×18 as winc draws it: the knob slides and the track fades.
+pub fn switch(ui: &mut Ui<'_>, t: &Tokens, on: &mut bool, key: &str) -> bool {
+    let (w, h) = (SETTINGS_SWITCH_W, SETTINGS_SWITCH_H);
+    let knob = h - 4.;
+    let mut clicked = false;
+    let (_, hit) = interactive_keyed(ui, key, Style::column().size(w, h), |ui, _| {
+        let value = ui.animate(("switch", key), if *on { 1. } else { 0. });
+        let track = t.switch_off.mix(t.switch_on, value);
+        let border = t.switch_off_border.mix(t.switch_on_border, value);
+        let inset = (h - knob) / 2.;
+        ui.column()
+            .absolute()
+            .inset(0.)
+            .rounded(h)
+            .bg(track)
+            .border(1., border)
+            .children(|ui| {
+                ui.column()
+                    .absolute()
+                    .top(inset)
+                    .left(inset + (w - knob - 2. * inset) * value)
+                    .size(knob, knob)
+                    .rounded(knob)
+                    .bg(t.knob_off.mix(t.knob_on, value))
+                    .children(|_| {});
+            });
+    });
+    if hit.clicked() {
+        *on = !*on;
+        clicked = true;
+    }
+    clicked
+}
+
+/// A numeric stepper, as winc draws it: two 28px buttons around a 36px
+/// value, the buttons filling only while hovered and dimming at a limit.
+pub fn stepper(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    key: &str,
+) -> bool {
+    let (min, max) = (*range.start(), *range.end());
+    let mut changed = false;
+    ui.row().items_center().children(|ui| {
+        let (_, minus) = interactive_keyed(
+            ui,
+            key,
+            Style::column().size(SETTINGS_STEP_W, SETTINGS_CONTROL_H),
+            |ui, over| {
+                let live = *value > min;
+                ui.column()
+                    .absolute()
+                    .inset(0.)
+                    .items_center()
+                    .justify_center()
+                    .rounded(t.radius_ctrl)
+                    .bg(if over && live { t.hover } else { CLEAR })
+                    .children(|ui| {
+                        ui.icon(Icon::Minus).size(12.).text_color(if live {
+                            t.muted
+                        } else {
+                            t.faint
+                        });
+                    });
+            },
+        );
+        if minus.clicked() && *value > min {
+            *value -= 1;
+            changed = true;
+        }
+        ui.row()
+            .w(SETTINGS_VALUE_W)
+            .h(SETTINGS_CONTROL_H)
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.text(value.to_string())
+                    .text_size(FS_BODY)
+                    .text_color(t.text);
+            });
+        let (_, plus) = interactive_keyed(
+            ui,
+            key,
+            Style::column().size(SETTINGS_STEP_W, SETTINGS_CONTROL_H),
+            |ui, over| {
+                let live = *value < max;
+                ui.column()
+                    .absolute()
+                    .inset(0.)
+                    .items_center()
+                    .justify_center()
+                    .rounded(t.radius_ctrl)
+                    .bg(if over && live { t.hover } else { CLEAR })
+                    .children(|ui| {
+                        ui.icon(Icon::Plus).size(12.).text_color(if live {
+                            t.muted
+                        } else {
+                            t.faint
+                        });
+                    });
+            },
+        );
+        if plus.clicked() && *value < max {
+            *value += 1;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// A 1px `--tt-line` rule; CPUI borders are all-sided, so hairlines are drawn.
+pub fn hairline(ui: &mut Ui<'_>, t: &Tokens) {
+    ui.column().w_fill().h(1.).bg(t.line).children(|_| {});
+}
+
+/// `.settings-header` / `.cf-header`: a title row closed by a hairline.
+pub fn dialog_header(ui: &mut Ui<'_>, t: &Tokens, title: &str, meta: Option<&str>) {
+    ui.column().w_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .items_baseline()
+            .justify_between()
+            .gap(12.)
+            .px(20.)
+            .py(14.)
+            .children(|ui| {
+                ui.text(title)
+                    .text_size(FS_BODY)
+                    .font_weight(WEIGHT_TITLE)
+                    .text_color(t.text);
+                if let Some(meta) = meta {
+                    ui.text(meta).text_size(12.).text_color(t.muted);
+                }
+            });
+        hairline(ui, t);
+    });
+}
+
+/// `.cf-footer` / `.editor-footer`: right-aligned actions under a hairline.
+pub fn dialog_footer(ui: &mut Ui<'_>, t: &Tokens, actions: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().children(|ui| {
+        hairline(ui, t);
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_end()
+            .gap(8.)
+            .px(20.)
+            .py(12.)
+            .children(actions);
+    });
+}
+
+/// `.tab-badge`: 16px index chip, `micro` type, chrome muted.
+pub fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, text: impl std::fmt::Display, active: bool) {
+    ui.row()
+        .min_w(16.)
+        .h(16.)
+        .px(3.)
+        .mr(4.)
+        .items_center()
+        .justify_center()
+        .rounded(3.)
+        .bg(white(if active { 0.06 } else { 0.08 }))
+        .children(|ui| {
+            ui.text(text)
+                .text_size(FS_MICRO)
+                .font_weight(WEIGHT_TITLE)
+                .text_color(t.chrome_muted);
+        });
+}
