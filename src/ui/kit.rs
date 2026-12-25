@@ -288,24 +288,31 @@ pub fn square_button(
 }
 
 /// `.pal-kbd`: a key chip; `lit` is the selected-row variant.
-pub fn kbd(ui: &mut Ui<'_>, t: &Tokens, text: &str, lit: bool) {
+pub fn kbd(ui: &mut Ui<'_>, t: &Tokens, text: &str, icon: Option<Icon>, lit: bool) {
     let (color, border, background) = if lit {
         (white(0.70), white(0.20), white(0.08))
     } else {
         (t.faint, white(0.14), white(0.06))
     };
     ui.row()
+        .items_center()
+        .gap(4.)
         .px(5.)
         .py(1.)
         .rounded(4.)
         .border(1., border)
         .bg(background)
         .children(|ui| {
-            ui.text(text)
-                .mono()
-                .text_size(FS_CAPTION)
-                .letter_spacing(0.02)
-                .text_color(color);
+            if !text.is_empty() {
+                ui.text(text)
+                    .mono()
+                    .text_size(FS_CAPTION)
+                    .letter_spacing(0.02)
+                    .text_color(color);
+            }
+            if let Some(icon) = icon {
+                ui.icon(icon).size(13.).text_color(color);
+            }
         });
 }
 
@@ -492,21 +499,47 @@ pub fn dialog_footer(ui: &mut Ui<'_>, t: &Tokens, actions: impl FnOnce(&mut Ui<'
     });
 }
 
-/// `.tab-badge`: 16px index chip, `micro` type, chrome muted.
-pub fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, text: impl std::fmt::Display, active: bool) {
-    ui.row()
-        .min_w(16.)
-        .h(16.)
-        .px(3.)
-        .mr(4.)
-        .items_center()
-        .justify_center()
-        .rounded(3.)
-        .bg(white(if active { 0.06 } else { 0.08 }))
-        .children(|ui| {
-            ui.text(text)
-                .text_size(FS_MICRO)
-                .font_weight(WEIGHT_TITLE)
-                .text_color(t.chrome_muted);
-        });
+pub fn tab_badge_size(number: usize) -> f32 {
+    match number {
+        0..=9 => 16.,
+        10..=99 => 18.,
+        _ => 22.,
+    }
+}
+
+pub fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, resident: bool, over: bool) {
+    let side = tab_badge_size(number);
+    ui.stack().size(side, side).mr(4.).children(|ui| {
+        if resident {
+            // The earth passes in front of the sun, as in the app icon.
+            ui.column()
+                .absolute()
+                .left(-3.)
+                .top(-2.)
+                .size(7., 7.)
+                .rounded(3.5)
+                .bg(white(1.))
+                .children(|_| {});
+        }
+        let bg = if resident {
+            Color::hex(0x536d86)
+        } else {
+            white(0.08)
+        };
+        ui.row()
+            .size(side, side)
+            .center()
+            .rounded(if resident { side / 2. } else { 3. })
+            .bg(if over { bg.mix(white(1.), 0.18) } else { bg })
+            .children(|ui| {
+                ui.text(number)
+                    .text_size(FS_MICRO)
+                    .font_weight(WEIGHT_TITLE)
+                    .text_color(if resident || over {
+                        white(1.)
+                    } else {
+                        t.chrome_muted
+                    });
+            });
+    });
 }

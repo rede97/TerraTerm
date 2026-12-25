@@ -4,7 +4,7 @@ use std::{env, io, process::ExitCode};
 use terraterm::{Launch, Options};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
-const HELP: &str = "TerraTerm · ReConsole\n\nterraterm [--instance NAME] [--cwd DIR] [--profile NAME | --new | -- PROGRAM ARGS...]\nterraterm [--instance NAME] --attach NAME\nterraterm [--instance NAME] --ssh USER@HOST\n\nWithout arguments, reconnect regular tabs left open at window close.\n-- PROGRAM and --ssh are temporary and never auto-reconnect.\nDefault shortcuts: Ctrl+Shift+P opens commands. Ctrl+W offers end or detach. Ctrl+] detaches.\nArguments are stored by ReConsole; do not put credentials in them.";
+const HELP: &str = "TerraTerm · ReConsole\n\nterraterm [--instance NAME] [--cwd DIR] [--profile NAME | --new | -- PROGRAM ARGS...]\nterraterm [--instance NAME] --attach NAME\nterraterm [--instance NAME] --recent ID\nterraterm [--instance NAME] --ssh USER@HOST\n\nClick a tab number to keep its session running in the background.\nWithout arguments, reconnect persistent tabs left open at window close.\nDefault shortcuts: Ctrl+Shift+P opens commands. Ctrl+W offers end or detach. Ctrl+] detaches.\nArguments are stored by ReConsole; do not put credentials in them.";
 
 fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> {
     let mut opts = Options::default();
@@ -32,9 +32,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> 
                 opts.launch = Launch::Local(cmd);
                 break;
             }
-            "--attach" | "--new" | "--ssh" if matches!(opts.launch, Launch::Restore) => {
+            "--attach" | "--new" | "--ssh" | "--recent"
+                if matches!(opts.launch, Launch::Restore) =>
+            {
                 opts.launch = match arg.as_str() {
                     "--new" => Launch::New,
+                    "--recent" => Launch::Recent(
+                        args.next()
+                            .filter(|id| reconsole::valid_name(id))
+                            .ok_or_else(invalid)?,
+                    ),
                     "--attach" => Launch::Attach(args.next().ok_or_else(invalid)?),
                     _ => Launch::Ssh(args.next().ok_or_else(invalid)?),
                 };
@@ -49,7 +56,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> 
     if opts.cwd.is_some() {
         match opts.launch {
             Launch::Restore => opts.launch = Launch::New,
-            Launch::Attach(_) | Launch::Ssh(_) => return Err(invalid()),
+            Launch::Attach(_) | Launch::Ssh(_) | Launch::Recent(_) => return Err(invalid()),
             _ => {}
         }
     }
@@ -104,6 +111,25 @@ mod tests {
         ] {
             assert!(parse(args.map(String::from).into_iter()).is_err());
         }
+    }
+
+    #[test]
+    fn recent_replay_cannot_override_the_server_launch() {
+        let options = parse(
+            ["--instance", "local", "--recent", "abc-1"]
+                .map(String::from)
+                .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(options.launch, Launch::Recent(id) if id == "abc-1"));
+        for args in [
+            ["--cwd", "x", "--recent", "id"],
+            ["--recent", "id", "--", "cmd"],
+        ] {
+            assert!(parse(args.map(String::from).into_iter()).is_err());
+        }
+        assert!(parse(["--recent", "../bad"].map(String::from).into_iter()).is_err());
     }
 
     #[test]

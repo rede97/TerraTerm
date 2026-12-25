@@ -32,7 +32,6 @@ pub const CTRL_H: f32 = 28.;
 // WinC button and tab metrics. The last hit column ends at the window edge.
 pub const WIN_BTN: f32 = 28.;
 pub const WIN_BTN_GAP: f32 = 2.;
-pub const BAR_MARGIN: f32 = 6.;
 pub const TAB_H: f32 = 26.;
 pub const TAB_GAP: f32 = 4.;
 pub const TAB_W_MIN: f32 = 80.;

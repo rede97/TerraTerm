@@ -1,0 +1,121 @@
+name: Windows
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the Cargo version from main after all checks pass
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Resolve package version and pinned ReConsole revision
+        id: version
+        working-directory: app
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          rustc -vV | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+          cargo fmt --check
+          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          version=$(jq -r '.packages[] | select(.name == "terraterm") | .version' "$RUNNER_TEMP/metadata.json" | tr -d '\r')
+          sdk=$(jq -r '.packages[].dependencies[] | select(.name == "reconsole") | .source' "$RUNNER_TEMP/metadata.json" | tr -d '\r')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $sdk =~ ^git\+https://github\.com/rede97/ReConsole\.git\?rev=([a-f0-9]{40})$ ]]
+          echo "reconsole=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rede97/ReConsole
+          ref: ${{ steps.version.outputs.reconsole }}
+          path: reconsole
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rede97/openconsole-rs
+          ref: 608b6f6b7fb288230719704f9b5c79a3a5d19ae8
+          path: core
+          persist-credentials: false
+      - name: Build the compiler-matched Core SDK from pinned Terminal sources
+        working-directory: core
+        run: |
+          tag=$(tr -d '\r\n' < terminal.version)
+          git clone --depth 1 --single-branch --branch "$tag" https://github.com/microsoft/terminal.git terminal
+          test "$(git -C terminal rev-parse HEAD)" = "$(git rev-parse HEAD:terminal)"
+          bash tools/export-core.sh
+      - name: Build persistent OpenConsole and exercise real SDK sessions
+        working-directory: reconsole
+        run: |
+          export OPENCONSOLE_CORE_CONFIG="$(cygpath -am ../core/target/core-sdk/core.toml)"
+          bash packaging/windows/host.sh x64
+          export RECONSOLE_TEST_HOST="$(cygpath -am hosts/target/release/OpenConsole.exe)"
+          cargo test --locked --release -p reconsole --test smoke -- --ignored --nocapture
+      - name: Test TerraTerm and build the per-user installer
+        working-directory: app
+        run: |
+          cargo test --release --locked --lib --bin terraterm
+          host=../reconsole/target/dist/reconsole-tty-windows-x64.zip
+          bash tools/package.sh "$host" "$(sha256sum "$host" | cut -d' ' -f1)" --installer
+          cd target/dist
+          sha256sum --check terraterm-setup-x64.exe.sha256
+      - name: Verify installed payload, shortcut and removal
+        working-directory: app
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'TerraTerm install'
+          $argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"")
+          $setup = Start-Process ./target/dist/terraterm-setup-x64.exe -ArgumentList $argsList -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed: $($setup.ExitCode)" }
+          foreach ($file in 'target/release/terraterm.exe','target/release/terraterm-serial.exe','../reconsole/hosts/target/release/OpenConsole.exe') {
+            $installed = Join-Path $dir (Split-Path $file -Leaf)
+            if ((Get-FileHash $file).Hash -ne (Get-FileHash $installed).Hash) { throw "Mismatched $file" }
+          }
+          if (Test-Path "$dir/conpty.dll") { throw 'Unexpected ConPTY DLL' }
+          $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'TerraTerm.lnk'
+          if (!(Test-Path $link)) { throw 'Missing Start menu shortcut' }
+          $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path $link) -or (Test-Path "$dir/terraterm.exe")) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraterm-windows-x64
+          path: app/target/dist/terraterm-setup-x64.exe*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terraterm-windows-x64
+      - name: Publish the verified Windows x64 package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sha256sum --check terraterm-setup-x64.exe.sha256
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "TerraTerm $TAG" --generate-notes \
+            --notes 'Windows x64: verify the SHA-256 checksum and run **terraterm-setup-x64.exe**. The per-user installer includes the serial helper and persistent OpenConsole.exe. No separate runtime installation is required. Click a tab number to keep a session running in the background. Ctrl+Shift+R opens sessions, Ctrl+Shift+H opens launch history.' \
+            terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256

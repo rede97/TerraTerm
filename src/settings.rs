@@ -3,7 +3,6 @@ use crate::{
     i18n::Lang,
     keymap::Keymap,
     profiles::Profile,
-    recent::History,
     schemes::{self, Colors, Scheme},
     serial,
     ui::theme::{FS_BODY, Skin},
@@ -147,8 +146,13 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn capture<'a>(tabs: impl Iterator<Item = &'a Bookmark>, recent: &[String]) -> Self {
-        let tabs: Vec<_> = tabs.filter(|m| !m.temporary()).cloned().collect();
+    pub fn capture<'a>(
+        tabs: impl Iterator<Item = (&'a Bookmark, bool)>,
+        recent: &[String],
+    ) -> Self {
+        let tabs: Vec<_> = tabs
+            .filter_map(|(mark, resident)| resident.then(|| mark.clone()))
+            .collect();
         let active = recent
             .iter()
             .rev()
@@ -226,18 +230,8 @@ impl Store {
         unreachable!()
     }
 
-    pub fn history(&self, instance: &str) -> History {
-        History::new(&self.dir, instance)
-    }
-
-    pub fn settings(&self, instance: &str) -> io::Result<Settings> {
+    pub fn settings(&self) -> io::Result<Settings> {
         let mut s: Settings = load(&self.dir.join("settings.json"))?;
-        // Older custom shells carried a fixed cwd. Preserve these pairs before
-        // removing the paths so that a failed migration remains retryable.
-        if s.profiles.iter().any(|p| p.cwd.is_some()) {
-            self.history(instance).import(&mut s.profiles)?;
-            self.configure(&s)?;
-        }
         if let Some(size) = &mut s.ui_font_size {
             *size = (*size).clamp(*UI_FONT_SIZES.start(), *UI_FONT_SIZES.end());
         }
@@ -263,20 +257,20 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn temporary_tabs_are_excluded_even_after_a_manual_reattach() {
+    fn restore_only_resident_tabs_in_strip_order_regardless_of_launch_name() {
         let mark = |name: &str| Bookmark {
             name: name.into(),
             label: "cmd".into(),
             pid: 72,
             session_id: None,
         };
-        let tabs = [mark("terra-1"), mark("terra-tmp-2"), mark("terra-3")];
-        let recent = ["terra-3".into(), "terra-1".into(), "terra-tmp-2".into()];
-        let layout = Layout::capture(tabs.iter(), &recent);
+        let tabs = [mark("terra-tmp-old"), mark("run-new"), mark("run-other")];
+        let recent = ["run-other".into(), "terra-tmp-old".into(), "run-new".into()];
+        let layout = Layout::capture(tabs.iter().zip([true, false, true]), &recent);
         assert_eq!(layout.tabs, [tabs[0].clone(), tabs[2].clone()]);
-        assert_eq!(layout.active.as_deref(), Some("terra-1"));
-        let temporary = Layout::capture(tabs[1..2].iter(), &recent);
-        assert!(temporary.tabs.is_empty() && temporary.active.is_none());
+        assert_eq!(layout.active.as_deref(), Some("terra-tmp-old"));
+        let empty = Layout::capture(tabs.iter().zip([false; 3]), &recent);
+        assert!(empty.tabs.is_empty() && empty.active.is_none());
     }
 
     #[test]

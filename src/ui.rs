@@ -2,6 +2,7 @@
 //! Native CPUI windows, shared controls and terminal views.
 pub(crate) mod app;
 pub(crate) mod chrome;
+mod folder;
 mod kit;
 mod palette;
 pub(crate) mod pane;
@@ -17,15 +18,12 @@ const SPLIT_PANES: bool = false;
 struct Tab {
     mark: Bookmark,
     pane: Pane,
+    resident: bool,
     unread: bool,
 }
 
 impl Tab {
     fn label(&self) -> &str {
         self.pane.title().unwrap_or(&self.mark.label)
-    }
-
-    fn temporary(&self) -> bool {
-        self.mark.temporary()
     }
 }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pub(crate) mod legacy;
 use crate::i18n::tr;
 use crate::{
     profiles::{self, Profile},
-    recent::{Change, Entry, History},
+    recent::{self, Change, Entry, History},
     serial,
     settings::Bookmark,
 };
@@ -11,9 +12,8 @@ use reconsole::{Runtime, SessionInfo, Status, View};
 use std::{
     io,
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use winc_pty::protocol::Size;
 
@@ -23,6 +23,7 @@ pub enum Launch {
     Restore,
     New,
     Profile(String),
+    Recent(String),
     Attach(String),
     Local(Vec<String>),
     Ssh(String),
@@ -45,42 +46,47 @@ impl Default for Options {
     }
 }
 
-/// The registration outlives a view. Keep the lifetime in the generated name
-/// so a manual reattach (even from another window) cannot silently promote it.
-const TEMP_PREFIX: &str = "terra-tmp-";
-
-#[derive(Clone, Copy)]
-pub enum Lifetime {
-    Regular,
-    Temporary,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LaunchHistory {
+    Record,
+    Skip,
 }
 
-impl Lifetime {
-    fn name(self, stamp: u128) -> String {
-        let prefix = match self {
-            Self::Regular => "terra-",
-            Self::Temporary => TEMP_PREFIX,
-        };
-        format!("{prefix}{:x}-{stamp:x}", std::process::id())
+#[derive(Clone, Debug, PartialEq)]
+pub enum StopTarget {
+    Tab(Bookmark),
+    Detached { name: String, pid: u32 },
+}
+
+impl StopTarget {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Tab(mark) => &mark.name,
+            Self::Detached { name, .. } => name,
+        }
     }
-}
 
-impl Bookmark {
-    pub fn temporary(&self) -> bool {
-        self.name.starts_with(TEMP_PREFIX)
+    pub fn matches(&self, info: &SessionInfo) -> bool {
+        let (status, pid) = match self {
+            Self::Tab(mark) => (Status::Attached, mark.pid),
+            Self::Detached { pid, .. } => (Status::Detached, *pid),
+        };
+        info.name == self.name()
+            && info.status == status
+            && info.host.as_ref().is_some_and(|h| h.pid == pid)
     }
 }
 
 pub enum Job {
-    Start(Profile, Lifetime, usize, Size),
+    Start(Profile, LaunchHistory, usize, Size),
+    Replay(String, Size),
     Join(String, Option<Bookmark>, Size),
     Sessions,
     Local(Vec<Profile>),
     History(Change),
     Ssh,
     Ports,
-    Terminate(Bookmark),
-    Forget(String),
+    Terminate(StopTarget),
 }
 
 pub enum Event {
@@ -88,14 +94,15 @@ pub enum Event {
         mark: Bookmark,
         view: View,
         size: Size,
-        directory: Option<PathBuf>,
+        resident: bool,
+        refresh_recent: bool,
     },
-    Folders(Vec<Entry>),
+    Recent(Arc<[Entry]>),
     Sessions(Vec<SessionInfo>),
-    Local(Vec<Profile>),
+    Local(Arc<[Profile]>),
     Ssh(Vec<String>),
     Ports(Vec<String>),
-    Stopping(Bookmark),
+    Stopping(StopTarget),
 }
 
 fn detached(info: &SessionInfo, saved: Option<&Bookmark>) -> io::Result<u32> {
@@ -118,42 +125,43 @@ fn detached(info: &SessionInfo, saved: Option<&Bookmark>) -> io::Result<u32> {
     Err(io::Error::other(format!("{} · {reason}", info.name)))
 }
 
-fn execute(runtime: &Runtime, folders: &mut History, job: Job) -> io::Result<Event> {
-    let mut directory = None;
+fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Event> {
+    let mut refresh_recent = false;
+    // Any existing session we join is already running in the background.
+    // A replay, like every other new launch, starts unmarked.
+    let resident = matches!(job, Job::Join(..));
     let (session, restored, label, size) = match job {
-        Job::History(edit) => return folders.update(edit).map(Event::Folders),
+        Job::History(edit) => return history.update(runtime, edit).map(Event::Recent),
         Job::Sessions => return runtime.sessions().map(Event::Sessions),
-        Job::Local(custom) => return Ok(Event::Local(profiles::local(&custom))),
+        Job::Local(custom) => {
+            history.local = profiles::local(&custom).into();
+            return Ok(Event::Local(history.local.clone()));
+        }
         Job::Ssh => return Ok(Event::Ssh(profiles::ssh_hosts())),
         Job::Ports => return serial::ports().map(Event::Ports),
-        Job::Forget(name) => {
-            // The SDK checks for a confirmed exit while holding the registry lock.
-            runtime.get(&name)?.forget()?;
-            return runtime.sessions().map(Event::Sessions);
-        }
-        Job::Terminate(mark) => {
-            let session = runtime.get(&mark.name)?;
-            let info = session.info()?;
-            if info.status != Status::Attached || info.host.is_none_or(|h| h.pid != mark.pid) {
+        Job::Terminate(target) => {
+            let session = runtime.get(target.name())?;
+            if !target.matches(&session.info()?) {
                 return Err(io::Error::other(tr(
                     "The session was disconnected; the process was not ended",
                 )));
             }
             session.terminate()?;
-            return Ok(Event::Stopping(mark));
+            return Ok(Event::Stopping(target));
         }
-        Job::Join(name, saved, size) => (runtime.get(&name)?, saved, name, size),
-        Job::Start(profile, lifetime, history, size) => {
+        Job::Join(name, saved, size) => (runtime.get(&name)?, saved, None, size),
+        Job::Replay(id, size) => {
+            refresh_recent = true;
+            (runtime.replay(&id)?, None, None, size)
+        }
+        Job::Start(profile, policy, budget, size) => {
             let (exe, args) = profile
                 .command
                 .split_first()
                 .ok_or_else(|| io::Error::other(tr("No executable was given")))?;
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_micros();
-            let name = lifetime.name(stamp);
-            let mut builder = runtime.session(&name).history(history);
+            refresh_recent = policy == LaunchHistory::Record;
+            let mut builder = runtime.launch().remember(refresh_recent).history(budget);
+            let mut label = profile.name;
             if let Some(cwd) = profile.cwd {
                 if !cwd.is_dir() {
                     return Err(io::Error::new(
@@ -162,13 +170,13 @@ fn execute(runtime: &Runtime, folders: &mut History, job: Job) -> io::Result<Eve
                     ));
                 }
                 builder = builder.cwd(&cwd);
-                if matches!(lifetime, Lifetime::Regular) {
-                    directory = Some(cwd);
+                if refresh_recent {
+                    label = format!("{} - {label}", recent::folder_name(&cwd));
                 }
             }
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             let session = builder.start(exe, &args)?;
-            (session, None, profile.name, size)
+            (session, None, Some(label), size)
         }
     };
     let info = session.info()?;
@@ -187,7 +195,16 @@ fn execute(runtime: &Runtime, folders: &mut History, job: Job) -> io::Result<Eve
             tr("The session identity changed")
         )));
     }
-    let label = restored.map_or(label, |m| m.label);
+    let label = restored.map(|m| m.label).or(label).unwrap_or_else(|| {
+        if info.auto_remove
+            && let Some(dir) = &info.cwd
+        {
+            let profile = recent::profile_name(&history.local, &info.command);
+            format!("{} - {profile}", recent::folder_name(dir))
+        } else {
+            info.name.clone()
+        }
+    });
     let mark = Bookmark {
         name: info.name,
         label,
@@ -198,7 +215,8 @@ fn execute(runtime: &Runtime, folders: &mut History, job: Job) -> io::Result<Eve
         mark,
         view,
         size,
-        directory,
+        resident,
+        refresh_recent,
     })
 }
 
@@ -211,14 +229,14 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(runtime: Runtime, wake: Waker, mut folders: History) -> io::Result<Self> {
+    pub fn new(runtime: Runtime, wake: Waker, mut history: History) -> io::Result<Self> {
         let (jobs, requests) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         thread::Builder::new()
             .name("TerraTerm registry".into())
             .spawn(move || {
                 for job in requests {
-                    if tx.send(execute(&runtime, &mut folders, job)).is_err() {
+                    if tx.send(execute(&runtime, &mut history, job)).is_err() {
                         break;
                     }
                     wake.wake();
@@ -254,6 +272,8 @@ mod tests {
         let mut info = SessionInfo {
             name: "test".into(),
             status: Status::Detached,
+            auto_remove: false,
+            remember: false,
             host: Some(reconsole::HostInfo {
                 pid: 42,
                 cols: 80,
@@ -266,7 +286,16 @@ mod tests {
             error: None,
         };
         assert_eq!(detached(&info, Some(&saved)).unwrap(), 42);
+        let target = StopTarget::Detached {
+            name: saved.name.clone(),
+            pid: saved.pid,
+        };
+        assert!(target.matches(&info));
+        info.status = Status::Attached;
+        assert!(!target.matches(&info));
+        info.status = Status::Detached;
         info.host.as_mut().unwrap().pid = 43;
+        assert!(!target.matches(&info));
         assert!(detached(&info, Some(&saved)).is_err());
         assert_eq!(detached(&info, None).unwrap(), 43);
         for status in [Status::Exited, Status::Attached, Status::Unavailable] {

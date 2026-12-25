@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted from WinC's windows/jump_list.rs (Apache-2.0),
 // Copyright 2026 Chenyme and DEEIX AI.
-//! Explorer destinations reopen a folder by profile name, never by command line.
+//! Explorer links carry a ReConsole launch ID, never a saved command line.
 
 use crate::{i18n::tr, profiles::quote_arg, recent::Entry};
 use std::collections::HashSet;
@@ -45,8 +45,8 @@ impl Drop for Apartment {
 }
 
 /// Run on the workspace thread. A successful commit clears Explorer's removals;
-/// return them to the caller so it can also forget them in local history.
-pub(crate) fn publish(app_id: &str, instance: &str, recent: &[Entry]) -> Result<Vec<Entry>> {
+/// return the IDs so the workspace can ask ReConsole to remove them.
+pub(crate) fn publish(app_id: &str, instance: &str, recent: &[Entry]) -> Result<Vec<String>> {
     let _apartment = Apartment::enter()?;
     let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
     let instance = quote_arg(instance);
@@ -72,7 +72,7 @@ pub(crate) fn publish(app_id: &str, instance: &str, recent: &[Entry]) -> Result<
                 }
                 // History can be disabled by the user or group policy. Explorer
                 // still expects the non-personalized tasks and a commit then.
-                let category = HSTRING::from(tr("Recent folders"));
+                let category = HSTRING::from(tr("Recent launches"));
                 if let Err(err) = list.AppendCategory(&category, &items)
                     && err.code() != E_ACCESSDENIED
                 {
@@ -141,9 +141,8 @@ fn removed_arguments(dropped: &IObjectArray) -> Result<HashSet<String>> {
 fn arguments(quoted_instance: &str, entry: Option<&Entry>) -> String {
     match entry {
         Some(entry) => format!(
-            "--instance {quoted_instance} --cwd {} --profile {}",
-            quote_arg(&entry.directory.to_string_lossy()),
-            quote_arg(&entry.profile),
+            "--instance {quoted_instance} --recent {}",
+            quote_arg(&entry.id)
         ),
         None => format!("--instance {quoted_instance} --new"),
     }
@@ -154,7 +153,7 @@ fn select<'a>(
     recent: &'a [Entry],
     slots: usize,
     dismissed: &HashSet<String>,
-) -> (Vec<(&'a Entry, String)>, Vec<Entry>) {
+) -> (Vec<(&'a Entry, String)>, Vec<String>) {
     let mut visible = Vec::with_capacity(slots.min(recent.len()));
     let mut removed = Vec::new();
     for entry in recent {
@@ -164,7 +163,7 @@ fn select<'a>(
         }
         let args = arguments(quoted_instance, Some(entry));
         if dismissed.contains(&args) {
-            removed.push(entry.clone());
+            removed.push(entry.id.clone());
         } else if visible.len() < slots {
             visible.push((entry, args));
         }
@@ -192,8 +191,10 @@ mod tests {
 
     fn entry(directory: &str, profile: &str) -> Entry {
         Entry {
+            id: profile.to_owned(),
             directory: directory.into(),
             profile: profile.into(),
+            command: profile.into(),
         }
     }
 
@@ -218,12 +219,15 @@ mod tests {
     }
 
     #[test]
-    fn launch_arguments_protect_spaces_trailing_slashes_and_quotes() {
+    fn launch_arguments_use_the_id_not_mutable_profile_or_command_text() {
         let instance = quote_arg("work group");
-        let folder = entry(r"C:\my work\", r#"终端 "A""#);
+        let folder = Entry {
+            id: "stable-42".into(),
+            ..entry(r"C:\my work\", r#"终端 "A""#)
+        };
         assert_eq!(
             arguments(&instance, Some(&folder)),
-            r#"--instance "work group" --cwd "C:\my work\\" --profile "终端 \"A\"""#
+            r#"--instance "work group" --recent stable-42"#
         );
         assert_eq!(
             arguments(&instance, None),
@@ -236,7 +240,10 @@ mod tests {
         let recent = [
             entry(r"C:\src", "omp"),
             entry(r"C:\src", "pwsh"),
-            entry(r"D:\src", "omp"),
+            Entry {
+                id: "other".into(),
+                ..entry(r"D:\src", "omp")
+            },
         ];
         let dismissed = HashSet::from([
             arguments("work", Some(&recent[0])),
@@ -244,7 +251,7 @@ mod tests {
         ]);
         let (visible, removed) = select("work", &recent, 1, &dismissed);
         assert_eq!(visible[0].0, &recent[1]);
-        assert_eq!(removed, [recent[0].clone(), recent[2].clone()]);
+        assert_eq!(removed, [recent[0].id.clone(), recent[2].id.clone()]);
     }
 
     #[test]
@@ -258,7 +265,7 @@ mod tests {
         let id = format!("TerraTerm.Tests.JumpList.{}.{stamp}", std::process::id());
         let recent = [Entry {
             directory: std::env::temp_dir(),
-            profile: "test profile".into(),
+            ..entry("", "test profile")
         }];
         let _apartment = Apartment::enter()?;
         // SAFETY: this test owns the temporary ID. Delete its list on both

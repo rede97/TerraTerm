@@ -6,6 +6,7 @@ use super::{
         groups::{DropTarget, Groups},
         taskbar::Taskbar,
     },
+    folder::Picker,
     palette::{self, Action, Page, Palette, flyout::Flyout},
     pane::{self, Pane},
     settings::{Event as SettingsEvent, Page as SettingsPage},
@@ -15,11 +16,11 @@ use crate::{
     activity,
     i18n::{self, tr},
     profiles::{self, Profile},
-    recent::{self, Change, Entry},
+    recent::{self, Change, History},
     settings::{Layout, SavedGroup, Settings, Store},
-    workspace::{Event, Job, Launch, Lifetime, Options, Worker},
+    workspace::{Event, Job, Launch, LaunchHistory, Options, StopTarget, Worker},
 };
-use cpui::{App, AppControl, FileDialog, Frame, Key, Rect, Ui, Window};
+use cpui::{App, AppControl, Frame, Key, Rect, Ui, Window};
 use reconsole::Runtime;
 use std::{io, path::PathBuf, time::Duration};
 use winc_pty::protocol::Size;
@@ -30,8 +31,6 @@ enum Mode {
     Zen,
     Full,
 }
-
-const PICK_FOLDER: &str = "working-directory";
 
 fn settings_window() -> Window {
     Window::named("settings")
@@ -57,6 +56,7 @@ pub struct TerraTerm {
     page: Option<SettingsPage>,
     new_profile: bool,
     profile_launch: Option<(Profile, bool)>,
+    picker: Option<Picker>,
     close_pending: bool,
     taskbar: Taskbar,
     dirty: bool,
@@ -67,9 +67,10 @@ pub struct TerraTerm {
 impl TerraTerm {
     pub fn new(options: Options) -> io::Result<Self> {
         let instance = options.instance.to_ascii_lowercase();
-        let runtime = Runtime::open(&instance)?;
+        let runtime =
+            Runtime::open_with_legacy_instances(&instance, crate::workspace::legacy::generated)?;
         let store = Store::open(&instance, matches!(options.launch, Launch::Restore))?;
-        let settings = store.settings(&instance)?;
+        let settings = store.settings()?;
         i18n::set(settings.language);
         Ok(Self {
             instance,
@@ -77,6 +78,7 @@ impl TerraTerm {
             page: None,
             new_profile: false,
             profile_launch: None,
+            picker: None,
             settings,
             initial: Some((runtime, options.launch, options.cwd)),
             worker: None,
@@ -118,13 +120,13 @@ impl TerraTerm {
             .send(job)
     }
 
-    fn start(&mut self, mut p: Profile, lifetime: Lifetime, size: Size) -> io::Result<()> {
+    fn start(&mut self, mut p: Profile, history: LaunchHistory, size: Size) -> io::Result<()> {
         if let Some(cwd) = p.cwd {
             p.cwd = Some(std::path::absolute(cwd)?);
         }
         self.send(Job::Start(
             p,
-            lifetime,
+            history,
             (self.settings.history_mib as usize) << 20,
             size,
         ))
@@ -132,7 +134,7 @@ impl TerraTerm {
 
     fn local_profile(&mut self, specified: Option<&str>) -> io::Result<Profile> {
         if self.palette.local.is_empty() {
-            self.palette.local = profiles::local(&self.settings.profiles);
+            self.palette.local = profiles::local(&self.settings.profiles).into();
         }
         let name = specified.unwrap_or(&self.settings.default_profile);
         if name.is_empty() {
@@ -155,12 +157,14 @@ impl TerraTerm {
         let Some((runtime, launch, cwd)) = self.initial.take() else {
             return Ok(());
         };
+        self.palette.local = profiles::local(&self.settings.profiles).into();
         self.worker = Some(Worker::new(
             runtime,
             ui.waker(),
-            self.store.history(&self.instance),
+            History::new(self.instance.clone(), self.palette.local.clone()),
         )?);
         match launch {
+            Launch::Recent(id) => self.send(Job::Replay(id, size)),
             Launch::Attach(name) => self.send(Job::Join(name, None, size)),
             Launch::Local(command) => {
                 let name = command
@@ -169,16 +173,16 @@ impl TerraTerm {
                     .and_then(|n| n.to_str())
                     .ok_or_else(|| io::Error::other(tr("The program name is missing")))?
                     .to_owned();
-                self.start(Profile { name, command, cwd }, Lifetime::Temporary, size)
+                self.start(Profile { name, command, cwd }, LaunchHistory::Skip, size)
             }
-            Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, Lifetime::Temporary, size),
+            Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, LaunchHistory::Skip, size),
             Launch::Restore | Launch::New | Launch::Profile(_) => {
                 if matches!(launch, Launch::Restore) && self.settings.restore {
                     let layout = self.store.layout()?;
                     if !layout.tabs.is_empty() {
                         self.restoring = Some((layout.active, layout.groups));
                         self.dirty = true;
-                        for mark in layout.tabs.into_iter().filter(|m| !m.temporary()) {
+                        for mark in layout.tabs {
                             self.send(Job::Join(mark.name.clone(), Some(mark), size))?;
                         }
                         return Ok(());
@@ -192,7 +196,7 @@ impl TerraTerm {
                 if cwd.is_some() {
                     profile.cwd = cwd;
                 }
-                self.start(profile, Lifetime::Regular, size)
+                self.start(profile, LaunchHistory::Record, size)
             }
         }
     }
@@ -227,6 +231,11 @@ impl TerraTerm {
         let keep_column = self.groups.range(group).len() > 1;
         self.groups.remove(index);
         let mut tab = self.tabs.remove(index);
+        if self.palette.showing_sessions() {
+            self.palette.sessions.retain(|s| s.name != tab.mark.name);
+            self.palette
+                .populate(&self.tabs, &self.settings.keybindings);
+        }
         let _ = tab.pane.blur();
         self.recent.retain(|n| *n != tab.mark.name);
         if self.active == tab.mark.name {
@@ -249,10 +258,13 @@ impl TerraTerm {
             return Ok(());
         }
         let layout = if self.settings.restore {
-            let mut layout = Layout::capture(self.tabs.iter().map(|tab| &tab.mark), &self.recent);
+            let mut layout = Layout::capture(
+                self.tabs.iter().map(|tab| (&tab.mark, tab.resident)),
+                &self.recent,
+            );
             if self.groups.len() > 1 {
                 let names: Vec<_> = self.tabs.iter().map(|t| t.mark.name.as_str()).collect();
-                layout.groups = self.groups.save(&names, |i| !self.tabs[i].temporary());
+                layout.groups = self.groups.save(&names, |i| self.tabs[i].resident);
             }
             layout
         } else {
@@ -274,20 +286,16 @@ impl TerraTerm {
                     false
                 }
                 Ok(Event::Joined {
-                    mut mark,
+                    mark,
                     view,
                     size,
-                    directory,
+                    resident,
+                    refresh_recent,
                 }) => {
                     let mut pane = Pane::new(view, size, ui.waker())?;
                     pane.set_appearance(self.settings.skin, self.settings.colors());
-                    if let Some(directory) = directory {
-                        let entry = Entry {
-                            directory,
-                            profile: mark.label,
-                        };
-                        mark.label = format!("{} - {}", entry.folder_name(), entry.profile);
-                        self.send(Job::History(Change::Opened(entry)))?;
+                    if refresh_recent {
+                        self.send(Job::History(Change::Refresh))?;
                     }
                     let name = mark.name.clone();
                     self.chrome.reset();
@@ -297,6 +305,7 @@ impl TerraTerm {
                         Tab {
                             mark,
                             pane,
+                            resident,
                             unread: false,
                         },
                     );
@@ -307,9 +316,9 @@ impl TerraTerm {
                     self.palette.local = local;
                     true
                 }
-                Ok(Event::Folders(folders)) => {
-                    self.flyout.folders = folders;
-                    false
+                Ok(Event::Recent(entries)) => {
+                    self.palette.entries = entries;
+                    true
                 }
                 Ok(Event::Sessions(sessions)) => {
                     self.palette.sessions = sessions;
@@ -323,10 +332,12 @@ impl TerraTerm {
                     self.palette.hosts = hosts;
                     true
                 }
-                Ok(Event::Stopping(mark)) => {
-                    // Host acknowledged termination. EOF may already have
-                    // removed this pane; never remove the new active tab.
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.mark == mark) {
+                Ok(Event::Stopping(target)) => {
+                    self.palette.sessions.retain(|info| !target.matches(info));
+                    // EOF may have removed the tab before the acknowledgement.
+                    if let StopTarget::Tab(mark) = target
+                        && let Some(index) = self.tabs.iter().position(|tab| tab.mark == mark)
+                    {
                         self.remove(index);
                     }
                     true
@@ -465,11 +476,6 @@ impl TerraTerm {
             ui.waker().wake();
         }
         let profiles_changed = settings.profiles != self.settings.profiles;
-        if profiles_changed
-            && let Some(edit) = Change::profile_edit(&self.settings.profiles, &settings.profiles)
-        {
-            self.send(Job::History(edit))?;
-        }
         self.dirty |= settings.restore != self.settings.restore;
         self.settings = settings;
         if ui.window() == Window::MAIN
@@ -478,8 +484,9 @@ impl TerraTerm {
             page.sync(&self.settings);
         }
         if profiles_changed {
-            self.palette.local.clear();
+            self.palette.local = Default::default();
             self.send(Job::Local(self.settings.profiles.clone()))?;
+            self.send(Job::History(Change::Refresh))?;
         }
         Ok(())
     }
@@ -519,7 +526,13 @@ impl TerraTerm {
     }
 
     fn action(&mut self, ui: &mut Ui<'_>, action: Action, size: Size) -> io::Result<()> {
-        self.palette.close();
+        if !matches!(
+            action,
+            Action::ForgetRecent(_) | Action::ClearRecent | Action::OpenWith(_)
+        ) && !(matches!(action, Action::Stop(_)) && self.palette.showing_sessions())
+        {
+            self.palette.close();
+        }
         self.flyout.open = false;
         ui.request_repaint();
         match action {
@@ -527,8 +540,11 @@ impl TerraTerm {
                 match page {
                     Page::Sessions => {
                         self.palette.sessions.clear();
+                        self.palette.entries = Default::default();
                         self.send(Job::Sessions)?;
+                        self.send(Job::History(Change::Refresh))?;
                     }
+                    Page::Recent => self.send(Job::History(Change::Refresh))?,
                     Page::Local => self.send(Job::Local(self.settings.profiles.clone()))?,
                     Page::Ssh => self.send(Job::Ssh)?,
                     Page::Serial => self.send(Job::Ports)?,
@@ -536,22 +552,27 @@ impl TerraTerm {
                 }
                 self.palette.show(page, &self.tabs, &self.settings);
             }
-            Action::OpenFolder => {
-                let mut picker = FileDialog::open_folder().title(tr("Open folder…"));
-                if let Some(last) = self.flyout.folders.first() {
-                    picker = picker.directory(&last.directory);
-                } else if let Ok(cwd) = std::env::current_dir() {
-                    picker = picker.directory(cwd);
-                }
-                ui.show_file_dialog(PICK_FOLDER, picker);
+            Action::OpenFolder(profile) => {
+                let initial = self
+                    .palette
+                    .entries
+                    .first()
+                    .map(|last| last.directory.clone())
+                    .or_else(|| std::env::current_dir().ok());
+                self.picker = Some(Picker::open(ui, profile, initial)?);
             }
-            Action::ForgetFolder(dir) => self.send(Job::History(Change::Forget(dir)))?,
+            Action::OpenWith(folder) => {
+                self.palette.show_folder(folder, &self.tabs, &self.settings);
+            }
+            Action::Replay(id) => self.send(Job::Replay(id, size))?,
+            Action::ForgetRecent(id) => self.send(Job::History(Change::Forget(id)))?,
+            Action::ClearRecent => self.send(Job::History(Change::Clear))?,
             Action::Flyout => {
                 self.send(Job::Local(self.settings.profiles.clone()))?;
                 self.send(Job::Ssh)?;
                 self.send(Job::Ports)?;
                 self.send(Job::History(Change::Refresh))?;
-                self.flyout.show(None);
+                self.flyout.open = true;
             }
             Action::Settings | Action::NewProfile => {
                 self.new_profile = matches!(action, Action::NewProfile);
@@ -573,16 +594,16 @@ impl TerraTerm {
                         .centered(),
                 );
             }
-            Action::Start(profile) => self.start(profile, Lifetime::Regular, size)?,
-            Action::StartOnce(profile) => self.start(profile, Lifetime::Temporary, size)?,
-            Action::Default | Action::Temporary => {
+            Action::Start(profile) => self.start(profile, LaunchHistory::Record, size)?,
+            Action::StartSsh(profile) => self.start(profile, LaunchHistory::Skip, size)?,
+            Action::Default => {
                 let p = self.local_profile(None)?;
-                let lifetime = if matches!(action, Action::Temporary) {
-                    Lifetime::Temporary
-                } else {
-                    Lifetime::Regular
-                };
-                self.start(p, lifetime, size)?;
+                self.start(p, LaunchHistory::Record, size)?;
+            }
+            Action::ToggleResident(index) => {
+                let tab = &mut self.tabs[index];
+                tab.resident = !tab.resident;
+                self.dirty = true;
             }
             Action::Join(name) => self.send(Job::Join(name, None, size))?,
             Action::Select(name) => {
@@ -639,19 +660,9 @@ impl TerraTerm {
                 let mut settings = self.settings.clone();
                 settings.serial = self.palette.serial.clone();
                 self.configure(ui, settings)?;
-                self.start(profile, Lifetime::Temporary, size)?;
+                self.start(profile, LaunchHistory::Skip, size)?;
             }
-            Action::Remove(name) => {
-                self.palette.target(name);
-                self.palette.show(Page::Forget, &self.tabs, &self.settings);
-            }
-            Action::Forget(name) => {
-                self.send(Job::Forget(name))?;
-                self.palette.sessions.clear();
-                self.palette
-                    .show(Page::Sessions, &self.tabs, &self.settings);
-            }
-            Action::Stop(mark) => self.send(Job::Terminate(mark))?,
+            Action::Stop(target) => self.send(Job::Terminate(target))?,
             Action::Window => {
                 std::process::Command::new(std::env::current_exe()?)
                     .args(["--instance", &self.instance, "--new"])
@@ -659,13 +670,17 @@ impl TerraTerm {
             }
             Action::Close => ui.request_close(),
             Action::DetachAll => {
+                for tab in &mut self.tabs {
+                    tab.resident = true;
+                }
+                self.dirty = true;
                 self.persist()?;
                 ui.close_window();
             }
-            Action::EndTemporary => {
+            Action::EndUnmarked => {
                 for i in 0..self.tabs.len() {
-                    if self.tabs[i].temporary() {
-                        self.send(Job::Terminate(self.tabs[i].mark.clone()))?;
+                    if !self.tabs[i].resident {
+                        self.send(Job::Terminate(StopTarget::Tab(self.tabs[i].mark.clone())))?;
                     }
                 }
                 self.close_pending = true;
@@ -688,22 +703,38 @@ impl TerraTerm {
             self.send(Job::History(Change::Refresh))?;
         }
         self.receive(ui)?;
-        if let Some((profile, temporary)) = self.profile_launch.take() {
+        if let Some((profile, run_once)) = self.profile_launch.take() {
             ui.focus_window();
             self.start(
                 profile,
-                if temporary {
-                    Lifetime::Temporary
+                if run_once {
+                    LaunchHistory::Skip
                 } else {
-                    Lifetime::Regular
+                    LaunchHistory::Record
                 },
                 size,
             )?;
         }
-        if let Some([dir]) = ui.file_dialog_result(PICK_FOLDER) {
-            self.send(Job::Local(self.settings.profiles.clone()))?;
-            self.send(Job::History(Change::Refresh))?;
-            self.flyout.show(Some(dir.clone()));
+        if let Some(picker) = &self.picker
+            && let Ok(outcome) = picker.result.try_recv()
+        {
+            let selected = self.picker.take().unwrap().profile;
+            match outcome {
+                Ok(Some(dir)) => {
+                    if let Some(mut profile) = selected {
+                        profile.cwd = Some(dir);
+                        self.start(profile, LaunchHistory::Record, size)?;
+                    } else {
+                        self.send(Job::Local(self.settings.profiles.clone()))?;
+                        self.palette.show_folder(dir, &self.tabs, &self.settings);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    ui.toast(format!("{}: {e}", tr("Could not open the folder picker")))
+                        .danger();
+                }
+            }
         }
         if let Some(d) = self.update_tabs() {
             ui.request_repaint_after(d);
@@ -716,7 +747,7 @@ impl TerraTerm {
         if self.close_pending && self.worker.as_ref().is_none_or(|w| w.pending == 0) {
             self.close_pending = false;
             self.chrome.cancel();
-            if self.tabs.iter().any(Tab::temporary) {
+            if self.tabs.iter().any(|tab| !tab.resident) {
                 self.flyout.open = false;
                 self.palette
                     .show(Page::CloseWindow, &self.tabs, &self.settings);
@@ -728,6 +759,7 @@ impl TerraTerm {
         }
         self.groups.cards(rect, &mut self.cards);
         let locked = self.palette.open()
+            || self.picker.is_some()
             || self.flyout.open
             || self.close_pending
             || self.restoring.is_some();
@@ -751,11 +783,16 @@ impl TerraTerm {
                 }
                 self.chrome.reset();
             }
-            action = self
-                .settings
-                .keybindings
-                .pressed(ui.input())
-                .and_then(|command| palette::shortcut(command, &self.recent));
+        }
+        if !cancelled
+            && !self.chrome.captured()
+            && self.picker.is_none()
+            && !self.close_pending
+            && self.restoring.is_none()
+            && let Some(command) = self.settings.keybindings.pressed(ui.input())
+            && (!locked || self.palette.can_switch() && palette::is_picker(command))
+        {
+            action = palette::shortcut(command, &self.recent);
         }
         let skin = self.settings.skin;
         let t = skin.tokens();
@@ -768,7 +805,7 @@ impl TerraTerm {
                     self.current(),
                     &self.settings,
                     !locked && !cancelled && ui.window_focused(),
-                    &mut self.flyout.anchor,
+                    &mut self.flyout,
                 );
                 match clicked {
                     Some(Action::Select(name)) => {
@@ -864,7 +901,9 @@ impl TerraTerm {
         self.dirty |=
             self.chrome
                 .finish_drag(ui, &mut self.tabs, &mut self.groups, &self.cards, skin);
-        let picked = self.palette.ui(ui, &self.tabs, &self.settings);
+        let picked = self
+            .palette
+            .ui(ui, &self.tabs, &self.settings, &self.flyout, top);
         let flown = self.flyout.ui(
             ui,
             self.settings.skin,
@@ -894,10 +933,13 @@ impl App for TerraTerm {
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == Window::MAIN && self.picker.is_some() {
+            return false;
+        }
         if window != Window::MAIN
             || (!self.dirty
                 && self.worker.as_ref().is_none_or(|w| w.pending == 0)
-                && !self.tabs.iter().any(Tab::temporary))
+                && self.tabs.iter().all(|tab| tab.resident))
         {
             return true;
         }

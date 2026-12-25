@@ -15,7 +15,7 @@ perf-counters = []
 [dependencies]
 cpui = "0.4.3"
 cpui-render = "0.4.3"
-reconsole = { git = "https://github.com/rede97/ReConsole.git", rev = "6126245e4bfa84cc4566eb6ff5052e6c61308f7a" }
+reconsole = { git = "https://github.com/rede97/ReConsole.git", rev = "1d0101e74d4a87e5c1f6edf111cd70eb9ae3ae5d" }
 # Keep Winc's glyph width and input tables from the same revision.
 winc-pty = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf" }
 winc-emoji = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf" }

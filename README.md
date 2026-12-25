@@ -16,7 +16,14 @@ TerraTerm brings local shells, SSH connections, and serial consoles into one wor
 
 ## Quick start
 
-The current version targets **Windows x64**. To build from source, install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop development with C++** workload. Run the following commands in PowerShell:
+Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. The per-user installer includes the serial helper and persistent `OpenConsole.exe`. No separate ReConsole installation or `conpty.dll` is required.
+
+Finish running sessions, including detached ones, before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
+
+<details>
+<summary>Build from source</summary>
+
+Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop development with C++** workload. Run the following commands in PowerShell:
 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
@@ -24,25 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-Cargo fetches a pinned version of the ReConsole SDK, but **it does not build the terminal host**. Copy ReConsole's persistent `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\`, alongside `terraterm.exe` and `terraterm-serial.exe`. Do not use the executable of the same name that ships with Windows or replace any system files.
-
-<details>
-<summary>Need OpenConsole.exe? Get the persistent host from ReConsole</summary>
-
-If you're signed in to the [GitHub CLI](https://cli.github.com/), download the x64 portable package from this [ReConsole Windows build](https://github.com/rede97/ReConsole/actions/runs/51327690529). The following commands verify the archive and extract only the host and its license:
-
-```powershell
-gh run download 51327690529 -R rede97/ReConsole -n windows-x64 -D target\reconsole
-$zip = 'target\reconsole\reconsole-windows-x64.zip'
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'E3D37E32452C09D0AED0A9D32BC66A9617E3520F0B83ACBC232C5761E3F7048E') {
-    throw 'ReConsole portable package checksum mismatch'
-}
-tar.exe -xf $zip -C target\debug OpenConsole.exe LICENSE-Microsoft-Terminal
-```
-
-GitHub Actions artifacts expire. If this build is no longer available, look for a matching portable package on [ReConsole Releases](https://github.com/rede97/ReConsole/releases) or follow the [Windows host build instructions](https://github.com/rede97/ReConsole/tree/6126245e4bfa84cc4566eb6ff5052e6c61308f7a/hosts/reconsole-tty-windows).
-
-</details>
+Cargo fetches the pinned ReConsole SDK but **does not build the terminal host**. Copy `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` from `%LOCALAPPDATA%\Programs\TerraTerm` into `target\debug\`, alongside `terraterm.exe` and `terraterm-serial.exe`. To build the persistent host yourself, follow the [Windows workflow](.github/workflows/windows.yml). Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -50,26 +39,36 @@ Start TerraTerm:
 .\target\debug\terraterm.exe
 ```
 
+</details>
+
 TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow next to it to choose a shell, SSH host, or serial port. Press `Ctrl+,` to change the default terminal.
 
 ## Folders and profiles
 
 Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**. Both use the same editor. Save a name and command, for example `omp` and `omp`. The folder is chosen at launch, not stored in the profile. You can also copy a discovered profile before editing it.
 
-Use **Open folder…** (`Ctrl+Shift+O`), pick a directory, then choose a local profile. In the new-tab menu, click a recent folder to reuse its last profile, or click `>` to pick a different one or remove the folder from history. Older custom profiles with a working directory are migrated to this list.
+Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name launches normally. To choose the directory first, use **Open folder…** (`Ctrl+Shift+O`) and select a profile.
 
-Right-click the Windows taskbar icon to reopen a recent pair such as **reconsole - omp** in a new window. These shortcuts use the current profile definition, not a saved command line. Windows must allow recent items in Jump Lists.
+The far-left **ReConsole sessions** button lists running sessions above launch history. Switch to a tab or reconnect to a detached process in the first section. The **Recent launches** button beside the new-tab dropdown opens history alone. Use `Ctrl+Shift+P` for the command palette. In each palette, type to filter, use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
+
+Select a running session from this window or a detached session. Press `Del` to highlight it in red, then press `Del` again to terminate it. `Esc`, changing the selection or editing the search cancels confirmation. Sessions in use by another window cannot be ended here.
+
+Open a history row to start a **new** instance with its original command and directory. Use `>` or `Tab` to choose another shell in that directory, and `Esc` to return. Click `×` or press `Del` to forget a launch, or `Ctrl+Shift+Delete` then `Enter` to clear history. `F5` refreshes the list. Removing history never stops a process. Old TerraTerm-generated registrations are reclaimed only after confirmed exit.
+
+ReConsole merges identical directory and argument combinations. Editing a profile does not change an earlier command. History is independent of persistence: direct `-- PROGRAM` launches, unsaved profile previews, SSH and serial connections do not update this list. Windows Jump List shortcuts use `--recent ID`, not command lines. Older TerraTerm history files are left untouched and are not imported automatically.
 
 ## Sessions and tabs
 
-Try it in Command Prompt: run `set TERRA_DEMO=hello`, close the **window** rather than the tab, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
+Every new terminal starts as an unmarked ReConsole session. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
+
+Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **window**, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
 
 | Action | What happens to the process | Next launch |
 | --- | --- | --- |
-| Close the window with regular tabs open | Keeps running in the background | By default, TerraTerm reconnects and restores the tab order and active tab. |
-| Press `Ctrl+]` or choose **Detach** | Keeps running in the background | Reconnect manually from the session list. |
-| Click a tab's `×` and choose **Abort** | Terminates | The tab stays closed. |
-| Close a window with temporary tabs | Choose whether to end temporary sessions or detach all sessions. | Temporary tabs never reopen automatically. |
+| Close a window with only persistent tabs | Keeps running in the background | By default, reconnects in tab order with the active tab restored. |
+| Close a window with unmarked tabs | **End unmarked** stops only those tabs. **Detach all** makes all tabs persistent. | Reconnects to the tabs kept running by default. |
+| Click the unlink icon, press `Ctrl+]` or choose **Detach** | Makes the session persistent and removes its tab | Reconnect manually from Sessions. |
+| Hold `Alt` and click the red `×` instead of unlink, or choose **Abort** | Terminates | The tab stays closed. |
 
 To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. TerraTerm only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
 
@@ -105,7 +104,8 @@ Open **Settings → Shortcuts** to search commands and change a binding. Click i
 | `Ctrl+T` | Choose a terminal type |
 | `Ctrl+Shift+O` | Open a folder with a profile |
 | `Ctrl+P` / `Ctrl+Tab` | Find a tab by name or number / return to the previous tab |
-| `Ctrl+Shift+R` | List and reconnect to ReConsole sessions |
+| `Ctrl+Shift+R` | Running sessions and launch history |
+| `Ctrl+Shift+H` | Recent launches |
 | `Ctrl+Shift+F` | Find text in the terminal |
 | `Ctrl+W` / `Ctrl+]` | Choose whether to end or detach / detach immediately |
 | `Ctrl+,` | Open the settings window |
@@ -126,7 +126,7 @@ Run these examples from the directory containing `terraterm.exe`:
 .\terraterm.exe --ssh user@example.com
 ```
 
-`-- PROGRAM ...` and `--ssh` create temporary tabs. **Temporary means no automatic reconnection, not private execution.** ReConsole stores launch arguments. Keep passwords, tokens, and private key material out of command lines. Let OpenSSH handle SSH authentication.
+`-- PROGRAM ...` and `--ssh` tabs can be marked persistent just like local shells. ReConsole stores launch arguments. Keep passwords, tokens, and private key material out of command lines. Let OpenSSH handle SSH authentication.
 
 TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`. Update controls are not yet enabled.
 
@@ -138,7 +138,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-To run the release build, copy the persistent host and its license into `target\release\` as well. To create a portable x64 package, run the [packaging script](tools/package.sh) in Git Bash. Pass it the **standalone host archive** `reconsole-tty-windows-x64.zip` from a trusted build and its SHA-256 digest, not the full portable package used above. The script writes the package to `target/dist/`.
+For a local release build, put the same runtime files in `target\release\`. To build the Windows installer in Git Bash, run `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer` with a trusted standalone host archive and its SHA-256 digest. The script downloads and verifies a pinned, portable Inno Setup compiler. Omit `--installer` for a portable ZIP. Output goes to `target/dist/`.
 
 ### Optional terminal release checks
 
@@ -151,7 +151,7 @@ bun tools/terminal/check.js --system
 cargo test --locked --lib terminal_taskbar_feedback -- --ignored
 ```
 
-The Bun driver defaults to `target\release\terraterm.exe`. Pass `--debug` or `--exe "path\to\terraterm.exe"` to test another build. Keep the isolated test window visible and unobstructed. It runs the Bun demo as a temporary tab via OpenConsole and checks window titles, tab progress colors and widths, clearing, and moving gostty frames. The Rust check verifies Explorer progress flags and attention decisions, not the shell's actual pixels.
+The Bun driver defaults to `target\release\terraterm.exe`. Pass `--debug` or `--exe "path\to\terraterm.exe"` to test another build. Keep the isolated test window visible and unobstructed. It runs the Bun demo via OpenConsole and checks window titles, tab progress colors and widths, clearing, and moving gostty frames. The Rust check verifies Explorer progress flags and attention decisions, not the shell's actual pixels.
 
 In `--visual`, use `A` for gostty, `Space` to pause/resume, `N` to advance, `R` to restart and `Q` to exit. Keys `0`–`7` hold idle, progress, error, busy, paused, success, failure and finished respectively. Leave it playing and switch to another window to check taskbar flashes.
 

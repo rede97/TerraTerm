@@ -13,7 +13,7 @@ from gostty (https://github.com/ashish0kumar/gostty), via TTerm. These
 test fixtures are not embedded in TerraTerm.
 The system monitor in tools/terminal/system-tui.ts is adapted from
 ReConsole (https://github.com/rede97/ReConsole). The following MIT terms
-apply to both the animation and the monitor.
+apply to the animation, the monitor, and the ReConsole SDK and host.
 
 MIT License
 
@@ -65,7 +65,11 @@ ConView uses winc-pty and winc-emoji from Winc v0.1.970 (b16b8282d8cbdbe6b7a2ec3
 The grid and Powerline drawing routines are adapted for CPUI and ConView.
 TerraTerm adapts WinC's tab dragging, terminal group layout, Windows Jump
 List and window control drawing for its CPUI workspace.
-No Winc editor, PTY helper or Microsoft binaries are bundled in the client.
+No Winc editor or Winc PTY helper is bundled in the client.
+
+The Windows installer includes the persistent ReConsole OpenConsole.exe
+built with openconsole-rs and Microsoft Terminal sources.
+See LICENSE-Microsoft-Terminal for the Microsoft copyright and MIT terms.
 
 CPUI
 Copyright 2026 Chenyme (https://github.com/chenyme) and DEEIX AI (https://deeix.com)

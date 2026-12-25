@@ -34,10 +34,10 @@ commands! {
     Palette, "workbench.action.showCommands", tr("Command palette"), Some(Shortcut::new('p').ctrl().shift());
     Tabs, "workbench.action.quickOpen", tr("Switch tab"), Some(Shortcut::new('p').ctrl());
     Sessions, "tterm.sessions", tr("ReConsole sessions"), Some(Shortcut::new('r').ctrl().shift());
+    Recent, "terraterm.recent", tr("Recent launches"), Some(Shortcut::new('h').ctrl().shift());
     Choose, "tterm.newLocalTab", tr("Choose a terminal"), Some(Shortcut::new('t').ctrl());
     OpenFolder, "workbench.action.files.openFolder", tr("Open folder…"), Some(Shortcut::new('o').ctrl().shift());
     NewTab, "workbench.action.newTab", tr("New default terminal"), None;
-    Temporary, "tterm.newTemporaryTab", tr("New temporary terminal"), None;
     Ssh, "tterm.newSshTab", tr("New SSH terminal"), None;
     QuickSsh, "tterm.tempSsh", tr("Quick SSH connection"), None;
     Serial, "tterm.newSerialTab", tr("New serial terminal"), None;

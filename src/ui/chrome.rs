@@ -9,17 +9,18 @@ pub(super) mod taskbar;
 use super::{
     SPLIT_PANES, Tab,
     kit::{self, CLEAR, white},
-    palette::{Action, Page},
+    palette::{Action, Page, flyout::Flyout},
     pane::render::TAB_FONT,
     theme::{
-        BAR_H, BAR_MARGIN, COMPACT_W, FS_BODY, FS_CAPTION, FS_MD, Skin, TAB_CHROME, TAB_CLOSE,
-        TAB_FADE, TAB_GAP, TAB_H, TAB_W_MAX, TAB_W_MIN, Tokens, WEIGHT_UI, WIN_BTN, WIN_BTN_GAP,
+        BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, FS_MD, Skin, TAB_CHROME, TAB_CLOSE, TAB_FADE,
+        TAB_GAP, TAB_H, TAB_W_MAX, TAB_W_MIN, Tokens, WEIGHT_UI, WIN_BTN, WIN_BTN_GAP,
     },
 };
 use crate::{
     i18n::tr,
     keymap::{ClickKey, Command, Keymap, TabClick},
     settings::Settings,
+    workspace::StopTarget,
 };
 use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Place, Rect, Style, Ui};
 use groups::{DropTarget, Groups};
@@ -29,10 +30,11 @@ use tabstrip::Strip;
 
 const OVERFLOW_W: f32 = COMPACT_W + 6.;
 const CLOSE_INSET: f32 = 6.;
+const BADGE_INSET: f32 = 10.;
 const CHOICE_GAP: f32 = 4.;
 const CONTROLS_W: f32 = 3. * WIN_BTN + 2. * WIN_BTN_GAP;
-// Three button pairs (commands/sessions, new/menu, find/settings), divider and controls.
-const FIXED_W: f32 = BAR_MARGIN + 6. * COMPACT_W + 9. + CONTROLS_W;
+// Sessions, new/menu/recent, find/settings, divider and controls.
+const FIXED_W: f32 = 6. * COMPACT_W + 9. + CONTROLS_W;
 
 fn strip_space(width: f32) -> f32 {
     let caption = (width * 0.15).clamp(84., 160.);
@@ -44,7 +46,7 @@ fn strip_space(width: f32) -> f32 {
 #[derive(Default)]
 pub(super) struct Chrome {
     strip: Strip,
-    close_press: Option<(Hit, Option<TabClick>)>,
+    button_press: Option<(Hit, Option<TabClick>)>,
     confirming: Option<usize>,
     divider: Option<usize>,
     last_frame: Duration,
@@ -53,6 +55,7 @@ pub(super) struct Chrome {
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Body(usize),
+    Badge(usize),
     Close(usize),
     Choice(usize, TabClick),
 }
@@ -60,23 +63,18 @@ enum Hit {
 impl Hit {
     fn index(self) -> usize {
         match self {
-            Self::Body(i) | Self::Close(i) | Self::Choice(i, _) => i,
+            Self::Body(i) | Self::Badge(i) | Self::Close(i) | Self::Choice(i, _) => i,
         }
     }
 
     // The same binding drives the hover preview and the action latched on press.
-    fn choice(self, input: &cpui::Input, keys: &Keymap) -> Option<TabClick> {
+    fn choice(self, key: ClickKey, keys: &Keymap, resident: bool) -> Option<TabClick> {
         match self {
-            Self::Body(_) => None,
+            Self::Body(_) | Self::Badge(_) => None,
             Self::Choice(_, TabClick::Detach) => Some(TabClick::Detach),
-            Self::Close(_) | Self::Choice(_, TabClick::Abort) => {
-                let key = click_key(input);
-                if key == ClickKey::UNBOUND && matches!(self, Self::Choice(..)) {
-                    Some(TabClick::Abort)
-                } else {
-                    keys.tab_click(key)
-                }
-            }
+            Self::Choice(_, TabClick::Abort) if key == ClickKey::UNBOUND => Some(TabClick::Abort),
+            Self::Choice(_, TabClick::Abort) => keys.tab_click(key),
+            Self::Close(_) => keys.tab_click(key).or(resident.then_some(TabClick::Detach)),
         }
     }
 }
@@ -146,12 +144,12 @@ impl Chrome {
     }
 
     pub fn captured(&self) -> bool {
-        self.strip.pressed() || self.close_press.is_some() || self.divider.is_some()
+        self.strip.pressed() || self.button_press.is_some() || self.divider.is_some()
     }
 
     pub fn cancel(&mut self) {
         self.strip.cancel();
-        self.close_press = None;
+        self.button_press = None;
         self.confirming = None;
         self.divider = None;
     }
@@ -174,6 +172,19 @@ impl Chrome {
         } else if button.contains(x, y) {
             return Some(Hit::Close(i));
         }
+        if self.confirming != Some(i) || width >= 100. {
+            let side = kit::tab_badge_size(i + 1);
+            if Rect::new(
+                left + BADGE_INSET - 3.,
+                (BAR_H - side) / 2. - 2.,
+                side + 5.,
+                side + 4.,
+            )
+            .contains(x, y)
+            {
+                return Some(Hit::Badge(i));
+            }
+        }
         Some(Hit::Body(i))
     }
 
@@ -187,7 +198,7 @@ impl Chrome {
         self.confirming = None;
         let mark = &tabs[i].mark;
         match choice {
-            Some(TabClick::Abort) => Some(Action::Stop(mark.clone())),
+            Some(TabClick::Abort) => Some(Action::Stop(StopTarget::Tab(mark.clone()))),
             Some(TabClick::Detach) => Some(Action::Detach(mark.name.clone())),
             None if inline => {
                 self.confirming = Some(i);
@@ -240,16 +251,27 @@ impl Chrome {
         if let Some(target) = hit {
             let i = target.index();
             if surface.middle_clicked() {
-                return self.close_tab(tabs, i, None, settings.inline_tab_confirm);
+                return self.close_tab(
+                    tabs,
+                    i,
+                    tabs[i].resident.then_some(TabClick::Detach),
+                    settings.inline_tab_confirm,
+                );
             }
             if surface.secondary_clicked() {
                 return Some(Action::Details(tabs[i].mark.name.clone()));
             }
             if input.pressed && (surface.pressed() || surface.clicked()) {
                 match target {
-                    Hit::Close(_) | Hit::Choice(..) => {
-                        self.close_press =
-                            Some((target, target.choice(input, &settings.keybindings)));
+                    Hit::Badge(_) | Hit::Close(_) | Hit::Choice(..) => {
+                        self.button_press = Some((
+                            target,
+                            target.choice(
+                                click_key(input),
+                                &settings.keybindings,
+                                tabs[i].resident,
+                            ),
+                        ));
                     }
                     Hit::Body(_) => {
                         if let Some(index) = self.strip.press(
@@ -270,10 +292,13 @@ impl Chrome {
             self.strip.update(point.0, point.1, dt);
         }
         if input.released
-            && let Some((pressed, choice)) = self.close_press.take()
+            && let Some((pressed, choice)) = self.button_press.take()
             && hit == Some(pressed)
             && surface.clicked()
         {
+            if let Hit::Badge(i) = pressed {
+                return Some(Action::ToggleResident(i));
+            }
             return self.close_tab(tabs, pressed.index(), choice, settings.inline_tab_confirm);
         }
         action
@@ -287,22 +312,32 @@ impl Chrome {
         keys: &Keymap,
         target: Hit,
     ) -> Option<TabClick> {
-        if let Some((pressed, choice)) = self.close_press {
+        if let Some((pressed, choice)) = self.button_press {
             return if pressed == target { choice } else { None };
         }
-        let choice = target.choice(ui.input(), keys);
+        let choice = target.choice(click_key(ui.input()), keys, tabs[target.index()].resident);
         if !self.captured() {
             match (target, choice) {
                 (_, Some(TabClick::Abort)) => ui.tooltip(surface, tr("Abort · End the process")),
                 (_, Some(TabClick::Detach)) => {
                     ui.tooltip(surface, tr("Detach · Keep running in the background"))
                 }
+                (Hit::Badge(i), _) => {
+                    ui.tooltip(
+                        surface,
+                        if tabs[i].resident {
+                            tr("Click to stop keeping this session in the background")
+                        } else {
+                            tr("Click to keep this session in the background")
+                        },
+                    );
+                }
                 (Hit::Body(i), _) => {
                     let tab = &tabs[i];
-                    let kind = if tab.temporary() {
-                        tr("Temporary session")
+                    let kind = if tab.resident {
+                        tr("Persistent session")
                     } else {
-                        tr("Session")
+                        tr("Unmarked session")
                     };
                     ui.tooltip(
                         surface,
@@ -362,6 +397,10 @@ impl Chrome {
                     .and_then(|(x, y)| self.hit((x - surface.rect().x, y - surface.rect().y)));
                 let preview = hover
                     .and_then(|hit| self.preview(ui, &surface, tabs, &settings.keybindings, hit));
+                let abort_held = enabled
+                    && !self.captured()
+                    && settings.keybindings.tab_click(click_key(ui.input()))
+                        == Some(TabClick::Abort);
                 let lifting = moving && !self.strip.outside();
                 // Paint the carried block last. Sliding neighbours never displace
                 // the row itself, even if there are no remaining neighbours.
@@ -412,13 +451,19 @@ impl Chrome {
                             .top((BAR_H - h) / 2.)
                             .size(w, h)
                             .items_center()
-                            .pl(10.)
+                            .pl(BADGE_INSET)
                             .pr(CLOSE_INSET)
                             .rounded(if cursor { t.radius_ctrl } else { 0. })
                             .bg(bg)
                             .children(|ui| {
                                 if !confirming || w >= 100. {
-                                    kit::tab_badge(ui, &t, i + 1, focused);
+                                    kit::tab_badge(
+                                        ui,
+                                        &t,
+                                        i + 1,
+                                        tab.resident,
+                                        hover == Some(Hit::Badge(i)),
+                                    );
                                 }
                                 ui.text(tab.label())
                                     .font(TAB_FONT)
@@ -457,7 +502,8 @@ impl Chrome {
                                 let right = if over_close {
                                     preview
                                 } else {
-                                    confirming.then_some(TabClick::Abort)
+                                    (confirming || tab.resident && (focused || over) && abort_held)
+                                        .then_some(TabClick::Abort)
                                 };
                                 // A detach shortcut on the red × needs only one unlink icon.
                                 let show_left = confirming && right != Some(TabClick::Detach);
@@ -485,7 +531,11 @@ impl Chrome {
                                         if (focused || over) && !moving {
                                             ui.canvas(10., 10.).pointer_events_none().paint(|p| {
                                                 p.icon(
-                                                    Icon::Close,
+                                                    if tab.resident {
+                                                        Icon::Unlink
+                                                    } else {
+                                                        Icon::Close
+                                                    },
                                                     Rect::new(0., 0., 10., 10.),
                                                     if over_close { t.text } else { t.chrome_text },
                                                 );
@@ -543,22 +593,13 @@ impl Chrome {
         active: Option<usize>,
         settings: &Settings,
         enabled: bool,
-        anchor: &mut Rect,
+        flyout: &mut Flyout,
     ) -> Option<Action> {
         let skin = settings.skin;
         let keys = &settings.keybindings;
         let t = &skin.tokens();
         caption(ui, t, |ui| {
             let mut action = None;
-            if kit::chrome_button(
-                ui,
-                t,
-                Icon::Prompt,
-                tr("Command palette"),
-                keys.label(Command::Palette),
-            ) {
-                action = Some(Action::Show(Page::Commands));
-            }
             if kit::chrome_button(
                 ui,
                 t,
@@ -583,30 +624,44 @@ impl Chrome {
             ) {
                 action = Some(Action::Default);
             }
-            let (_, menu) =
-                kit::interactive(ui, Style::column().size(COMPACT_W, BAR_H), |ui, over| {
-                    ui.row()
-                        .absolute()
-                        .inset(0.)
-                        .center()
-                        .bg(if over { t.chrome_hover } else { CLEAR })
-                        .children(|ui| {
-                            ui.icon(Icon::ChevronDown).size(12.).text_color(if over {
-                                t.accent
-                            } else {
-                                t.chrome_text
+            for (icon, tip, shortcut, anchor, target) in [
+                (
+                    Icon::ChevronDown,
+                    tr("Choose a terminal"),
+                    keys.label(Command::Choose),
+                    &mut flyout.anchor,
+                    Action::Flyout,
+                ),
+                (
+                    Icon::History,
+                    Command::Recent.label(),
+                    keys.label(Command::Recent),
+                    &mut flyout.recent_anchor,
+                    Action::Show(Page::Recent),
+                ),
+            ] {
+                let (_, hit) = kit::interactive_keyed(
+                    ui,
+                    tip,
+                    Style::column().size(COMPACT_W, BAR_H),
+                    |ui, over| {
+                        ui.row()
+                            .absolute()
+                            .inset(0.)
+                            .center()
+                            .bg(if over { t.chrome_hover } else { CLEAR })
+                            .children(|ui| {
+                                ui.icon(icon)
+                                    .size(if icon == Icon::ChevronDown { 12. } else { 15. })
+                                    .text_color(if over { t.accent } else { t.chrome_text });
                             });
-                        });
-                });
-            kit::shortcut_tip(
-                ui,
-                &menu,
-                tr("Choose a terminal"),
-                keys.label(Command::Choose),
-            );
-            *anchor = menu.rect();
-            if menu.clicked() {
-                action = Some(Action::Flyout);
+                    },
+                );
+                kit::shortcut_tip(ui, &hit, tip, shortcut);
+                *anchor = hit.rect();
+                if hit.clicked() {
+                    action = Some(target);
+                }
             }
             ui.row().w_fill().h(BAR_H).children(|_| {});
             if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
@@ -809,7 +864,6 @@ fn caption<R>(ui: &mut Ui<'_>, t: &Tokens, content: impl FnOnce(&mut Ui<'_>) -> 
     ui.row()
         .w_fill()
         .h(BAR_H)
-        .pl(BAR_MARGIN)
         .bg(t.tab_bar)
         .items_center()
         .drag_window()
@@ -828,7 +882,7 @@ pub(super) fn settings_bar(ui: &mut Ui<'_>, skin: Skin) {
         ui.row()
             .w_fill()
             .items_center()
-            .pl(6.)
+            .pl(12.)
             .gap(8.)
             .children(|ui| {
                 ui.canvas(15., 15.).pointer_events_none().paint(|p| {
@@ -906,6 +960,27 @@ fn window_controls(ui: &mut Ui<'_>, t: &Tokens) -> bool {
             }
             close
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persistent_close_detaches_unless_abort_is_explicit() {
+        let mut keys = Keymap::default();
+        let close = Hit::Close(0);
+        let alt = ClickKey::new(false, true, false);
+        assert_eq!(close.choice(ClickKey::UNBOUND, &keys, false), None);
+        assert_eq!(
+            close.choice(ClickKey::UNBOUND, &keys, true),
+            Some(TabClick::Detach)
+        );
+        assert_eq!(close.choice(alt, &keys, true), Some(TabClick::Abort));
+        assert_eq!(Hit::Badge(0).choice(alt, &keys, true), None);
+        keys.set_click(TabClick::Abort, ClickKey::UNBOUND).unwrap();
+        assert_eq!(close.choice(alt, &keys, true), Some(TabClick::Detach));
+    }
 }
 
 pub fn home(ui: &mut Ui<'_>) {

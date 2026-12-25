@@ -16,7 +16,14 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 
 ## 快速开始
 
-当前版本面向 **Windows x64**，从源码构建。需要 Git、Rust stable（MSVC 工具链）和 Visual Studio 的「使用 C++ 的桌面开发」组件。以下命令在 PowerShell 中运行。
+下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装程序仅为当前用户安装，已包含串口助手和持久版 `OpenConsole.exe`，无需另装 ReConsole 或 `conpty.dll`。
+
+升级或卸载前请先结束仍在运行的会话，包括已分离的后台会话。卸载会保留设置和会话数据。
+
+<details>
+<summary>从源码构建</summary>
+
+需要 Git、Rust stable（MSVC 工具链）和 Visual Studio 的「使用 C++ 的桌面开发」组件。以下命令在 PowerShell 中运行。
 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
@@ -24,29 +31,13 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-Cargo 会获取固定版本的 ReConsole SDK，但**不会构建终端宿主**。将 ReConsole 提供的持久版 `OpenConsole.exe` 和 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe`、`terraterm-serial.exe` 同目录。不要使用 Windows 系统自带的同名文件，也不要替换系统文件。
-
-<details>
-<summary>还没有 OpenConsole.exe？从 ReConsole 获取</summary>
-
-如果已安装并登录 [GitHub CLI](https://cli.github.com/)，可以从 [ReConsole 的 Windows 构建](https://github.com/rede97/ReConsole/actions/runs/51327690529) 下载 x64 便携包，校验后只解出宿主和许可：
-
-```powershell
-gh run download 51327690529 -R rede97/ReConsole -n windows-x64 -D target\reconsole
-$zip = 'target\reconsole\reconsole-windows-x64.zip'
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'E3D37E32452C09D0AED0A9D32BC66A9617E3520F0B83ACBC232C5761E3F7048E') {
-    throw 'ReConsole 便携包校验失败'
-}
-tar.exe -xf $zip -C target\debug OpenConsole.exe LICENSE-Microsoft-Terminal
-```
-
-Actions 构建产物有保留期限。如果链接已过期，可从 [ReConsole Releases](https://github.com/rede97/ReConsole/releases) 获取匹配架构的完整便携包，或按 [Windows 宿主构建说明](https://github.com/rede97/ReConsole/tree/6126245e4bfa84cc4566eb6ff5052e6c61308f7a/hosts/reconsole-tty-windows) 从源码构建。
-
-</details>
+Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**。从 `%LOCALAPPDATA%\Programs\TerraTerm` 复制 `OpenConsole.exe` 和 `LICENSE-Microsoft-Terminal` 到 `target\debug\`，与 `terraterm.exe`、`terraterm-serial.exe` 同目录。也可参照 [Windows 工作流](.github/workflows/windows.yml) 从源码构建持久宿主。不要使用 Windows 系统自带的同名文件，也不要替换系统文件。
 
 ```powershell
 .\target\debug\terraterm.exe
 ```
+
+</details>
 
 首次启动默认打开命令提示符。点顶栏 `+` 新建默认终端，点旁边的下拉箭头选择其他 Shell、SSH 或串口。按 `Ctrl+,` 可以修改默认终端。
 
@@ -54,20 +45,28 @@ Actions 构建产物有保留期限。如果链接已过期，可从 [ReConsole 
 
 在新建标签的下拉菜单中点「新建配置…」，或进入「设置 → 配置」，两处使用同一个编辑器。只需填写名称和命令，例如名称和命令都填 `omp`。工作目录在启动时选择，不保存在自定义配置中。也可以先复制自动发现的配置再编辑。
 
-点「打开文件夹…」（`Ctrl+Shift+O`），选择目录，再选择本地终端配置。下次在下拉菜单中点最近的文件夹可沿用上次的配置，点右侧 `>` 可换用其他配置或从历史中移除该目录。旧版自定义配置里的工作目录会迁移到此列表。
+点击本地 Shell 右侧的文件夹图标，或在 `Ctrl+T` 面板选中 Shell 后按 `Ctrl+Enter`，在 Windows 资源管理器式对话框中通过侧栏、地址栏或搜索选择目录并启动。点击名称仍按原方式启动。也可以用「打开文件夹…」（`Ctrl+Shift+O`），先选目录再选配置。
 
-右键点击 Windows 任务栏图标，可在新窗口重新打开 `reconsole - omp` 这样的组合。快捷方式按名称查找最新配置，不保存命令行。需要 Windows 允许在跳转列表中显示最近打开的项目。
+顶栏最左侧的「ReConsole 会话」上半部分是运行中的会话，可切换标签或重连后台进程；下半部分是启动历史。下拉箭头右侧的「最近启动」只打开历史。用 `Ctrl+Shift+P` 打开命令面板。三个面板都可输入搜索、用 `↑`/`↓` 选择、`Enter` 打开、`Esc` 退出。
+
+选中当前窗口或已分离的运行中会话，按 `Del` 将该行标红，再按一次 `Del` 才会终止进程。`Esc`、改变选择或修改搜索会取消确认。其他窗口占用的会话不能在这里终止。
+
+选择历史记录会在原目录用原命令**新开实例**。点 `>` 或按 `Tab` 在同一目录换用其他 Shell，`Esc` 返回原列表。点 `×` 或按 `Del` 移除一条记录，按 `Ctrl+Shift+Delete` 后按 `Enter` 确认清空。`F5` 刷新列表。移除历史不会停止进程。旧版 TerraTerm 自动命名的注册在确认退出后才回收。
+
+相同初始目录和完整命令参数只保留一项。编辑配置不会改写历史命令。启动历史与常驻状态相互独立：`-- PROGRAM`、未保存配置的试运行、SSH 和串口连接不更新此列表。Windows 任务栏跳转列表使用 `--recent ID`，不传递命令行。旧版 TerraTerm 历史文件保留原样，不自动导入。
 
 ## 会话与标签
 
-想试试持久会话？在默认命令提示符里执行 `set TERRA_DEMO=hello`，直接关闭**窗口**，再打开 TerraTerm，执行 `echo %TERRA_DEMO%`。如果看到 `hello`，就连回了刚才的进程。
+所有新终端都使用 ReConsole，默认未标记。点击**标签数字**设为常驻，方框会变成左上带白色太阳的灰蓝色地球。再点一次取消常驻。切换状态不会重启进程或改变启动历史。
+
+在命令提示符里执行 `set TERRA_DEMO=hello`，点数字设为常驻，关闭**窗口**，再打开 TerraTerm，执行 `echo %TERRA_DEMO%`。如果看到 `hello`，就连回了刚才的进程。
 
 | 操作 | 进程 | 下次启动 |
 | --- | --- | --- |
-| 关闭窗口，保留普通标签 | 留在后台 | 默认自动重连，并恢复标签顺序和活动标签 |
-| 按 `Ctrl+]` 或选择「分离」 | 留在后台 | 不自动打开，可从会话列表手动重连 |
-| 点标签 `×`，选择「终止」 | 终止 | 不恢复 |
-| 关闭含临时标签的窗口 | 询问是终止临时会话还是全部分离 | 临时标签不自动恢复 |
+| 关闭只有常驻标签的窗口 | 留在后台 | 默认自动重连，并恢复标签顺序和活动标签 |
+| 关闭含未标记标签的窗口 | 「终止未标记会话」只结束未标记的进程；「全部分离」将所有会话设为常驻 | 默认重连保留下来的会话 |
+| 点击常驻标签的断链图标、按 `Ctrl+]` 或选择「分离」 | 自动设为常驻，移除标签 | 从会话列表手动重连 |
+| 按住 `Alt`，断链变为红色 `×` 后点击，或选择「终止」 | 终止 | 不恢复 |
 
 自动重连可以在「设置 → 通用」关闭。它只连接仍在运行、身份匹配且未被其他窗口占用的会话，不重新执行已退出的命令，也不能让进程跨系统重启存活。
 
@@ -103,7 +102,8 @@ Actions 构建产物有保留期限。如果链接已过期，可从 [ReConsole 
 | `Ctrl+T` | 选择新终端类型 |
 | `Ctrl+Shift+O` | 选择文件夹及终端配置 |
 | `Ctrl+P` / `Ctrl+Tab` | 按名称或序号切换标签 / 切回最近使用的标签 |
-| `Ctrl+Shift+R` | 查看和重连 ReConsole 会话 |
+| `Ctrl+Shift+R` | 运行中的会话和启动历史 |
+| `Ctrl+Shift+H` | 最近启动 |
 | `Ctrl+Shift+F` | 查找终端内容 |
 | `Ctrl+W` / `Ctrl+]` | 选择终止或分离 / 直接分离 |
 | `Ctrl+,` | 打开独立设置窗口 |
@@ -124,7 +124,7 @@ Actions 构建产物有保留期限。如果链接已过期，可从 [ReConsole 
 .\terraterm.exe --ssh user@example.com
 ```
 
-`-- PROGRAM ...` 和 `--ssh` 创建临时标签。临时只表示不自动恢复，**不表示不留记录**。ReConsole 会保存启动参数，请勿把密码、令牌或私钥内容写入命令行。SSH 认证交给 OpenSSH 处理。
+`-- PROGRAM ...` 和 `--ssh` 打开的标签也可随时设为常驻。ReConsole 会保存启动参数，请勿把密码、令牌或私钥内容写入命令行。SSH 认证交给 OpenSSH 处理。
 
 设置与窗口布局保存在 `%LOCALAPPDATA%\TerraTerm\`。界面中的更新选项尚未启用。
 
@@ -136,7 +136,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-运行 Release 版本时，同样把持久宿主和许可放入 `target\release\`。制作 x64 便携包时，在 Git Bash 中使用 [打包脚本](tools/package.sh)，传入来自可信构建的**独立宿主包** `reconsole-tty-windows-x64.zip` 及其 SHA-256，而不是上面提到的完整便携包。产物位于 `target/dist/`。
+运行 Release 版本时，把相同的运行文件放入 `target\release\`。在 Git Bash 中执行 `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer`，传入可信的独立宿主包及其 SHA-256，即可生成安装包。脚本会下载并校验固定版本的便携 Inno Setup 编译器。省略 `--installer` 则生成便携 ZIP。产物位于 `target/dist/`。
 
 ### 发布前终端测试（按需运行）
 
@@ -149,7 +149,7 @@ bun tools/terminal/check.js --system
 cargo test --locked --lib terminal_taskbar_feedback -- --ignored
 ```
 
-默认测试 `target\release\terraterm.exe`，可加 `--debug` 或 `--exe "路径\terraterm.exe"` 指定其他版本。自动检查时请保持测试窗口可见、无遮挡。脚本通过 OpenConsole 在独立实例的临时标签中运行，检查窗口标题、标签进度条的颜色和长度、状态清除及 gostty 画面变化。Rust 检查验证任务栏状态和闪烁请求，不读取 Explorer 的实际画面。
+默认测试 `target\release\terraterm.exe`，可加 `--debug` 或 `--exe "路径\terraterm.exe"` 指定其他版本。自动检查时请保持测试窗口可见、无遮挡。脚本通过 OpenConsole 在独立实例中运行，检查窗口标题、标签进度条的颜色和长度、状态清除及 gostty 画面变化。Rust 检查验证任务栏状态和闪烁请求，不读取 Explorer 的实际画面。
 
 `--visual` 用于目视检查。切换到英文输入，按 `A` 播放 gostty，`空格` 暂停或继续，`N` 下一项，`R` 重播，`Q` 退出。`0`–`7` 依次停在空闲、进度、错误、忙碌、暂停、成功、失败、无退出码结束。让它自动播放并切换到其他窗口，观察任务栏闪烁。
 

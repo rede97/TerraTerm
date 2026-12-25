@@ -108,7 +108,7 @@ function bar(hwnd) {
     let best = { color: "clear", width: 0 };
     for (let y = Math.floor(26 * scale); y < h; y++) {
       let last, run = 0;
-      for (let x = Math.floor(66 * scale); x < Math.min(w, 260 * scale); x++) {
+      for (let x = Math.floor(30 * scale); x < Math.min(w, 224 * scale); x++) {
         const p = pixel(x, y);
         const r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
         const color = g > r + 60 && g > b + 40 ? "green" : r > g + 90 ? "red" :
@@ -176,7 +176,7 @@ function tabInk() {
     // Exclude the number badge, close control and animated progress stripe.
     let hash = 0;
     for (let y = Math.ceil(6 * scale); y < 25 * scale; y++) {
-      for (let x = Math.ceil(96 * scale); x < Math.min(w, 211 * scale); x++) {
+      for (let x = Math.ceil(60 * scale); x < Math.min(w, 175 * scale); x++) {
         hash = Math.imul(hash, 31) + pixel(x, y) | 0;
       }
     }
@@ -247,7 +247,7 @@ try {
       console.log("Use English input: Space pause/play · N next · R restart · A gostty · T title · 0–7 hold state · Q quit");
       console.log("Switch to another window to observe Explorer's progress and attention flashes.");
     }
-    await until("console startup", () => title(hwnd).includes(` / terra-tmp-`), 10000);
+    await until("console startup", () => title(hwnd).includes(` ·  ${instance} / `), 10000);
     while (app.exitCode === null && !title(hwnd).startsWith("TerraTerm · ReConsole /")) await Bun.sleep(200);
   } else {
     await check();
@@ -258,7 +258,7 @@ try {
   else writeFileSync(control, "q");
   try {
     if (hwnd && app.exitCode === null) {
-      await until("temporary tab exit", () => title(hwnd).startsWith("TerraTerm · ReConsole /"));
+      await until("session exit", () => title(hwnd).startsWith("TerraTerm · ReConsole /"));
       win.PostMessageW(hwnd, 0x10 /* WM_CLOSE */, 0n, 0n);
     }
     const timeout = setTimeout(() => app.kill(), 3000);

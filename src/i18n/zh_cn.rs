@@ -9,13 +9,19 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Maximize or restore" => "最大化或还原",
         "Close window" => "关闭窗口",
         "Close tab" => "关闭标签",
-        "Temporary session" => "临时会话",
+        "Persistent session" => "常驻会话",
+        "Unmarked session" => "未标记会话",
+        "Click to keep this session in the background" => "点击设为常驻，关闭窗口后继续运行",
+        "Click to stop keeping this session in the background" => {
+            "点击取消常驻，关闭窗口时询问是否保留"
+        }
         "New default terminal" => "新建默认终端",
 
         "Settings" => "设置",
         "Close tab?" => "关闭标签？",
         "Close window?" => "关闭窗口？",
         "Abort" => "终止",
+        "Press Del again to end" => "再按一次 Del 终止会话",
         "Click ×" => "点击 ×",
         "Abort · End the process" => "终止 · 结束进程",
         "Detach · Keep running in the background" => "分离 · 保持后台运行",
@@ -23,13 +29,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "分离会保留后台进程，可从会话列表手动重连。"
         }
         "Ending the process discards unsaved work." => "终止会结束进程，未保存的工作将丢失。",
-        "Regular sessions will detach. Temporary sessions won’t reopen automatically. End them now?" => {
-            "普通会话将分离。临时会话不会自动恢复，是否终止？"
+        "Persistent sessions will keep running. End unmarked sessions or keep them all in the background?" => {
+            "常驻会话会继续在后台运行。要终止未标记的会话，还是将它们也设为常驻并分离？"
         }
         "Detach all" => "全部分离",
-        "End temporary sessions" => "终止临时会话",
-        "New temporary terminal" => "新建临时终端",
-        "Temporary · no auto-restore" => "临时会话 · 不自动恢复",
+        "End unmarked" => "终止未标记会话",
         "Detached · reconnect from Sessions" => "已分离 · 可从会话列表重连",
 
         // ---- Activity. ----
@@ -65,10 +69,19 @@ pub(super) fn translate(text: &'static str) -> &'static str {
 
         "Serial" => "串口",
         "Open folder…" => "打开文件夹…",
-        "Recent folders" => "最近的文件夹",
+        "Recent launches" => "最近启动",
+        "Running sessions" => "运行中",
+        "Launch history" => "启动历史",
+        "Search running sessions and history…" => "搜索运行中的会话和启动历史…",
+        "Search launch history…" => "搜索启动历史…",
+        "No recent local launches" => "暂无本地启动历史",
+        "Choose a folder for this shell" => "选择工作目录并启动此终端",
+        "Could not open the folder picker" => "无法打开目录选择器",
+        "Remove from history" => "从历史中移除",
+        "Clear history" => "清空历史",
+        "Confirm clear" => "确认清空",
         "Open with profile…" => "选择终端配置…",
         "Open with profile" => "选择终端配置",
-        "Remove from recent folders" => "从最近的文件夹中移除",
         "Folder not found" => "找不到文件夹",
         "Profile not found" => "找不到终端配置",
         "Quick connect…" => "临时连接…",
@@ -91,7 +104,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "New SSH terminal" => "新建 SSH 终端",
         "New serial terminal" => "新建串口终端",
         "Session details" => "会话详情",
-        "Remove the exited session?" => "移除已退出的会话？",
         "Detach the current tab" => "分离当前标签",
         "Find in the terminal" => "查找终端内容",
         "Toggle full screen" => "切换全屏",
@@ -102,7 +114,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Window" => "窗口",
         "Type a command…" => "输入命令…",
         "Search names or commands…" => "搜索名称或命令…",
-        "Search sessions…" => "搜索会话…",
         "Search terminals…" => "搜索终端…",
         "Search hosts…" => "搜索主机…",
         "Jump to a tab — its number or name" => "跳转到标签 — 序号或名称",
@@ -110,8 +121,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Switch" => "切换",
         "Reconnect" => "重连",
         "In use" => "已占用",
-        "Unavailable" => "不可用",
-        "Exited · remove" => "已退出 · 移除",
         "New profile" => "新建配置",
         "Edit profile" => "编辑配置",
         "Discovered profiles" => "自动发现的配置",
@@ -132,9 +141,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "由 Windows OpenSSH 处理主机密钥验证和登录。"
         }
         "The session was disconnected" => "会话已断开",
-        "Deletes the registry record and its credentials. Only a session confirmed exited can be removed." => {
-            "删除注册记录和对应凭据。仅能移除已确认退出的会话。"
-        }
         "Device" => "设备",
         "Choose a device" => "选择设备",
         "Mode" => "模式",
@@ -158,7 +164,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Close…" => "关闭…",
         "Detach" => "分离",
         "Cancel" => "取消",
-        "Confirm removal" => "确认移除",
 
         // ---- Font picker. ----
         "Font settings" => "字体设置",
@@ -261,8 +266,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Click × to show Detach and Abort on the tab instead of opening a dialog." => {
             "点击 × 后，直接在标签上显示「分离」和「终止」，不再弹窗。"
         }
-        "Only regular tabs left open when you close the window reconnect. Temporary and manually detached tabs are excluded." => {
-            "仅重连关闭窗口时仍打开的普通标签。临时标签和手动分离的标签不会重连。"
+        "Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions." => {
+            "重连关闭窗口时仍打开的常驻标签。点击标签数字可切换常驻状态。手动分离的会话可从会话列表重连。"
         }
         "New session history" => "新会话历史",
         "How much scrollback each new session keeps, in MiB." => {

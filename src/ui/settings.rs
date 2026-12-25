@@ -214,7 +214,7 @@ impl Setting {
         Some(match self {
             Self::Language => tr("The language of the interface and of these settings."),
             Self::Restore => {
-                tr("Only regular tabs left open when you close the window reconnect. Temporary and manually detached tabs are excluded.")
+                tr("Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions.")
             }
             Self::InlineTabConfirm => tr("Click × to show Detach and Abort on the tab instead of opening a dialog."),
             Self::History => tr("How much scrollback each new session keeps, in MiB."),
