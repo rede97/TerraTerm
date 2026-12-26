@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pairing on this computer, independent of the selected tab or remote host.
+//! Local owner controls for the current namespace, never the selected remote tab.
 mod host;
+mod service;
 
-use super::{ButtonKind, FS_BODY, FS_CAPTION, FS_LABEL, Icon, Tokens, Ui, WEIGHT_TITLE, kit, tr};
+use super::{
+    kit::{self, ButtonKind},
+    theme::{FS_BODY, FS_CAPTION, FS_LABEL, Tokens, WEIGHT_TITLE},
+};
+use crate::i18n::tr;
+use cpui::{IconName as Icon, Ui};
 use host::{Device, Grant, Offer, Request, Role, Snapshot};
+use service::Confirm;
 use std::{
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
+struct Pending {
+    rx: Receiver<host::Result<Snapshot>>,
+    changing: bool,
+}
+
 pub(super) struct Panel {
     instance: String,
     state: Option<Snapshot>,
-    pending: Option<Receiver<host::Result<Snapshot>>>,
+    pending: Option<Pending>,
     refresh: Instant,
     error: Option<&'static str>,
     form: Form,
@@ -26,14 +38,10 @@ enum Method {
     Qr,
 }
 
-enum Confirm {
-    Stop(u32),
-    Revoke(Device),
-}
-
 #[derive(Default)]
 struct Form {
     allow_ssh: bool,
+    pairing_open: bool,
     method: Method,
     copied_until: Option<Instant>,
     confirm: Option<Confirm>,
@@ -61,9 +69,15 @@ impl Panel {
         }
     }
 
+    fn busy(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.changing || self.state.is_none())
+    }
+
     fn receive(&mut self) {
-        let Some(rx) = &self.pending else { return };
-        let result = match rx.try_recv() {
+        let Some(pending) = &self.pending else { return };
+        let result = match pending.rx.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
                 Err(tr("Cannot start a ReConsole worker. Try again."))
@@ -98,40 +112,85 @@ impl Panel {
         }
     }
 
-    fn submit(&mut self, ui: &mut Ui<'_>, request: Request) {
+    fn submit(&mut self, ui: &mut Ui<'_>, request: Request, management: bool) {
         self.error = None;
         self.form.confirm = None;
-        let service = self.state.as_ref().and_then(|s| s.service);
+        let expected = self
+            .state
+            .as_ref()
+            .map(|s| (s.service, s.policy))
+            .unwrap_or_default();
+        if matches!(request, Request::Cancel(_) | Request::Approve(_)) {
+            self.form.pairing_open = false;
+        }
         if matches!(request, Request::Cancel(_))
             && let Some(state) = &mut self.state
         {
             state.offer = None;
         }
-        match host::submit(self.instance.clone(), service, request, ui.waker()) {
-            Ok(rx) => self.pending = Some(rx),
+        // A click supersedes an in-flight read, never a mutation. The worker
+        // rechecks the exact state the user saw before applying the change.
+        let changing = !matches!(request, Request::Refresh);
+        self.pending = None;
+        match host::submit(
+            self.instance.clone(),
+            expected,
+            management,
+            request,
+            ui.waker(),
+        ) {
+            Ok(rx) => self.pending = Some(Pending { rx, changing }),
             Err(message) => self.error = Some(message),
         }
         ui.request_repaint();
     }
 
-    pub(super) fn cancel_confirmation(&mut self) -> bool {
-        self.form.confirm.take().is_some()
+    fn refresh_due(&mut self, ui: &mut Ui<'_>, management: bool) -> Option<Request> {
+        if self.form.confirm.is_some() {
+            return None;
+        }
+        self.receive();
+        let now = Instant::now();
+        if let Some(state) = &mut self.state
+            && state
+                .offer
+                .as_ref()
+                .is_some_and(|offer| now >= offer.expires)
+        {
+            state.offer = None;
+            self.refresh = now;
+        }
+        if self.pending.is_some() || self.error.is_some() {
+            return None;
+        }
+        let Some(state) = &self.state else {
+            return Some(Request::Refresh);
+        };
+        if !management
+            && state.access.pair_id.is_none()
+            && state.service.is_some_and(|s| s.allow_ssh)
+        {
+            return None;
+        }
+        let due = if state.access.pair_id.is_some() {
+            self.refresh
+        } else {
+            self.refresh + Duration::from_secs(3)
+        };
+        if now >= due {
+            Some(Request::Refresh)
+        } else {
+            ui.request_repaint_after(due - now);
+            None
+        }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens) {
-        self.receive();
-        // Confirmations size to their contents, independent of the device list
-        // and its scroll offset. Do not refresh the target during confirmation.
-        if self.form.confirm.is_some() {
-            if let Some(request) = ui.key("confirm", |ui| {
-                self.form.confirmation(ui, t, &self.instance)
-            }) {
-                self.submit(ui, request);
-            }
-            return;
-        }
-        let busy = self.pending.is_some();
-        let mut request = None;
+    /// The sidebar key is a pairing shortcut. Lifecycle and access management
+    /// belong to Settings, even when pairing is not currently available.
+    pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens) -> bool {
+        let mut request = self.refresh_due(ui, false);
+        let busy = self.busy();
+        let mut settings = false;
         ui.row()
             .w_fill()
             .px(14.)
@@ -155,8 +214,30 @@ impl Panel {
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                 }
-                if kit::square_button(ui, t, Icon::Refresh, 26., tr("Refresh"), busy) {
+                if kit::square_button(
+                    ui,
+                    t,
+                    Icon::Refresh,
+                    26.,
+                    tr("Refresh"),
+                    self.pending.is_some(),
+                ) {
                     request = Some(Request::Refresh);
+                }
+                if self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.service)
+                    .is_some_and(|s| s.allow_ssh)
+                {
+                    settings = kit::square_button(
+                        ui,
+                        t,
+                        Icon::Settings,
+                        26.,
+                        tr("Service settings"),
+                        busy,
+                    );
                 }
                 kit::kbd(ui, t, "Esc", None, false);
             });
@@ -169,50 +250,33 @@ impl Panel {
                 .text_size(FS_LABEL)
                 .text_color(t.bad);
         }
-        if let Some(state) = &mut self.state {
-            let now = Instant::now();
-            if state
-                .offer
-                .as_ref()
-                .is_some_and(|offer| now >= offer.expires)
-            {
-                state.offer = None;
-                self.refresh = now;
-                if !busy {
-                    request = Some(Request::Refresh);
-                }
-            }
-            let pairing = state.access.pair_id.is_some();
-            if pairing && !busy {
-                if now >= self.refresh {
-                    request = Some(Request::Refresh);
-                } else {
-                    ui.request_repaint_after(self.refresh - now);
-                }
-            }
+        if let Some(state) = &self.state {
             let available = (ui.window_size().1 - 166.).max(120.);
-            let page = (
-                state.service.is_some(),
-                pairing,
-                state.access.pending.is_some(),
-            );
-            ui.key(page, |ui| {
-                ui.scroll().w_fill().max_h(available).children(|ui| {
-                    ui.column().w_fill().px(16.).py(12.).gap(9.).children(|ui| {
-                        if let Some(action) = self.form.body(ui, t, state, busy) {
+            ui.scroll().w_fill().max_h(available).children(|ui| {
+                ui.column().w_fill().px(16.).py(12.).gap(9.).children(|ui| {
+                    if state.service.is_some_and(|s| s.allow_ssh) {
+                        if let Some(action) = self.form.pairing(ui, t, state, busy) {
                             request = Some(action);
                         }
-                    });
+                    } else {
+                        note(ui, t, if state.service.is_none() {
+                            tr("To pair, turn on Allow SSH and start the service in Settings.")
+                        } else {
+                            tr("SSH is off. Turn on Allow SSH in Settings and restart the service to pair.")
+                        }, false);
+                        ui.row().w_fill().justify_end().children(|ui| {
+                            settings = kit::button(ui, t, tr("Service settings"), ButtonKind::Primary, 0., Some(Icon::Settings), busy);
+                        });
+                    }
                 });
             });
-        } else if self.error.is_none() && !busy {
-            request = Some(Request::Refresh);
         }
-        if self.form.confirm.is_none()
-            && let Some(request) = request
+        if let Some(request) = request
+            && !settings
         {
-            self.submit(ui, request);
+            self.submit(ui, request, false);
         }
+        settings
     }
 }
 
@@ -262,159 +326,6 @@ fn identity(ui: &mut Ui<'_>, t: &Tokens, device: &Device) {
 }
 
 impl Form {
-    fn body(
-        &mut self,
-        ui: &mut Ui<'_>,
-        t: &Tokens,
-        state: &Snapshot,
-        busy: bool,
-    ) -> Option<Request> {
-        let mut action = None;
-        let Some(service) = state.service else {
-            ui.row().w_fill().items_center().gap(9.).children(|ui| {
-                ui.text(tr("Service stopped"))
-                    .text_size(FS_BODY)
-                    .text_color(t.warn);
-                ui.spacer();
-                ui.text(tr("Allow SSH"))
-                    .text_size(FS_LABEL)
-                    .text_color(t.text);
-                kit::switch(ui, t, &mut self.allow_ssh, "allow-ssh");
-                if kit::button(
-                    ui,
-                    t,
-                    tr("Start service"),
-                    ButtonKind::Primary,
-                    0.,
-                    None,
-                    busy,
-                ) {
-                    action = Some(Request::Start(self.allow_ssh));
-                }
-            });
-            note(
-                ui,
-                t,
-                tr(
-                    "Start the service to manage devices. This manual start does not change sign-in or on-demand settings.",
-                ),
-                false,
-            );
-            prerequisite(ui, t);
-            return action;
-        };
-        ui.row().w_fill().items_center().gap(8.).children(|ui| {
-            ui.text(tr("Running")).text_size(FS_BODY).text_color(t.ok);
-            ui.text(format_args!("PID {}", service.pid))
-                .mono()
-                .text_size(FS_LABEL)
-                .text_color(t.muted);
-            kit::divider(ui, t);
-            ui.text(if service.allow_ssh {
-                tr("SSH allowed")
-            } else {
-                tr("SSH off")
-            })
-            .text_size(FS_LABEL)
-            .text_color(if service.allow_ssh { t.ok } else { t.muted });
-            ui.spacer();
-            if kit::button(
-                ui,
-                t,
-                tr("Stop service"),
-                ButtonKind::Danger,
-                0.,
-                None,
-                busy,
-            ) {
-                self.confirm = Some(Confirm::Stop(service.pid));
-                ui.request_repaint();
-            }
-        });
-        if !service.allow_ssh {
-            note(
-                ui,
-                t,
-                tr("To pair, stop this service, then turn on Allow SSH and start it again."),
-                false,
-            );
-        }
-        if service.allow_ssh {
-            kit::hairline(ui, t);
-            action = if let (Some(device), Some(id)) = (&state.access.pending, state.access.pair_id)
-            {
-                ui.key(&device.fingerprint, |ui| approval(ui, t, device, id, busy))
-            } else {
-                self.pairing(ui, t, state, busy)
-            };
-        } else {
-            prerequisite(ui, t);
-        }
-        kit::hairline(ui, t);
-        kit::group_title(ui, tr("Paired devices"), t.muted);
-        if state.access.devices.is_empty() {
-            note(ui, t, tr("No paired devices."), false);
-        }
-        for device in &state.access.devices {
-            ui.key(&device.name, |ui| {
-                ui.column().w_fill().gap(3.).children(|ui| {
-                    identity(ui, t, device);
-                    ui.row().w_fill().justify_end().children(|ui| {
-                        if kit::button(ui, t, tr("Revoke"), ButtonKind::Danger, 0., None, busy) {
-                            self.confirm = Some(Confirm::Revoke(device.clone()));
-                            ui.request_repaint();
-                        }
-                    });
-                });
-                kit::hairline(ui, t);
-            });
-        }
-        action
-    }
-
-    fn confirmation(&mut self, ui: &mut Ui<'_>, t: &Tokens, instance: &str) -> Option<Request> {
-        let confirm = self.confirm.as_ref()?;
-        let (title, label) = match confirm {
-            Confirm::Stop(_) => (tr("Stop service?"), tr("Confirm stop")),
-            Confirm::Revoke(_) => (tr("Revoke device access?"), tr("Confirm revocation")),
-        };
-        kit::dialog_header(ui, t, title, None);
-        ui.column().w_fill().px(20.).py(14.).gap(8.).children(|ui| {
-            match confirm {
-                Confirm::Stop(pid) => {
-                    ui.row().w_fill().items_center().gap(8.).children(|ui| {
-                        ui.icon(Icon::Server).size(16.).text_color(t.muted);
-                        let name = ui.text(format_args!("ReConsole / {instance}"))
-                            .w_fill().truncate().text_size(FS_BODY)
-                            .font_weight(WEIGHT_TITLE).text_color(t.text).response();
-                        ui.tooltip(&name, instance);
-                        ui.text(format_args!("PID {pid}")).mono().text_size(FS_LABEL).text_color(t.muted);
-                    });
-                    note(ui, t, tr("Connected clients will be disconnected and the current invite will expire."), true);
-                    note(ui, t, tr("Terminal sessions will keep running. You can reconnect after restarting the service."), false);
-                }
-                Confirm::Revoke(device) => {
-                    identity(ui, t, device);
-                    note(ui, t, tr("This device will disconnect and must pair again. Its sessions keep running."), true);
-                }
-            }
-        });
-        let mut result = None;
-        kit::dialog_footer(ui, t, |ui| {
-            if kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false) {
-                self.confirm = None;
-                ui.request_repaint();
-            }
-            if kit::button(ui, t, label, ButtonKind::DangerFill, 88., None, false) {
-                result = self.confirm.take().map(|confirm| match confirm {
-                    Confirm::Stop(_) => Request::Stop,
-                    Confirm::Revoke(device) => Request::Revoke(device),
-                });
-            }
-        });
-        result
-    }
-
     fn pairing(
         &mut self,
         ui: &mut Ui<'_>,
@@ -422,6 +333,9 @@ impl Form {
         state: &Snapshot,
         busy: bool,
     ) -> Option<Request> {
+        if let (Some(device), Some(id)) = (&state.access.pending, state.access.pair_id) {
+            return ui.key(&device.fingerprint, |ui| approval(ui, t, device, id, busy));
+        }
         kit::segmented(
             ui,
             t,

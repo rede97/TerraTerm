@@ -14,7 +14,7 @@ test fixtures are not embedded in TerraTerm.
 The system monitor in tools/terminal/system-tui.ts is adapted from
 ReConsole (https://github.com/rede97/ReConsole). The following MIT terms
 apply to the animation, the monitor, the installer PATH handling adapted
-from ReConsole, and the ReConsole SDK, manager and host.
+from ReConsole, and the ReConsole SDK, manager, launcher and host.
 
 MIT License
 

@@ -12,7 +12,7 @@ use super::{
     folder::Picker,
     palette::{self, Action, Page, Palette, flyout::Flyout},
     pane::{self, Pane},
-    settings::{Event as SettingsEvent, Page as SettingsPage, ProfilePanel},
+    settings::{Event as SettingsEvent, Page as SettingsPage, SettingsTarget},
     theme::BAR_H,
 };
 use crate::{
@@ -75,7 +75,7 @@ struct Workspace {
     palette: Palette,
     flyout: Flyout,
     page: Option<SettingsPage>,
-    profile_panel: Option<ProfilePanel>,
+    settings_target: Option<SettingsTarget>,
     profile_launch: Option<(Profile, bool)>,
     picker: Option<Picker>,
     close_pending: bool,
@@ -144,7 +144,7 @@ impl Workspace {
             ssh_path: store.directory().join("ssh.json"),
             store,
             page: None,
-            profile_panel: None,
+            settings_target: None,
             profile_launch: None,
             picker: None,
             settings,
@@ -226,7 +226,7 @@ impl Workspace {
         } else if let Some(p) = self.settings.default_shell(&self.palette.local) {
             p
         } else {
-            self.profile_panel = Some(ProfilePanel::Manage);
+            self.settings_target = Some(SettingsTarget::Manage);
             return self.action(ui, Action::Settings, size);
         }
         .clone();
@@ -683,10 +683,10 @@ impl Workspace {
         ui.set_title(format_args!("{} — TerraTerm", tr("Settings")));
         let page = self.page.get_or_insert_with(|| {
             chrome::taskbar::configure_window(ui);
-            SettingsPage::new(&self.settings)
+            SettingsPage::new(&self.settings, &self.instance)
         });
-        if let Some(panel) = self.profile_panel.take() {
-            page.show_profiles(ui, panel);
+        if let Some(panel) = self.settings_target.take() {
+            page.show_target(ui, panel);
         }
         let event = ui.column().fill().gap(0.).children(|ui| {
             chrome::settings_bar(ui, self.settings.skin);
@@ -768,10 +768,7 @@ impl Workspace {
                 }
             }
             Action::ConfirmClear(target) => self.palette.confirm_history(target),
-            Action::Share => {
-                self.send(Job::Sessions)?;
-                self.palette.share(&self.instance);
-            }
+            Action::Share => self.palette.share(&self.instance),
             Action::Inspect(session, confirm) => self.palette.inspect(ui, session, confirm)?,
             Action::EditRemote(target, edit) => self.dashboard.hosts.edit(target, edit, ui)?,
             Action::Access(open) => self.locate = Some(*open),
@@ -843,10 +840,11 @@ impl Workspace {
                 self.send(Job::History(Change::Refresh))?;
                 self.flyout.open = true;
             }
-            Action::Settings | Action::NewProfile | Action::NewSsh => {
+            Action::Settings | Action::ServiceSettings | Action::NewProfile | Action::NewSsh => {
                 match action {
-                    Action::NewProfile => self.profile_panel = Some(ProfilePanel::NewShell),
-                    Action::NewSsh => self.profile_panel = Some(ProfilePanel::NewSsh),
+                    Action::ServiceSettings => self.settings_target = Some(SettingsTarget::Service),
+                    Action::NewProfile => self.settings_target = Some(SettingsTarget::NewShell),
+                    Action::NewSsh => self.settings_target = Some(SettingsTarget::NewSsh),
                     _ => {}
                 }
                 if self.page.is_none() {

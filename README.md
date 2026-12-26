@@ -16,7 +16,7 @@ TerraTerm brings local shells, SSH connections, and serial consoles into one wor
 
 ## Quick start
 
-Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. Both the per-user installer and the portable ZIP include matching `reconsole.exe` and persistent `OpenConsole.exe`. No `conpty.dll` is required. Installing does not enable sharing.
+Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. Both the per-user installer and the portable ZIP include matching `reconsole.exe`, `luncher.exe` and persistent `OpenConsole.exe`. No `conpty.dll` is required. Installing does not enable sharing or startup.
 
 Finish running sessions, including detached ones, stop the bundled ReConsole manager and close TerraTerm before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
 
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-This development build needs the matching ReConsole checkout at `../console_test`. Building TerraTerm **does not build the host or service**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe`, `reconsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+This development build needs the matching ReConsole checkout at `../console_test`. Building TerraTerm **does not build the host or service**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -77,7 +77,11 @@ On Windows, sharing requires the same user, logon, integrity level and trusted h
 
 ### Remote ReConsole
 
-On the computer you want to access, click the key beside the sidebar pin. Select **Allow SSH** and start the service. Generate a **Pairing key** to copy, show the same key as a **QR code** for a compatible scanner, or explicitly generate an **8-digit code** instead. Only one invitation is valid at a time. Share it privately and compare the device fingerprints before approving. **Approval must finish within 10 minutes of generation.** Each invitation can be used once. Approved devices can manage all current and future sessions, including running programs as you. Revoking a device does not stop its sessions.
+On the computer you want to access, open **Settings → Service** for the current local instance. Turn on **Allow SSH** and start the service, or restart it to apply a change. Restarting disconnects clients and invalidates the invitation but leaves hosted sessions running. Use **Device access** to review fingerprints, approve requests and revoke devices. None of these controls target the host selected in the remote sidebar.
+
+Choose **Start at sign-in** to start the manager when you log on to Windows, or **Start on SSH request** to let a paired device wake it. These modes are mutually exclusive. Neither enables Windows OpenSSH itself. Turn off on-demand startup first to keep the service stopped. Before moving a portable copy, turn off both modes and use its `luncher.exe --service NAME uninstall` to release its registration.
+
+Use the key beside the sidebar pin to pair quickly. Generate a **Pairing key** to copy, show the same key as a **QR code** for a compatible scanner, or explicitly generate an **8-digit code** instead. Only one invitation is valid at a time. Share it privately and compare the device fingerprints before approving. **Approval must finish within 10 minutes of generation.** Each invitation can be used once. Approved devices can manage all current and future sessions, including running programs as you. Revoking a device does not stop its sessions.
 
 Configure system OpenSSH separately. Opt into the installer's user PATH task or add the trusted portable directory to the SSH account's PATH. Verify the selected installation using `ssh HOST where.exe reconsole.exe`. New pairings use the client name in **Settings → General → Device pairing**. Leave it empty for `desktop-<computer>-terraterm`. Renaming the client does not change previous registrations or expand their permissions.
 

@@ -8,6 +8,7 @@ mod kit;
 mod palette;
 pub(crate) mod pane;
 mod settings;
+mod sharing;
 mod ssh;
 pub(crate) mod theme;
 

@@ -115,7 +115,7 @@ jobs:
         run: |
           export OPENCONSOLE_CORE_CONFIG="$(cygpath -am ../core/target/core-sdk/core.toml)"
           bash packaging/windows/host.sh x64
-          cargo test --locked --release -p reconsole-service -p reconsole-protocol
+          cargo test --locked --release -p reconsole-service -p reconsole-launcher -p reconsole-protocol
           export RECONSOLE_TEST_HOST="$(cygpath -am hosts/target/release/OpenConsole.exe)"
           cargo test --locked --release -p reconsole --test smoke -- --ignored --nocapture
       - name: Test TerraTerm and package both distributions
@@ -148,6 +148,7 @@ jobs:
           $payload = @{
             'terraterm.exe' = 'target/release/terraterm.exe'
             'reconsole.exe' = '../console_test/target/release/reconsole.exe'
+            'luncher.exe' = '../console_test/target/release/luncher.exe'
             'OpenConsole.exe' = '../console_test/hosts/target/release/OpenConsole.exe'
             'LICENSE-ReConsole' = '../console_test/LICENSE-MIT'
             'LICENSE-Microsoft-Terminal' = '../console_test/LICENSE-Microsoft-Terminal'
@@ -176,8 +177,16 @@ jobs:
             Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait
             if (!(Test-Path "$dir/terraterm.exe") -or (UserPath) -cne $expected) { throw 'Removed a busy installation' }
           } finally { $busy.Dispose() }
+          $instance = 'terra-ci-' + [Guid]::NewGuid().ToString('N')
+          $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entry = "ReConsole-$instance"
+          $register = Start-Process "$dir/luncher.exe" -ArgumentList @('--service', $instance, 'install', '--allow-ssh') -Wait -PassThru
+          if ($register.ExitCode -or !(Get-ItemPropertyValue $startup -Name $entry)) { throw 'Cannot register sign-in startup' }
           $remove = Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path $link) -or (UserPath) -cne $before) { throw 'Uninstall failed' }
+          foreach ($key in $startup,'HKCU:\Software\ReConsole\Startup') {
+            if (Get-ItemPropertyValue $key -Name $entry -ErrorAction SilentlyContinue) { throw 'Uninstall left a startup entry' }
+          }
           foreach ($name in $payload.Keys) {
             if (Test-Path "$dir/$name") { throw "Uninstall left $name" }
           }

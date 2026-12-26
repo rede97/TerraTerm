@@ -49,6 +49,7 @@ pub(super) fn visibility(
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Panel {
     General,
+    Service,
     Appearance,
     Shortcuts,
     Profile,
@@ -57,8 +58,9 @@ enum Panel {
 }
 
 impl Panel {
-    const ALL: [Panel; 6] = [
+    const ALL: [Panel; 7] = [
         Panel::General,
+        Panel::Service,
         Panel::Appearance,
         Panel::Shortcuts,
         Panel::Profile,
@@ -69,6 +71,7 @@ impl Panel {
     fn label(self) -> &'static str {
         match self {
             Self::General => tr("General"),
+            Self::Service => tr("Service"),
             Self::Appearance => tr("Appearance"),
             Self::Shortcuts => tr("Shortcuts"),
             Self::Profile => tr("Profiles"),
@@ -80,6 +83,7 @@ impl Panel {
     fn icon(self) -> Icon {
         match self {
             Self::General => Icon::Checklist,
+            Self::Service => Icon::Server,
             Self::Appearance => Icon::Palette,
             Self::Shortcuts => Icon::Keyboard,
             Self::Profile => Icon::FileShell,
@@ -255,8 +259,9 @@ impl Setting {
     }
 }
 
-pub(super) enum ProfilePanel {
+pub(super) enum SettingsTarget {
     Manage,
+    Service,
     NewShell,
     NewSsh,
 }
@@ -274,6 +279,7 @@ pub struct Page {
     defaults: Settings,
     query: String,
     shortcuts: shortcuts::Editor,
+    service: super::sharing::Panel,
     picker: Option<FontPicker>,
     colors: colors::Gallery,
     profiles: profiles::Profiles,
@@ -281,13 +287,14 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(settings: &Settings) -> Self {
+    pub fn new(settings: &Settings, instance: &str) -> Self {
         Self {
             panel: Panel::General,
             draft: settings.clone(),
             defaults: Settings::default(),
             query: String::new(),
             shortcuts: shortcuts::Editor::default(),
+            service: super::sharing::Panel::new(instance.to_owned()),
             picker: None,
             colors: colors::Gallery::default(),
             profiles: profiles::Profiles::default(),
@@ -295,17 +302,22 @@ impl Page {
         }
     }
 
-    pub(super) fn show_profiles(&mut self, ui: &mut Ui<'_>, target: ProfilePanel) {
-        if self.picker.is_none() && !self.colors.open() && !self.profiles.open() && !self.ssh.open()
+    pub(super) fn show_target(&mut self, ui: &mut Ui<'_>, target: SettingsTarget) {
+        if self.picker.is_none()
+            && !self.colors.open()
+            && !self.profiles.open()
+            && !self.ssh.open()
+            && !self.service.confirming()
         {
             self.query.clear();
             self.panel = match target {
-                ProfilePanel::Manage => Panel::Profile,
-                ProfilePanel::NewShell => {
+                SettingsTarget::Manage => Panel::Profile,
+                SettingsTarget::Service => Panel::Service,
+                SettingsTarget::NewShell => {
                     self.profiles.new_profile(ui);
                     Panel::Profile
                 }
-                ProfilePanel::NewSsh => {
+                SettingsTarget::NewSsh => {
                     self.ssh.new_host(ui);
                     Panel::Ssh
                 }
@@ -964,6 +976,36 @@ impl Page {
             edited |= self.colors.section(ui, t, &mut self.draft);
         }
         if searching {
+            if super::sharing::Panel::matches(query) {
+                found = true;
+                Self::group(ui, t, Panel::Service.label(), |ui| {
+                    ui.row()
+                        .w_fill()
+                        .px(SETTINGS_INSET)
+                        .min_h(SETTINGS_ROW)
+                        .items_center()
+                        .gap(12.)
+                        .children(|ui| {
+                            ui.text(tr("ReConsole, SSH, sign-in and paired devices"))
+                                .w_fill()
+                                .text_size(FS_BODY)
+                                .text_color(t.text);
+                            if kit::button(
+                                ui,
+                                t,
+                                tr("Service settings"),
+                                ButtonKind::Link,
+                                0.,
+                                None,
+                                false,
+                            ) {
+                                self.panel = Panel::Service;
+                                self.query.clear();
+                                ui.request_repaint();
+                            }
+                        });
+                });
+            }
             found |= self.shortcut_matches(ui, t, query);
         }
         if searching && !found {
@@ -1045,6 +1087,7 @@ impl Page {
                                     return;
                                 }
                                 match panel {
+                                    Panel::Service => self.service.settings(ui, &t),
                                     Panel::Profile => {
                                         changed |=
                                             self.profiles.section(ui, &t, &mut self.draft, local);
@@ -1070,12 +1113,17 @@ impl Page {
                 });
             });
         });
+        if self.panel != Panel::Service || !self.query.trim().is_empty() {
+            self.service.hide();
+        }
         if language != self.draft.language {
             // A query in the previous language may no longer match.
             self.query.clear();
             self.panel = Panel::General;
         }
-        if let Some(picker) = &mut self.picker {
+        if self.service.confirming() {
+            self.service.confirmation(ui, &t);
+        } else if let Some(picker) = &mut self.picker {
             match picker.ui(ui, &self.draft) {
                 Outcome::None => {}
                 Outcome::Cancel => self.picker = None,

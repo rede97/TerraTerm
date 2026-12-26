@@ -40,16 +40,17 @@ sdk=$(cargo pkgid --locked -p reconsole | tr -d '\r')
             exit 1
         }
     fi
-    cargo build --release --locked -p reconsole-service --bin reconsole --target-dir target
+    cargo build --release --locked -p reconsole-service -p reconsole-launcher --bins --target-dir target
 )
-cp target/release/terraterm.exe ../console_test/target/release/reconsole.exe "$stage/"
+cp target/release/terraterm.exe ../console_test/target/release/{reconsole,luncher}.exe "$stage/"
 check_x64 "$stage/terraterm.exe"
 check_x64 "$stage/reconsole.exe"
+check_x64 "$stage/luncher.exe"
 cp ../console_test/LICENSE-MIT "$stage/LICENSE-ReConsole"
 cp LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE assets/fonts/OFL.txt "$stage/"
 
 portable=terraterm-windows-x64.zip
-"$tar" -a -cf "$stage/$portable" -C "$stage" terraterm.exe reconsole.exe OpenConsole.exe \
+"$tar" -a -cf "$stage/$portable" -C "$stage" terraterm.exe reconsole.exe luncher.exe OpenConsole.exe \
     LICENSE-ReConsole LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
 packages=("$portable")
 if [[ ${3:-} == --installer ]]; then

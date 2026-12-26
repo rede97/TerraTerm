@@ -1,3 +1,5 @@
+#define LauncherHash GetSHA256OfFile(Payload + "\luncher.exe")
+
 [Setup]
 AppId=TerraTerm
 AppName=TerraTerm
@@ -32,6 +34,7 @@ Name: "addpath"; Description: "Add TerraTerm and ReConsole to my user PATH for S
 [Files]
 Source: "{#Payload}\terraterm.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\reconsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\luncher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\LICENSE*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
@@ -53,6 +56,7 @@ Filename: "{app}\terraterm.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm
 [Code]
 const
   InstallerKey = 'Software\TerraTerm\Installer';
+  Owners = 'Software\ReConsole\Startup';
   PathAppended = 1;
   PathCreated = 2;
   RegString = 1;
@@ -147,7 +151,7 @@ end;
 function BusyMessage: String;
 begin
   Result := '';
-  if not (Idle('terraterm.exe') and Idle('terraterm-serial.exe') and Idle('OpenConsole.exe') and Idle('reconsole.exe')) then
+  if not (Idle('terraterm.exe') and Idle('terraterm-serial.exe') and Idle('OpenConsole.exe') and Idle('reconsole.exe') and Idle('luncher.exe')) then
     Result := 'Finish all sessions, including detached ones, close TerraTerm and stop any ReConsole clients and managers using this folder before continuing.';
 end;
 
@@ -200,6 +204,38 @@ begin
   if PathFailed then Result := 10 else Result := 0;
 end;
 
+{ Remove only registrations pointing at this installation. The launcher checks
+  the complete command and owns both the logon entry and SSH policy. }
+procedure RemoveServiceStartup;
+var
+  Names: TArrayOfString;
+  I, J, Code: Integer;
+  Image, Instance, Command, Args: String;
+begin
+  if not RegKeyExists(HKCU, Owners) then exit;
+  if not RegGetValueNames(HKCU, Owners, Names) then
+    RaiseException('Could not read ReConsole startup registrations.');
+  Image := ExpandConstant('{app}\luncher.exe');
+  for I := 0 to GetArrayLength(Names) - 1 do begin
+    if Names[I] = 'ReConsole' then Instance := 'default'
+    else if Pos('ReConsole-', Names[I]) = 1 then Instance := Copy(Names[I], 11, Length(Names[I]))
+    else continue;
+    if (Length(Instance) < 1) or (Length(Instance) > 64) then continue;
+    if not RegQueryStringValue(HKCU, Owners, Names[I], Command) then continue;
+    Args := '--service ' + Instance + ' ';
+    if not SameText(Command, '"' + Image + '" ' + Args + 'logon') then continue;
+    for J := 1 to Length(Instance) do
+      if Pos(Instance[J], 'abcdefghijklmnopqrstuvwxyz0123456789-_') = 0 then
+        RaiseException('Invalid ReConsole instance name.');
+    if not SameText(GetSHA256OfFile(Image), '{#LauncherHash}') then
+      RaiseException('The installed ReConsole launcher has changed.');
+    if not Exec(Image, Args + 'ssh-disable', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException('Cannot disable SSH startup for ' + Instance + '.');
+    if not Exec(Image, Args + 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException('Cannot remove the ReConsole startup entry for ' + Instance + '.');
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Reason: String;
@@ -208,6 +244,7 @@ begin
   try
     Reason := BusyMessage;
     if Reason <> '' then RaiseException(Reason);
+    RemoveServiceStartup;
     UpdatePath(False);
   except
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);

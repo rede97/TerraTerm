@@ -66,6 +66,95 @@ pub(super) struct Running {
     pub allow_ssh: bool,
 }
 
+/// Saved policy and the running process can legitimately differ until restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Policy {
+    registered: bool,
+    pub allow_ssh: bool,
+    pub sign_in: bool,
+    pub on_demand: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Setting {
+    AllowSsh,
+    SignIn,
+    OnDemand,
+}
+
+impl Policy {
+    // Changing one switch never silently enables another way into the account.
+    // Older, conflicting registrations must still be possible to turn off.
+    pub fn toggled(mut self, setting: Setting) -> Option<Self> {
+        match setting {
+            Setting::AllowSsh if !self.on_demand || !self.allow_ssh => {
+                self.allow_ssh = !self.allow_ssh
+            }
+            Setting::SignIn if !self.on_demand || self.sign_in => self.sign_in = !self.sign_in,
+            Setting::OnDemand if self.on_demand || (self.allow_ssh && !self.sign_in) => {
+                self.on_demand = !self.on_demand
+            }
+            _ => return None,
+        }
+        self.registered |= setting != Setting::OnDemand || self.on_demand;
+        Some(self)
+    }
+}
+
+#[derive(Deserialize)]
+struct Status {
+    service: String,
+    running: bool,
+    pid: Option<u32>,
+    allow_ssh: Option<bool>,
+}
+
+impl Status {
+    fn running(&self, instance: &str) -> Result<Option<Running>> {
+        if !self.service.eq_ignore_ascii_case(instance) {
+            return Err(invalid());
+        }
+        match (self.running, self.pid, self.allow_ssh) {
+            (false, None, None) => Ok(None),
+            (true, Some(pid), Some(allow_ssh)) if pid != 0 => Ok(Some(Running { pid, allow_ssh })),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LauncherStatus {
+    #[serde(flatten)]
+    status: Status,
+    installed: bool,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    startup_entry: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    startup_allow_ssh: Option<bool>,
+    ssh_on_demand: bool,
+}
+
+impl LauncherStatus {
+    fn policy(&self) -> Result<Policy> {
+        if self.installed != self.startup_allow_ssh.is_some()
+            || (!self.installed && self.startup_entry.is_some())
+        {
+            return Err(invalid());
+        }
+        Ok(Policy {
+            registered: self.installed,
+            allow_ssh: self
+                .startup_allow_ssh
+                .or(self.status.allow_ssh)
+                .unwrap_or(false),
+            sign_in: self.startup_entry.is_some(),
+            on_demand: self.ssh_on_demand,
+        })
+    }
+}
+
+pub(super) type Expected = (Option<Running>, Option<Policy>);
+
 pub(super) struct Offer {
     pub key: Zeroizing<String>,
     pub qr: Option<qrcode::QrCode>,
@@ -74,6 +163,7 @@ pub(super) struct Offer {
 
 pub(super) struct Snapshot {
     pub service: Option<Running>,
+    pub policy: Option<Policy>,
     pub access: Devices,
     pub offer: Option<Offer>,
 }
@@ -81,7 +171,9 @@ pub(super) struct Snapshot {
 pub(super) enum Request {
     Refresh,
     Start(bool),
+    Restart(bool),
     Stop,
+    Toggle(Setting),
     Invite { digits: bool },
     Cancel(u64),
     Approve(Device),
@@ -92,15 +184,15 @@ fn invalid() -> &'static str {
     tr("Invalid ReConsole service reply")
 }
 
-fn executable() -> Result<(PathBuf, File)> {
+fn executable(program: &str) -> Result<(PathBuf, File)> {
     let missing = tr(
         "Install reconsole.exe beside TerraTerm or set TERRATERM_RECONSOLE_DIR to its local folder.",
     );
     let path = match env::var_os("TERRATERM_RECONSOLE_DIR") {
-        Some(dir) => PathBuf::from(dir).join("reconsole.exe"),
+        Some(dir) => PathBuf::from(dir).join(program),
         None => env::current_exe()
             .map_err(|_| missing)?
-            .with_file_name("reconsole.exe"),
+            .with_file_name(program),
     };
     if !profiles::local_path(&path) {
         return Err(missing);
@@ -151,14 +243,31 @@ struct Host<'a> {
 impl Host<'_> {
     async fn call<T: DeserializeOwned>(&self, args: &[&str], error: &'static str) -> Result<T> {
         let mut cli = Command::new(&self.exe);
+        cli.args(["--service", self.instance, "--json"]).args(args);
+        self.invoke(cli, error).await
+    }
+
+    async fn launcher<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
+        let error = tr(
+            "Cannot update startup settings. Check luncher.exe and which installation owns this service.",
+        );
+        let (path, _image) = executable("luncher.exe").map_err(|_| error)?;
+        let mut cli = Command::new(path);
+        cli.args(["--service", self.instance]).args(args);
+        self.invoke(cli, error).await
+    }
+
+    async fn invoke<T: DeserializeOwned>(
+        &self,
+        mut cli: Command,
+        error: &'static str,
+    ) -> Result<T> {
         cli.current_dir(self.exe.parent().ok_or_else(invalid)?)
             .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .args(["--service", self.instance, "--json"])
-            .args(args);
+            .stdout(Stdio::piped());
         let output = timeout(Duration::from_secs(12), cli.output())
             .await
             .map_err(|_| tr("ReConsole timed out. Refresh before trying again."))?
@@ -174,13 +283,11 @@ impl Host<'_> {
         serde_json::from_slice(&bytes).map_err(|_| invalid())
     }
 
-    async fn status(&self) -> Result<Option<Running>> {
-        #[derive(Deserialize)]
-        struct Status {
-            service: String,
-            running: bool,
-            pid: Option<u32>,
-            allow_ssh: Option<bool>,
+    async fn status(&self, management: bool) -> Result<Expected> {
+        // The launcher also queries the adjacent manager. Missing or foreign
+        // registrations must not prevent manual control or device revocation.
+        if management && let Ok(info) = self.launcher::<LauncherStatus>(&["status"]).await {
+            return Ok((info.status.running(self.instance)?, Some(info.policy()?)));
         }
         let status: Status = self
             .call(
@@ -188,13 +295,48 @@ impl Host<'_> {
                 tr("Cannot check ReConsole. Verify the installation and Windows account."),
             )
             .await?;
-        if !status.service.eq_ignore_ascii_case(self.instance) {
-            return Err(invalid());
+        Ok((status.running(self.instance)?, None))
+    }
+
+    async fn configure(&self, old: Policy, next: Policy) -> Result<()> {
+        if old.registered != next.registered || old.allow_ssh != next.allow_ssh {
+            let args: &[&str] = match (next.sign_in, next.allow_ssh) {
+                (true, true) => &["install", "--allow-ssh"],
+                (true, false) => &["install"],
+                (false, true) => &["install", "--disabled", "--allow-ssh"],
+                (false, false) => &["install", "--disabled"],
+            };
+            self.set(args).await?;
+        } else if old.sign_in != next.sign_in {
+            self.set(&[if next.sign_in { "enable" } else { "disable" }])
+                .await?;
         }
-        match (status.running, status.pid, status.allow_ssh) {
-            (false, None, None) => Ok(None),
-            (true, Some(pid), Some(allow_ssh)) if pid != 0 => Ok(Some(Running { pid, allow_ssh })),
-            _ => Err(invalid()),
+        if old.on_demand != next.on_demand {
+            #[derive(Deserialize)]
+            struct ColdStart {
+                service: String,
+                ssh_on_demand: bool,
+            }
+            let action = if next.on_demand {
+                "ssh-enable"
+            } else {
+                "ssh-disable"
+            };
+            let result: ColdStart = self.launcher(&[action]).await?;
+            if !result.service.eq_ignore_ascii_case(self.instance)
+                || result.ssh_on_demand != next.on_demand
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    async fn set(&self, args: &[&str]) -> Result<()> {
+        if self.launcher::<bool>(args).await? {
+            Ok(())
+        } else {
+            Err(invalid())
         }
     }
 
@@ -278,44 +420,63 @@ impl Host<'_> {
         }
     }
 
-    async fn run(&self, expected: Option<Running>, request: Request) -> Result<Snapshot> {
-        // Recheck identity at the point of use. Never stop a replacement
-        // manager or apply an old confirmation to a recycled device name.
-        let mut service = self.status().await?;
+    async fn run(
+        &self,
+        expected: Expected,
+        management: bool,
+        request: Request,
+    ) -> Result<Snapshot> {
+        // An open confirmation is for a specific process and saved policy.
+        let (mut service, mut policy) = self.status(management).await?;
         let changed = tr("The service or device changed. Refresh and review it again.");
-        if !matches!(request, Request::Refresh) && service != expected {
+        if !matches!(request, Request::Refresh) && (service, policy) != expected {
             return Err(changed);
         }
         match request {
             Request::Refresh => {}
-            Request::Start(ssh) if service.is_none() => {
-                let args: &[&str] = if ssh {
-                    &["service", "start", "--allow-ssh"]
-                } else {
-                    &["service", "start"]
-                };
-                #[derive(Deserialize)]
-                struct Started {
-                    pid: u32,
-                }
-                let started: Started = self.call(args, tr("Cannot start ReConsole. Check for another manager or a conflicting installation.")).await?;
-                service = self.status().await?;
-                if service
-                    != Some(Running {
-                        pid: started.pid,
-                        allow_ssh: ssh,
-                    })
-                {
+            Request::Toggle(setting) => {
+                let old = policy.ok_or(changed)?;
+                let next = old.toggled(setting).ok_or(changed)?;
+                self.configure(old, next).await?;
+                let (running, saved) = self.status(true).await?;
+                if running != service || saved != Some(next) {
                     return Err(changed);
                 }
+                policy = saved;
             }
-            Request::Stop if service.is_some() => {
-                self.confirm(
-                    &["service", "stop"],
-                    tr("Cannot stop ReConsole. Refresh and check the running service."),
-                )
-                .await?;
-                service = self.status().await?;
+            Request::Start(_) | Request::Stop | Request::Restart(_) => {
+                if matches!(request, Request::Start(_)) != service.is_none() {
+                    return Err(changed);
+                }
+                if service.is_some() {
+                    self.confirm(
+                        &["service", "stop"],
+                        tr("Cannot stop ReConsole. Refresh and check the running service."),
+                    )
+                    .await?;
+                    service = None;
+                }
+                if let Request::Start(ssh) | Request::Restart(ssh) = request {
+                    let args: &[&str] = if ssh {
+                        &["service", "start", "--allow-ssh"]
+                    } else {
+                        &["service", "start"]
+                    };
+                    #[derive(Deserialize)]
+                    struct Started {
+                        pid: u32,
+                    }
+                    let started: Started = self.call(args, tr("Cannot start ReConsole. Check for another manager or a conflicting installation.")).await?;
+                    service = Some(Running {
+                        pid: started.pid,
+                        allow_ssh: ssh,
+                    });
+                }
+                let (actual, saved) = self.status(management).await?;
+                if actual != service {
+                    return Err(changed);
+                }
+                policy = saved;
             }
             Request::Invite { digits } if service.is_some_and(|s| s.allow_ssh) => {
                 let mut access = self.devices().await?;
@@ -326,6 +487,7 @@ impl Host<'_> {
                 access.pair_id = Some(id);
                 return Ok(Snapshot {
                     service,
+                    policy,
                     access,
                     offer: Some(offer),
                 });
@@ -366,6 +528,7 @@ impl Host<'_> {
         };
         Ok(Snapshot {
             service,
+            policy,
             access,
             offer: None,
         })
@@ -374,7 +537,8 @@ impl Host<'_> {
 
 pub(super) fn submit(
     instance: String,
-    expected: Option<Running>,
+    expected: Expected,
+    management: bool,
     request: Request,
     wake: cpui::Waker,
 ) -> Result<Receiver<Result<Snapshot>>> {
@@ -387,7 +551,7 @@ pub(super) fn submit(
                 if !valid_name(&instance) || instance.starts_with('-') {
                     return Err(tr("Invalid ReConsole service name"));
                 }
-                let (exe, _image) = executable()?;
+                let (exe, _image) = executable("reconsole.exe")?;
                 let host = Host {
                     exe,
                     instance: &instance,
@@ -396,7 +560,7 @@ pub(super) fn submit(
                     .enable_all()
                     .build()
                     .map_err(|_| unavailable)?
-                    .block_on(host.run(expected, request))
+                    .block_on(host.run(expected, management, request))
             };
             if tx.send(run()).is_ok() {
                 wake.wake();
@@ -409,6 +573,43 @@ pub(super) fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_and_ssh_cold_start_are_explicit_and_mutually_exclusive() {
+        let initial = Policy {
+            registered: false,
+            sign_in: false,
+            allow_ssh: false,
+            on_demand: false,
+        };
+        assert!(initial.toggled(Setting::OnDemand).is_none());
+        let ssh = initial.toggled(Setting::AllowSsh).unwrap();
+        assert!(ssh.registered && ssh.allow_ssh && !ssh.sign_in && !ssh.on_demand);
+        let cold = ssh.toggled(Setting::OnDemand).unwrap();
+        assert!(cold.toggled(Setting::SignIn).is_none());
+        assert!(cold.toggled(Setting::AllowSsh).is_none());
+        assert_eq!(cold.toggled(Setting::OnDemand), Some(ssh));
+        let desktop = ssh.toggled(Setting::SignIn).unwrap();
+        assert!(desktop.toggled(Setting::OnDemand).is_none());
+        let local = desktop.toggled(Setting::AllowSsh).unwrap();
+        assert!(local.sign_in && !local.allow_ssh);
+    }
+
+    #[test]
+    fn live_ssh_and_saved_ssh_can_differ_until_restart() {
+        let reply: LauncherStatus = serde_json::from_str(r#"{"service":"dev","running":true,"pid":18,"allow_ssh":true,"installed":true,"startup_entry":null,"startup_allow_ssh":false,"ssh_on_demand":false}"#).unwrap();
+        assert!(reply.status.running("dev").unwrap().unwrap().allow_ssh);
+        assert!(!reply.policy().unwrap().allow_ssh);
+        assert!(reply.status.running("other").is_err());
+        assert!(
+            LauncherStatus {
+                installed: false,
+                ..reply
+            }
+            .policy()
+            .is_err()
+        );
+    }
 
     #[test]
     fn a_missing_session_is_not_unrestricted_access() {

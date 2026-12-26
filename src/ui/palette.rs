@@ -5,7 +5,6 @@ pub(super) mod flyout;
 mod forwards;
 mod inspect;
 mod launcher;
-mod sharing;
 pub(super) use inspect::Session;
 use launcher::{Launcher, RemoteChoice};
 
@@ -13,6 +12,7 @@ use super::{
     SPLIT_PANES, Tab,
     kit::{self, ButtonKind, CLEAR, white},
     pane::render::{CHROME_MONO, TAB_FONT},
+    sharing,
     theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{
@@ -117,6 +117,7 @@ pub enum Action {
     ConfirmClear(Option<Box<crate::remote::Target>>),
     EditRemote(Box<crate::remote::Target>, crate::remote::catalog::Edit),
     Share,
+    ServiceSettings,
     Inspect(Box<Session>, bool),
     Access(Box<super::dashboard::Open>),
     Claim(String),
@@ -1624,15 +1625,6 @@ impl Palette {
         };
         let mut action = None;
         let mut dismiss = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
-        if dismiss
-            && self
-                .sharing
-                .as_mut()
-                .is_some_and(sharing::Panel::cancel_confirmation)
-        {
-            dismiss = false;
-            ui.request_repaint();
-        }
         if dismiss && self.launcher.as_ref().is_some_and(Launcher::nested) {
             return Some(Action::RemoteChoice(RemoteChoice::Back));
         }
@@ -1701,7 +1693,9 @@ impl Palette {
                         }
                     }
                 } else if let Some(panel) = &mut self.sharing {
-                    ui.key(page, |ui| panel.ui(ui, &t));
+                    if ui.key(page, |ui| panel.ui(ui, &t)) {
+                        action = Some(Action::ServiceSettings);
+                    }
                 } else if let Some(panel) = &mut self.inspector {
                     action = ui.key(page, |ui| panel.ui(ui, &t, &mut dismiss));
                 } else if self.launcher.is_some() {

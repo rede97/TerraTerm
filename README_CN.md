@@ -16,7 +16,7 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 
 ## 快速开始
 
-下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装包与便携 ZIP 均包含配套的 `reconsole.exe` 和持久版 `OpenConsole.exe`，不需要 `conpty.dll`。安装不会自动开启共享。
+下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装包与便携 ZIP 均包含配套的 `reconsole.exe`、`luncher.exe` 和持久版 `OpenConsole.exe`，不需要 `conpty.dll`。安装不会自动开启共享或自启。
 
 升级或卸载前请先结束所有会话（包括已分离的后台会话），停止本目录的 ReConsole 管理服务，再关闭 TerraTerm。卸载会保留设置和会话数据。
 
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK、服务和宿主。构建 TerraTerm **不会构建这些程序**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe` 和 `reconsole.exe`，将两者与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
+当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK、服务和宿主。构建 TerraTerm **不会构建这些程序**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -75,7 +75,11 @@ Windows 上共享会话需要相同的用户、登录会话、权限级别和受
 
 ### 远程 ReConsole
 
-在被访问的电脑上，点击侧栏图钉左侧的钥匙，勾选「允许 SSH」并启动服务。可以生成并复制**配对 Key**，切换到**二维码**供兼容客户端扫描，或改为生成 **8 位数字配对码**。Key 和二维码是同一份凭据，重新生成会让原邀请失效。请私下传递，核对两端设备指纹一致后再批准。每份邀请仅能用一次，**从生成起 10 分钟内须完成审批**。批准后对方可以管理当前实例的所有现有和未来会话，包括以你的身份运行程序。撤销设备不会终止会话。
+在被访问的电脑上打开「设置 → 服务」，开启「允许 SSH」并启动服务。若服务已启动，需确认重启才会应用新设置。重启会断开客户端并让当前配对邀请失效，不会结束终端会话。「设备授权」可核对指纹、批准或撤销设备。这里始终管理本机当前实例，不操作侧栏选中的远程主机。
+
+「登录时启动」在当前用户登录 Windows 后启动管理器，不打开终端窗口；「SSH 按需启动」允许已授权设备唤起已停止的服务。两者互斥，均不会自动开启 Windows OpenSSH。希望服务保持停止时先关闭按需启动。移动便携版目录前先关闭两种启动方式，再用原目录的 `luncher.exe --service 实例名 uninstall` 释放注册。
+
+点击侧栏图钉左侧的钥匙可快速配对。可以生成并复制**配对 Key**，切换到**二维码**供兼容客户端扫描，或改为生成 **8 位数字配对码**。Key 和二维码是同一份凭据，重新生成会让原邀请失效。请私下传递，核对两端设备指纹一致后再批准。每份邀请仅能用一次，**从生成起 10 分钟内须完成审批**。批准后对方可以管理当前实例的所有现有和未来会话，包括以你的身份运行程序。撤销设备不会终止会话。
 
 还需配置系统 OpenSSH。安装时可选将安装目录加入当前用户 PATH；使用便携版时请自行将可信目录加入 SSH 登录账户的 PATH。用 `ssh 主机别名 where.exe reconsole.exe` 核实指向同一安装目录。「设置 → 通用 → 设备配对」中的设备名用于在远端识别本客户端，留空时默认为 `desktop-计算机名-terraterm`。改名仅影响新配对，已有设备的名称和权限不变。
 

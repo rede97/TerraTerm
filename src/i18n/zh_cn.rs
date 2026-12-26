@@ -31,19 +31,58 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Control" => "控制",
         "Manage" => "管理",
         "All sessions" => "所有会话",
+        "Service" => "服务",
+        "Service settings" => "服务设置",
+        "ReConsole, SSH, sign-in and paired devices" => "ReConsole、SSH、登录自启与已配对设备",
         "Service stopped" => "服务已停止",
         "Allow SSH" => "允许 SSH",
         "Start service" => "启动服务",
-        "Start the service to manage devices. This manual start does not change sign-in or on-demand settings." => {
-            "启动服务后即可管理设备。手动启动不会更改登录自启或按需启动设置。"
+        "Restart service" => "重启服务",
+        "Restart service?" => "重启服务？",
+        "Confirm restart" => "确认重启",
+        "Startup and access" => "启动与访问",
+        "Start at sign-in" => "登录时启动",
+        "Start on SSH request" => "SSH 按需启动",
+        "Start ReConsole when you sign in to Windows, without opening TerraTerm." => {
+            "登录 Windows 时在后台启动 ReConsole，不打开 TerraTerm。"
         }
+        "Allow paired devices to connect through this account’s SSH login. Applies on the next service start." => {
+            "允许已配对设备通过当前账户的 SSH 登录接入。下次启动服务时生效。"
+        }
+        "Let an authorized SSH request start a stopped service. This does not start OpenSSH." => {
+            "允许已授权的 SSH 请求唤起已停止的服务。此选项不会启动 OpenSSH。"
+        }
+        "Turn off SSH on-demand startup first." => "请先关闭 SSH 按需启动。",
+        "Turn off sign-in startup first." => "请先关闭登录时启动。",
+        "Turn on Allow SSH first." => "请先开启“允许 SSH”。",
+        "Restart to apply the saved SSH setting. Existing connections have not changed." => {
+            "重启服务后才会应用已保存的 SSH 设置，当前连接未改变。"
+        }
+        "SSH will be allowed after restart." => "重启后将允许 SSH 访问。",
+        "SSH will be off after restart." => "重启后将关闭 SSH 访问。",
+        "SSH on-demand startup remains enabled. An authorized connection can start the service again." => {
+            "SSH 按需启动仍然开启，已授权的连接可再次唤起服务。"
+        }
+        "Start the service to view and revoke device access." => "启动服务后可查看和撤销设备授权。",
+        "Startup settings unavailable. Check the matching luncher.exe and the installation that registered this service. Only manual controls are available." => {
+            "无法读取启动配置。请检查同目录的 luncher.exe 及注册该服务的安装目录。当前仅可手动管理服务。"
+        }
+        "Cannot update startup settings. Check luncher.exe and which installation owns this service." => {
+            "无法更新启动配置。请检查 luncher.exe 和注册该服务的安装目录。"
+        }
+        "Allow SSH for this start" => "本次启动允许 SSH",
+        "To pair, turn on Allow SSH and start the service in Settings." => {
+            "配对前，请在服务设置中开启“允许 SSH”并启动服务。"
+        }
+        "SSH is off. Turn on Allow SSH in Settings and restart the service to pair." => {
+            "当前服务未允许 SSH。请在服务设置中开启“允许 SSH”，重启服务后再配对。"
+        }
+        "Device access" => "设备授权",
+        "Hide pairing" => "收起配对",
         "Running" => "运行中",
         "SSH allowed" => "已允许 SSH",
         "SSH off" => "未允许 SSH",
         "Stop service" => "停止服务",
-        "To pair, stop this service, then turn on Allow SSH and start it again." => {
-            "如需配对，请先停止此服务，开启“允许 SSH”后再启动。"
-        }
         "Paired devices" => "已配对设备",
         "No paired devices." => "暂无已配对设备。",
         "Revoke" => "撤销授权",
@@ -170,7 +209,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "请先在设置 → SSH 或 ~/.ssh/config 中添加主机。"
         }
         "Service name" => "服务名",
-        "Device access" => "设备授权",
         "Pair device" => "配对设备",
         "Existing key" => "已有密钥",
         "Device name" => "设备名",
