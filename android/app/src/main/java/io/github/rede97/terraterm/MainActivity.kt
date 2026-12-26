@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import io.github.rede97.terraterm.remote.Connections
+import io.github.rede97.terraterm.remote.Stage
+import io.github.rede97.terraterm.ui.ConnectionPage
 import io.github.rede97.terraterm.ui.Dashboard
 import io.github.rede97.terraterm.ui.EditHost
 import io.github.rede97.terraterm.ui.Section
@@ -35,24 +39,40 @@ import io.github.rede97.terraterm.ui.Terminal
 import io.github.rede97.terraterm.ui.TerraTheme
 
 class MainActivity : AppCompatActivity() {
+    private val connections by viewModels<Connections>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val settings = LocalSettings(applicationContext)
-        setContent { TerraTheme(settings.appearance) { Workspace(settings) } }
+        setContent { TerraTheme(connections.settings.appearance) { Workspace(connections) } }
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) connections.background()
+        super.onStop()
     }
 }
 
 @Composable
-private fun Workspace(settings: LocalSettings) {
+private fun Workspace(connections: Connections) {
+    val settings = connections.settings
+    var connecting by rememberSaveable { mutableStateOf<String?>(null) }
+    val client = connecting?.let { connections[it] }
     var tab by rememberSaveable { mutableStateOf(Tab.Dashboard) }
     var section by rememberSaveable { mutableStateOf<Section?>(null) }
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     val tabs = rememberSaveableStateHolder()
-    val topLevel = section == null && editor == null
-    val editHost: (Host?) -> Unit = { editor = it?.id.orEmpty() }
+    val topLevel = section == null && editor == null && client == null
+    val editHost: (Host?) -> Unit = {
+        if (it != null) connections.disconnect(it.id)
+        editor = it?.id.orEmpty()
+    }
     val back: () -> Unit = {
         when {
+            client != null -> {
+                if (client.stage != Stage.Online) connections.disconnect(client.host.id)
+                connecting = null
+            }
             editor != null -> editor = null
             section != null -> section = section?.parent
             else -> tab = Tab.Dashboard
@@ -65,11 +85,15 @@ private fun Workspace(settings: LocalSettings) {
             Box(Modifier.weight(1f).fillMaxSize()) {
                 val current = section
                 when {
+                    client != null -> ConnectionPage(client, settings, back)
                     editor != null -> EditHost(settings, settings.hosts.find { it.id == editor }, back)
                     current != null -> SettingsPage(current, settings, { section = it }, editHost, back)
                     else -> tabs.SaveableStateProvider(tab.name) {
                         when (tab) {
-                            Tab.Dashboard -> Dashboard(settings.hosts, editHost)
+                            Tab.Dashboard -> Dashboard(settings.hosts, editHost, connections) {
+                                connections.open(it)
+                                connecting = it.id
+                            }
                             Tab.Terminal -> Terminal { tab = Tab.Dashboard }
                             Tab.Settings -> Settings(settings) { section = it }
                         }

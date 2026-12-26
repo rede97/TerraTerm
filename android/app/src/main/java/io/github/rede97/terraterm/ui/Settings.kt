@@ -44,7 +44,7 @@ import io.github.rede97.terraterm.validDeviceName
 internal enum class Section(val title: Int, val parent: Section? = null) {
     Device(R.string.device), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
     Appearance(R.string.appearance), About(R.string.about),
-    Gpl(R.string.gpl, About), Apache(R.string.apache, About),
+    Gpl(R.string.gpl, About), Apache(R.string.apache, About), Ssh(R.string.ssh_licenses, About),
 }
 
 @Composable
@@ -87,6 +87,7 @@ internal fun SettingsPage(
             Section.About -> About(open)
             Section.Gpl -> License(R.raw.gpl)
             Section.Apache -> License(R.raw.apache)
+            Section.Ssh -> License(R.raw.ssh_licenses)
         }
     }
 }
@@ -110,6 +111,20 @@ private fun Device(settings: LocalSettings) {
             }
         }
         Hint(stringResource(R.string.name_help))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Hint(stringResource(R.string.default_pair_method))
+            PairMethodBar(settings.pairMethod, settings::preferPairing)
+            Hint(stringResource(R.string.pair_method_help))
+        }
+        settings.hosts.forEach { host ->
+            host.device?.let { device ->
+                Group {
+                    Item(Glyph.Computer, host.title, "${host.destination}\n${host.service}")
+                    Divider()
+                    DeviceInfo(device)
+                }
+            }
+        }
         Preparation()
     }
 }
@@ -169,7 +184,9 @@ private fun About(open: (Section) -> Unit) {
             Divider()
             Item(Glyph.Info, stringResource(R.string.gpl), "TerraTerm", { open(Section.Gpl) })
             Divider()
-            Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle", { open(Section.Apache) })
+            Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle · ZXing · Gson", { open(Section.Apache) })
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.ssh_licenses), "JSch · Bouncy Castle", { open(Section.Ssh) })
         }
         Hint(stringResource(R.string.credits))
     }

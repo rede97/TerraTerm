@@ -22,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
@@ -36,7 +37,7 @@ internal fun SavedHosts(hosts: List<Host>, edit: (Host?) -> Unit) {
                 Item(Glyph.Computer, host.title, "${host.destination}\n${host.service}", { edit(host) })
             }
         } else PrimaryAction(stringResource(R.string.add_host)) { edit(null) }
-        Hint(stringResource(R.string.local_only))
+        Hint(stringResource(R.string.host_help))
     }
 }
 
@@ -51,8 +52,16 @@ internal fun Field(
         label = { Text(stringResource(label), style = MaterialTheme.typography.bodyMedium) },
         isError = error != null,
         supportingText = if (error == null) null else ({ Text(stringResource(error)) }),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = if (last) ImeAction.Done else ImeAction.Next),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false,
+            imeAction = if (last) ImeAction.Done else ImeAction.Next),
     )
+}
+
+private enum class Confirm(val title: Int, val body: Int) {
+    Remove(R.string.remove_host, R.string.remove_confirm),
+    Device(R.string.forget_device, R.string.forget_device_detail),
+    Pin(R.string.forget_ssh, R.string.forget_ssh_detail),
+    Change(R.string.change_target, R.string.change_target_detail),
 }
 
 @Composable
@@ -64,9 +73,15 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
     var user by rememberSaveable { mutableStateOf(original?.user.orEmpty()) }
     var service by rememberSaveable { mutableStateOf(original?.service ?: "default") }
     var validate by rememberSaveable { mutableStateOf(false) }
-    var confirmRemoval by rememberSaveable { mutableStateOf(false) }
+    var auth by rememberSaveable { mutableStateOf(original?.authentication ?: Authentication.Password) }
+    var confirm by rememberSaveable { mutableStateOf<Confirm?>(null) }
     val target = address.trim().let { if (':' in it) it.removeSurrounding("[", "]") else it }
-    val host = Host(id, alias.trim(), target, port.toIntOrNull() ?: 0, user.trim(), service.trim())
+    val host = Host(id, alias.trim(), target, port.toIntOrNull() ?: 0, user.trim(), service.trim(), auth)
+    fun save() {
+        val normalized = host.copy(service = host.service.lowercase())
+        settings.save(if (original != null) normalized.edited(original) else normalized)
+        back()
+    }
     val problem = if (validate) host.problem(settings.hosts) else null
     fun error(field: Host.Problem, text: Int): Int? = if (problem == field) text else null
 
@@ -75,8 +90,8 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
             TextButton(onClick = {
                 validate = true
                 if (host.problem(settings.hosts) == null) {
-                    settings.save(host.copy(service = host.service.lowercase()))
-                    back()
+                    if (original?.pin != null && !host.sameTarget(original)) confirm = Confirm.Change
+                    else save()
                 }
             }) { Text(stringResource(R.string.save), color = Blue) }
         }
@@ -92,22 +107,46 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Hint(stringResource(R.string.local_only))
+            SlidingBar(listOf(stringResource(R.string.password), stringResource(R.string.private_key)),
+                auth.ordinal, { auth = Authentication.entries[it] })
+            Hint(stringResource(R.string.host_help))
+            if (original?.pin != null) Group {
+                Fingerprint(stringResource(R.string.ssh_fingerprint), original.pin)
+                original.device?.let {
+                    DeviceInfo(it)
+                    TextButton(onClick = { confirm = Confirm.Device }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.forget_device), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = { confirm = Confirm.Pin }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.forget_ssh), color = MaterialTheme.colorScheme.error)
+                }
+            }
             if (original != null) Group {
-                TextButton(onClick = { confirmRemoval = true }, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { confirm = Confirm.Remove }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.remove_host), color = MaterialTheme.colorScheme.error)
                 }
             }
         }
     }
-    if (confirmRemoval && original != null) AlertDialog(
-        onDismissRequest = { confirmRemoval = false },
-        title = { Text(stringResource(R.string.remove_host)) },
-        text = { Text(stringResource(R.string.remove_confirm, original.title, original.service)) },
-        dismissButton = { TextButton(onClick = { confirmRemoval = false }) { Text(stringResource(R.string.cancel)) } },
+    val action = confirm
+    if (action != null && original != null) AlertDialog(
+        onDismissRequest = { confirm = null },
+        title = { Text(stringResource(action.title)) },
+        text = { Text(stringResource(action.body, original.title, original.service)) },
+        dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } },
         confirmButton = {
-            TextButton(onClick = { settings.remove(original); back() }) {
-                Text(stringResource(R.string.remove), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = {
+                when (action) {
+                    Confirm.Remove -> settings.remove(original)
+                    Confirm.Device -> settings.save(original.copy(device = null))
+                    Confirm.Pin -> settings.save(original.copy(pin = null, device = null))
+                    Confirm.Change -> { save(); return@TextButton }
+                }
+                back()
+            }) {
+                Text(stringResource(if (action == Confirm.Change) R.string.save else R.string.remove),
+                    color = MaterialTheme.colorScheme.error)
             }
         },
     )

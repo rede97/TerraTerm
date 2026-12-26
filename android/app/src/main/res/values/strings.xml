@@ -21,8 +21,6 @@
     <string name="history">Launch history</string>
     <string name="disconnected">Not connected</string>
     <string name="saved_summary">Saved hosts: %1$d · No data synced</string>
-    <string name="sessions_offline">Connect to the host to see its sessions.</string>
-    <string name="history_offline">Launch history has not been synced.</string>
 
     <string name="add_host">Add host</string>
     <string name="edit_host">Edit host</string>
@@ -38,7 +36,6 @@
     <string name="invalid_user">Enter the account name without a password or host.</string>
     <string name="invalid_service">Use 1–64 ASCII letters, digits, _ or -. Do not start with -.</string>
     <string name="duplicate_host">This account and service are already saved for this host.</string>
-    <string name="local_only">This build saves addresses on this phone only. It does not connect to SSH, store credentials or pair devices.</string>
 
     <string name="no_terminal">No open terminal</string>
     <string name="select_session">Choose a session from Dashboard.</string>

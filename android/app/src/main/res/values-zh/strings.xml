@@ -20,8 +20,6 @@
     <string name="history">启动历史</string>
     <string name="disconnected">未连接</string>
     <string name="saved_summary">已保存 %1$d 台主机 · 尚未同步</string>
-    <string name="sessions_offline">连接主机后才能查看会话。</string>
-    <string name="history_offline">尚未同步这台主机的启动历史。</string>
 
     <string name="add_host">添加主机</string>
     <string name="edit_host">编辑主机</string>
@@ -37,7 +35,6 @@
     <string name="invalid_user">请填写账户名，不要包含密码或主机名。</string>
     <string name="invalid_service">限 1–64 位英文字母、数字、下划线或短横线，不能以短横线开头。</string>
     <string name="duplicate_host">这台主机的相同账户和服务实例已保存。</string>
-    <string name="local_only">此版本仅在手机上保存主机地址，不连接 SSH、不保存凭据，也不发起配对。</string>
 
     <string name="no_terminal">尚未打开终端</string>
     <string name="select_session">从概览选择会话。</string>

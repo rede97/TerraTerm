@@ -37,7 +37,7 @@ android {
         }
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "ssh-rules.pro")
         }
     }
     compileOptions {
@@ -58,6 +58,14 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.viewmodel)
+    implementation(libs.androidx.lifecycle.compose)
+    implementation(libs.coroutines.android)
+    implementation(libs.jsch)
+    implementation(libs.bouncycastle)
+    implementation(libs.gson)
+    implementation(libs.scanner)
+    implementation(libs.zxing)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)

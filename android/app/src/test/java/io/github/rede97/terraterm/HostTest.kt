@@ -19,6 +19,19 @@ class HostTest {
         assertNull(lab.copy(alias = "New name").problem(hosts))
     }
 
+    @Test fun changingTheTargetNeverTransfersAnApproval() {
+        val trusted = lab.copy(pin = "SHA256:host", device = Device("phone", "SHA256:phone", "sealed", true))
+        val renamed = lab.copy(alias = "Renamed").edited(trusted)
+        assertEquals(trusted.device, renamed.device)
+        assertEquals(trusted.pin, renamed.pin)
+        for (changed in listOf(trusted.copy(id = "other"), trusted.copy(user = "root"),
+            trusted.copy(address = "other.example"), trusted.copy(port = 2222), trusted.copy(service = "new"))) {
+            val updated = changed.edited(trusted)
+            assertNull(updated.pin)
+            assertNull(updated.device)
+        }
+    }
+
     @Test fun endpointKeepsThePortSeparateFromTheAddress() {
         val ipv6 = lab.copy(address = "2001:db8::1", port = 65535)
         assertNull(ipv6.problem(emptyList()))

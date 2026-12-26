@@ -30,7 +30,17 @@ private fun validAddress(address: String): Boolean {
     return address.length <= 254 && labels.all(dnsLabel::matches)
 }
 
-/** A saved destination, not a trusted host or an authenticated session. */
+internal enum class Authentication { Password, PrivateKey }
+
+internal data class Device(
+    val name: String,
+    val fingerprint: String,
+    val sealedSeed: String,
+    val approved: Boolean = false,
+    val submitted: Boolean = approved,
+)
+
+/** A pin authenticates SSH. A device key separately identifies this client to one service. */
 internal data class Host(
     val id: String,
     val alias: String,
@@ -38,9 +48,19 @@ internal data class Host(
     val port: Int,
     val user: String,
     val service: String,
+    val authentication: Authentication = Authentication.Password,
+    val pin: String? = null,
+    val device: Device? = null,
 ) {
     val title get() = alias.ifEmpty { address }
     val destination: String get() = if (':' in address) "$user@[$address]:$port" else "$user@$address:$port"
+
+    fun sameTarget(other: Host) = address.equals(other.address, ignoreCase = true) &&
+        port == other.port && user == other.user && service.equals(other.service, ignoreCase = true)
+
+    fun edited(original: Host): Host = if (id == original.id && sameTarget(original)) {
+        copy(address = original.address, service = original.service, pin = original.pin, device = original.device)
+    } else copy(pin = null, device = null)
 
     enum class Problem { Address, Port, User, Service, Duplicate }
 
@@ -49,8 +69,7 @@ internal data class Host(
         port !in 1..65535 -> Problem.Port
         user.isEmpty() || user.any { it.isWhitespace() || it.isISOControl() || it in "@:" } -> Problem.User
         !identifier.matches(service) || service.startsWith('-') -> Problem.Service
-        others.any { it.id != id && it.address.equals(address, ignoreCase = true) &&
-            it.port == port && it.user == user && it.service.equals(service, ignoreCase = true) } -> Problem.Duplicate
+        others.any { it.id != id && sameTarget(it) } -> Problem.Duplicate
         else -> null
     }
 }
