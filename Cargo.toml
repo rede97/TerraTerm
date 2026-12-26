@@ -15,6 +15,7 @@ perf-counters = []
 [dependencies]
 cpui = "0.4.3"
 cpui-render = "0.4.3"
+qrcode = { version = "0.14.1", default-features = false }
 reconsole = { path = "../console_test/crates/reconsole" }
 reconsole-protocol = { path = "../console_test/crates/reconsole-protocol" }
 reconsole-platform-windows = { path = "../console_test/crates/reconsole-platform-windows", features = ["service"] }

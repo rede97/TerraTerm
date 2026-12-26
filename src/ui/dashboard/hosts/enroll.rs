@@ -18,12 +18,10 @@ pub(super) struct Form {
     cursor: usize,
     service: String,
     existing: bool,
-    device: String,
     invite: Zeroizing<String>,
     key: String,
-    scope: String,
-    pending: Option<(Pin, Receiver<io::Result<remote::Pairing>>)>,
-    confirmation: Option<(String, String)>,
+    pending: Option<(Pin, Receiver<io::Result<String>>)>,
+    confirmation: Option<(String, PathBuf)>,
     error: Option<String>,
 }
 
@@ -70,10 +68,8 @@ impl Form {
             cursor: 0,
             service: instance.into(),
             existing: false,
-            device: "terraterm".into(),
             invite: Zeroizing::default(),
             key: String::new(),
-            scope: String::new(),
             pending: None,
             confirmation: None,
             error: None,
@@ -259,7 +255,14 @@ impl Form {
             .selected
             .clone()
             .ok_or_else(|| io::Error::other(tr("Choose a saved host")))?;
-        let service = self.service.trim().to_ascii_lowercase();
+        let value = self.invite.trim();
+        let service = if self.existing || remote::pairing_code(value) {
+            self.service.trim().to_ascii_lowercase()
+        } else {
+            remote::pairing_service(value)
+                .ok_or_else(|| io::Error::other(tr("Enter a valid pairing key or 8-digit code.")))?
+                .to_owned()
+        };
         let key = if self.existing {
             PathBuf::from(self.key.trim())
         } else {
@@ -269,21 +272,12 @@ impl Form {
                 .as_nanos();
             path.with_file_name(format!("device-{stamp:x}.rckey"))
         };
-        let scope = self.scope.trim();
-        let session = if self.existing && !scope.is_empty() {
-            if !reconsole::valid_name(scope) {
-                return Err(io::Error::other(tr("Invalid session name")));
-            }
-            Some(scope.to_ascii_lowercase())
-        } else {
-            None
-        };
         let pin = Pin {
             source,
             service,
             key,
-            session,
-            manage: None,
+            session: None,
+            manage: (!self.existing).then_some(true),
         };
         let target = pin.target(settings, palette)?;
         if hosts.iter().any(|h| h.pin.matches(&pin)) {
@@ -297,7 +291,7 @@ impl Form {
             })?;
             return save(path, &pin, false).map(Some);
         }
-        let device = self.device.trim().to_owned();
+        let device = settings.device_name().to_owned();
         let invite = std::mem::take(&mut self.invite);
         let wake = ui.waker();
         let (tx, rx) = mpsc::channel();
@@ -330,13 +324,8 @@ impl Form {
             };
             if let Some(result) = reply {
                 match result {
-                    Ok(pairing) => {
-                        pin.session = pairing.session;
-                        pin.manage = Some(pairing.manage);
-                        self.confirmation = Some((
-                            pairing.confirmation,
-                            format!("{}\n\n{}", pairing.message, pin.key.display()),
-                        ));
+                    Ok(fingerprint) => {
+                        self.confirmation = Some((fingerprint, pin.key.clone()));
                         match save(path, pin, false) {
                             Ok(pins) => saved = Some(pins),
                             Err(e) => self.error = Some(e.to_string()),
@@ -350,18 +339,20 @@ impl Form {
         }
         let mut submit = false;
         ui.dialog(DIALOG).title(tr("Add remote host")).children(|ui|{
-            if let Some((code,confirmation))=&self.confirmation{
-                ui.row().w_fill().gap(12.).items_center().children(|ui|{
-                    ui.text(tr("Confirmation code")).text_size(FS_LABEL).text_color(t.muted);
-                    ui.text(code).mono().text_size(20.).font_weight(WEIGHT_TITLE).text_color(t.accent);
+            if let Some((fingerprint,path))=&self.confirmation{
+                kit::group_title(ui, tr("Pending approval"), t.accent);
+                ui.text(tr("On the host, open Share this PC. Approve only if the device fingerprints match.")).text_size(FS_LABEL).w_fill().text_color(t.muted);
+                ui.row().w_fill().gap(6.).items_center().children(|ui| {
+                    ui.text(fingerprint).w_fill().mono().text_size(FS_LABEL).text_color(t.text);
+                    if kit::square_button(ui,t,Icon::Copy,24.,tr("Copy fingerprint"),false) {
+                        ui.copy_text(fingerprint);
+                    }
                 });
-                ui.text(tr("On the host, open Share this PC, check the fingerprint and enter this code.")).text_size(FS_LABEL).w_fill().text_color(t.muted);
-                ui.text(confirmation).w_fill().mono().text_size(FS_LABEL).text_color(t.text);
+                ui.text(path.display()).w_fill().mono().text_size(FS_CAPTION).text_color(t.muted);
             }else if self.busy(){note(ui,t,tr("Connecting…"),false);}
             else{
                 ui.column().w_fill().gap(10.).children(|ui|{
                     self.choose_host(ui, t, settings, palette);
-                    field(ui,t,tr("Service name"),|ui|{ui.text_input(&mut self.service).w_fill();});
                     kit::hairline(ui,t);
                     kit::segmented(ui, t, &mut self.existing, tr("Device access"), true, |group| {
                         group.item(false, tr("Pair device"));
@@ -369,11 +360,18 @@ impl Form {
                     });
                     if self.existing{
                         field(ui,t,tr("Device key"),|ui|{ui.text_input(&mut self.key).placeholder(r"C:\…\device.rckey").w_fill();});
-                        field(ui,t,tr("Session"),|ui|{ui.text_input(&mut self.scope).placeholder(tr("Only for a session-scoped key")).w_fill();});
                     }else{
-                        field(ui,t,tr("Device name"),|ui|{ui.text_input(&mut self.device).w_fill();});
-                        field(ui,t,tr("Pairing code"),|ui|{ui.text_input(&mut self.invite).password().placeholder(tr("8 digits")).w_fill();});
-                        ui.text(tr("On the remote host, enable SSH access and run reconsole pair. Add --control for input or --manage for history.")).text_size(FS_LABEL).text_color(t.muted).w_fill();
+                        field(ui, t, tr("This device"), |ui| {
+                            let name = settings.device_name();
+                            let line = ui.text(name).font(CHROME_MONO).text_size(FS_LABEL)
+                                .text_color(t.text).w_fill().truncate().response();
+                            ui.tooltip(&line, name);
+                        });
+                        field(ui,t,tr("Pairing"),|ui|{ui.text_input(&mut self.invite).password().revealable().placeholder(tr("Paste a key or enter 8 digits")).w_fill();});
+                        ui.text(tr("Generate a pairing key or code in Share this PC on the remote host.")).text_size(FS_LABEL).text_color(t.muted).w_fill();
+                    }
+                    if self.existing || remote::pairing_code(self.invite.trim()) {
+                        field(ui,t,tr("Service name"),|ui|{ui.text_input(&mut self.service).w_fill();});
                     }
                     ui.text(tr("Requires non-interactive OpenSSH and a verified host key.")).text_size(FS_CAPTION).text_color(t.muted).w_fill();
                 });
@@ -385,7 +383,12 @@ impl Form {
                     if kit::button(ui,t,tr("Done"),ButtonKind::Primary,80.,None,false){ui.close_dialog(DIALOG);}
                 }else{
                     if kit::button(ui,t,tr("Cancel"),ButtonKind::Ghost,80.,None,false){ui.close_dialog(DIALOG);}
-                    let disabled=self.selected.as_ref().and_then(|s|s.resolve(settings,palette)).is_none()||self.service.trim().is_empty()||if self.existing{self.key.trim().is_empty()}else{self.device.trim().is_empty()||self.invite.trim().is_empty()};
+                    let missing = if self.existing {
+                        self.key.trim().is_empty() || self.service.trim().is_empty()
+                    } else {
+                        self.invite.trim().is_empty() || (remote::pairing_code(self.invite.trim()) && self.service.trim().is_empty())
+                    };
+                    let disabled = missing || self.selected.as_ref().and_then(|s|s.resolve(settings,palette)).is_none();
                     submit=kit::button(ui,t,if self.existing{tr("Add")}else{tr("Pair device")},ButtonKind::Primary,80.,None,disabled);
                 }
             });}

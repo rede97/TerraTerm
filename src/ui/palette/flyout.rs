@@ -17,7 +17,6 @@ pub struct Flyout {
     pub open: bool,
     /// The ▾ button's rectangle, kept for the next frame's placement.
     pub anchor: Rect,
-    pub recent_anchor: Rect,
 }
 
 #[track_caller]
@@ -107,9 +106,7 @@ fn column(
 impl Flyout {
     pub fn toolbar_action(&self, ui: &Ui<'_>) -> Option<Action> {
         let (x, y) = ui.pointer()?;
-        if self.recent_anchor.contains(x, y) {
-            Some(Action::Show(Page::Recent))
-        } else if Rect::new(0., 0., COMPACT_W, BAR_H).contains(x, y) {
+        if Rect::new(0., 0., COMPACT_W, BAR_H).contains(x, y) {
             Some(Action::Dashboard)
         } else if !self.open && self.anchor.contains(x, y) {
             Some(Action::Flyout)

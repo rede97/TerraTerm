@@ -2,16 +2,12 @@
 //! Pairing on this computer, independent of the selected tab or remote host.
 mod host;
 
-use super::{
-    ButtonKind, FS_BODY, FS_CAPTION, FS_LABEL, Icon, SessionInfo, Sizing, Status, Tokens, Ui,
-    WEIGHT_TITLE, field, kit, tr,
-};
+use super::{ButtonKind, FS_BODY, FS_CAPTION, FS_LABEL, Icon, Tokens, Ui, WEIGHT_TITLE, kit, tr};
 use host::{Device, Grant, Offer, Request, Role, Snapshot};
 use std::{
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
 
 pub(super) struct Panel {
     instance: String,
@@ -23,11 +19,11 @@ pub(super) struct Panel {
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Scope {
+enum Method {
+    Digits,
     #[default]
-    Choose,
-    One(usize),
-    All,
+    Key,
+    Qr,
 }
 
 enum Confirm {
@@ -38,24 +34,9 @@ enum Confirm {
 #[derive(Default)]
 struct Form {
     allow_ssh: bool,
-    scope: Scope,
-    options: Vec<(Scope, SessionLabel)>,
-    role: Role,
-    code: Zeroizing<String>,
+    method: Method,
+    copied_until: Option<Instant>,
     confirm: Option<Confirm>,
-}
-
-struct SessionLabel {
-    name: String,
-    title: String,
-}
-impl std::fmt::Display for SessionLabel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self.title.is_empty() {
-            write!(f, "{} · ", self.title)?;
-        }
-        f.write_str(&self.name)
-    }
 }
 
 impl Role {
@@ -101,18 +82,16 @@ impl Panel {
                 if let Some(old) = &mut self.state {
                     if old.service != state.service {
                         self.form = Form::default();
+                    } else if state.access.pending.is_none()
+                        && state.offer.is_none()
+                        && old.access.pair_id == state.access.pair_id
+                    {
+                        // Only the issuing window ever receives the secret. A
+                        // replacement from another window must hide the old QR.
+                        state.offer = old.offer.take();
                     } else {
-                        if old.access.pending != state.access.pending {
-                            self.form.code = Zeroizing::default();
-                        }
-                        if state.access.pending.is_none() && state.offer.is_none() {
-                            state.offer = old.offer.take();
-                        }
+                        self.form.copied_until = None;
                     }
-                }
-                if state.offer.is_some() || state.access.pending.is_some() {
-                    self.form.scope = Scope::Choose;
-                    self.form.role = Role::Observe;
                 }
                 self.state = Some(state);
             }
@@ -139,7 +118,7 @@ impl Panel {
         self.form.confirm.take().is_some()
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens, sessions: &[SessionInfo]) {
+    pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens) {
         self.receive();
         // Confirmations size to their contents, independent of the device list
         // and its scroll offset. Do not refresh the target during confirmation.
@@ -203,7 +182,7 @@ impl Panel {
                     request = Some(Request::Refresh);
                 }
             }
-            let pairing = state.offer.is_some() || state.access.pending.is_some();
+            let pairing = state.access.pair_id.is_some();
             if pairing && !busy {
                 if now >= self.refresh {
                     request = Some(Request::Refresh);
@@ -220,7 +199,7 @@ impl Panel {
             ui.key(page, |ui| {
                 ui.scroll().w_fill().max_h(available).children(|ui| {
                     ui.column().w_fill().px(16.).py(12.).gap(9.).children(|ui| {
-                        if let Some(action) = self.form.body(ui, t, state, sessions, busy) {
+                        if let Some(action) = self.form.body(ui, t, state, busy) {
                             request = Some(action);
                         }
                     });
@@ -288,7 +267,6 @@ impl Form {
         ui: &mut Ui<'_>,
         t: &Tokens,
         state: &Snapshot,
-        sessions: &[SessionInfo],
         busy: bool,
     ) -> Option<Request> {
         let mut action = None;
@@ -361,16 +339,16 @@ impl Form {
                 false,
             );
         }
-        prerequisite(ui, t);
         if service.allow_ssh {
             kit::hairline(ui, t);
-            action = if let Some(device) = &state.access.pending {
-                ui.key(&device.fingerprint, |ui| self.approval(ui, t, device, busy))
-            } else if let Some(offer) = &state.offer {
-                invitation(ui, t, offer, busy)
+            action = if let (Some(device), Some(id)) = (&state.access.pending, state.access.pair_id)
+            {
+                ui.key(&device.fingerprint, |ui| approval(ui, t, device, id, busy))
             } else {
-                self.create(ui, t, sessions, busy)
+                self.pairing(ui, t, state, busy)
             };
+        } else {
+            prerequisite(ui, t);
         }
         kit::hairline(ui, t);
         kit::group_title(ui, tr("Paired devices"), t.muted);
@@ -437,202 +415,155 @@ impl Form {
         result
     }
 
-    fn create(
+    fn pairing(
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
-        sessions: &[SessionInfo],
+        state: &Snapshot,
         busy: bool,
     ) -> Option<Request> {
-        self.update_options(sessions);
-        field(ui, t, tr("Session"), |ui| {
-            kit::combobox(
-                ui,
-                &mut self.scope,
-                &self.options,
-                tr("Choose a session"),
-                Sizing::FILL,
-            );
-        });
-        field(ui, t, tr("Device access"), |ui| {
-            kit::segmented(ui, t, &mut self.role, tr("Device access"), true, |items| {
-                for role in [Role::Observe, Role::Control, Role::Manage] {
-                    items.item(role, role.label());
-                }
-            });
-        });
-        let tip = match (self.role, self.scope) {
-            (Role::Observe, Scope::All) => {
-                tr("Read-only access to every current and future session.")
-            }
-            (Role::Observe, _) => {
-                tr("Read-only access, including future sessions with the same name.")
-            }
-            (Role::Control, Scope::All) => {
-                tr("Allows input and commands as you in every current and future session.")
-            }
-            (Role::Control, _) => {
-                tr("Allows input and commands as you, including after a session is recreated.")
-            }
-            (Role::Manage, Scope::All) => {
-                tr("Full access to programs, sessions, directories, profiles and history.")
-            }
-            (Role::Manage, _) => tr("Can run programs and stop or recreate this session."),
-        };
-        note(
+        kit::segmented(
             ui,
             t,
-            tip,
-            self.role != Role::Observe || self.scope == Scope::All,
-        );
-        let mut request = None;
-        ui.row().w_fill().items_center().gap(6.).children(|ui| {
-            ui.text(tr("Replaces any active invite."))
-                .w_fill()
-                .text_size(FS_CAPTION)
-                .text_color(t.muted);
-            // The CLI lists pending requests but cannot read back an offered
-            // code. Let the owner cancel one even after reopening the panel.
-            if kit::button(
-                ui,
-                t,
-                tr("Cancel invite"),
-                ButtonKind::Ghost,
-                0.,
-                None,
-                busy,
-            ) {
-                request = Some(Request::Cancel(None));
-            }
-            if kit::button(
-                ui,
-                t,
-                tr("Create invite"),
-                ButtonKind::Primary,
-                0.,
-                None,
-                busy || self.scope == Scope::Choose,
-            ) {
-                let session = match self.scope {
-                    Scope::Choose => return,
-                    Scope::One(i) => Some(self.options[i].1.name.to_ascii_lowercase()),
-                    Scope::All => None,
-                };
-                request = Some(Request::Invite(Grant {
-                    role: self.role,
-                    session,
-                }));
-            }
-        });
-        request
-    }
-
-    fn update_options(&mut self, sessions: &[SessionInfo]) {
-        let names = sessions
-            .iter()
-            .filter(|s| matches!(s.status, Status::Attached | Status::Detached))
-            .map(|s| {
-                let title = s
-                    .host
-                    .as_ref()
-                    .and_then(|h| h.extra.get("title"))
-                    .and_then(|v| v.as_str())
-                    .and_then(crate::terminal::window_title)
-                    .unwrap_or_else(|| crate::recent::profile_name(&[], &s.command));
-                (s.name.as_str(), title)
-            });
-        let all = tr("All sessions");
-        if self
-            .options
-            .iter()
-            .map(|(_, entry)| (entry.name.as_str(), entry.title.as_str()))
-            .eq(names.clone().chain([(all, "")]))
-        {
-            return;
-        }
-        let mut options: Vec<_> = names
-            .enumerate()
-            .map(|(i, (name, title))| {
-                (
-                    Scope::One(i),
-                    SessionLabel {
-                        name: name.into(),
-                        title: title.into(),
-                    },
-                )
-            })
-            .collect();
-        // Never transfer a selection to the next row (especially All) when a
-        // session disappears between frames.
-        if let Scope::One(i) = self.scope {
-            self.scope = options
-                .iter()
-                .find(|(_, entry)| entry.name == self.options[i].1.name)
-                .map_or(Scope::Choose, |(scope, _)| *scope);
-        }
-        options.push((
-            Scope::All,
-            SessionLabel {
-                name: all.into(),
-                title: String::new(),
+            &mut self.method,
+            tr("Pairing method"),
+            true,
+            |items| {
+                items.item(Method::Digits, tr("Numeric code"));
+                items.item(Method::Key, tr("Pairing key"));
+                items.item(Method::Qr, tr("QR code"));
             },
-        ));
-        self.options = options;
-    }
-
-    fn approval(
-        &mut self,
-        ui: &mut Ui<'_>,
-        t: &Tokens,
-        device: &Device,
-        busy: bool,
-    ) -> Option<Request> {
-        kit::group_title(ui, tr("Pending approval"), t.accent);
-        identity(ui, t, device);
+        );
+        let digits = self.method == Method::Digits;
+        // Key and QR are two views of one secret. Switching to a different
+        // credential type requires an explicit issuance, never a silent downgrade.
+        if let (Some(id), Some(offer)) = (state.access.pair_id, &state.offer)
+            && digits == offer.qr.is_none()
+        {
+            return self.invitation(ui, t, offer, id, busy);
+        }
         note(
             ui,
             t,
             tr(
-                "Verify the fingerprint and access. Enter the confirmation code from the other device, not the invite.",
+                "Approval allows running programs as you, managing all current and future sessions, browsing directories, profiles and history.",
             ),
             true,
         );
+        prerequisite(ui, t);
         let mut request = None;
-        ui.row().w_fill().gap(8.).items_center().children(|ui| {
-            kit::editors(ui, |ui| {
-                ui.text_input(&mut self.code)
-                    .password()
-                    .placeholder(tr("8 digits"))
-                    .w_fill();
-            });
-            if kit::button(
-                ui,
-                t,
-                tr("Cancel invite"),
-                ButtonKind::Ghost,
-                0.,
-                None,
-                busy,
-            ) {
-                request = Some(Request::Cancel(Some(device.clone())));
+        ui.row().w_fill().items_center().gap(8.).children(|ui| {
+            let active = state.access.pair_id;
+            let hint = if active.is_some() {
+                tr("Generating a new invite invalidates the previous one.")
+            } else {
+                tr("One use. Approve within 10 minutes.")
+            };
+            ui.text(hint)
+                .w_fill()
+                .text_size(FS_LABEL)
+                .text_color(t.muted);
+            if let Some(id) = active
+                && cancel(ui, t, busy)
+            {
+                request = Some(Request::Cancel(id));
             }
-            if kit::button(
-                ui,
-                t,
-                tr("Approve"),
-                ButtonKind::Primary,
-                0.,
-                None,
-                busy || !host::eight_digits(&self.code),
-            ) {
-                request = Some(Request::Approve(
-                    device.clone(),
-                    std::mem::take(&mut self.code),
-                ));
+            let label = match self.method {
+                Method::Digits => tr("Generate code"),
+                Method::Key => tr("Generate key"),
+                Method::Qr => tr("Generate QR code"),
+            };
+            if kit::button(ui, t, label, ButtonKind::Primary, 0., None, busy) {
+                request = Some(Request::Invite { digits });
             }
         });
         request
     }
+
+    fn invitation(
+        &mut self,
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        offer: &Offer,
+        id: u64,
+        busy: bool,
+    ) -> Option<Request> {
+        let now = Instant::now();
+        let left = offer.expires.saturating_duration_since(now);
+        ui.request_repaint_after(left.min(Duration::from_secs(1)));
+        let mut request = None;
+        ui.row().w_fill().gap(16.).items_center().children(|ui| {
+            if self.method == Method::Qr && let Some(qr) = &offer.qr {
+                qr_code(ui, qr);
+            }
+            ui.column().w_fill().gap(10.).children(|ui| {
+                ui.row().w_fill().gap(8.).items_center().children(|ui| {
+                    kit::group_title(ui, tr("All sessions"), t.muted);
+                    ui.spacer();
+                    let seconds = left.as_secs_f32().ceil() as u64;
+                    ui.text(format_args!("{}:{:02}", seconds / 60, seconds % 60))
+                        .mono().text_size(FS_BODY).font_weight(WEIGHT_TITLE)
+                        .text_color(if seconds <= 60 { t.warn } else { t.accent });
+                });
+                if self.method != Method::Qr {
+                    let size = if self.method == Method::Digits { 24. } else { FS_BODY };
+                    ui.text(offer.key.as_str()).w_fill().mono().text_size(size).text_color(t.text);
+                }
+                note(ui, t, if self.method == Method::Qr {
+                    tr("Scan with a compatible client. Keep this QR code private.")
+                } else {
+                    tr("On the other device, open Add remote host → Pair device. Share this invitation privately.")
+                }, false);
+                ui.row().w_fill().justify_end().gap(6.).children(|ui| {
+                    if cancel(ui, t, busy) { request = Some(Request::Cancel(id)); }
+                    let copied = self.copied_until.is_some_and(|until| now < until);
+                    let label = if copied { tr("Copied") } else if self.method == Method::Digits { tr("Copy code") } else { tr("Copy key") };
+                    let icon = if copied { Icon::Check } else { Icon::Copy };
+                    if kit::button(ui, t, label, ButtonKind::Primary, 100., Some(icon), false) {
+                        ui.copy_text(offer.key.as_str());
+                        self.copied_until = Some(now + Duration::from_secs(2));
+                        ui.request_repaint();
+                    }
+                });
+            });
+        });
+        request
+    }
+}
+
+fn cancel(ui: &mut Ui<'_>, t: &Tokens, busy: bool) -> bool {
+    kit::button(
+        ui,
+        t,
+        tr("Cancel invite"),
+        ButtonKind::Ghost,
+        0.,
+        None,
+        busy,
+    )
+}
+
+fn approval(ui: &mut Ui<'_>, t: &Tokens, device: &Device, id: u64, busy: bool) -> Option<Request> {
+    kit::group_title(ui, tr("Pending approval"), t.accent);
+    identity(ui, t, device);
+    note(
+        ui,
+        t,
+        tr(
+            "Compare the fingerprint with the requesting device. Approving grants management of all current and future sessions.",
+        ),
+        true,
+    );
+    let mut request = None;
+    ui.row().w_fill().justify_end().gap(8.).children(|ui| {
+        if cancel(ui, t, busy) {
+            request = Some(Request::Cancel(id));
+        }
+        if kit::button(ui, t, tr("Approve"), ButtonKind::Primary, 0., None, busy) {
+            request = Some(Request::Approve(device.clone()));
+        }
+    });
+    request
 }
 
 fn prerequisite(ui: &mut Ui<'_>, t: &Tokens) {
@@ -646,71 +577,38 @@ fn prerequisite(ui: &mut Ui<'_>, t: &Tokens) {
     );
 }
 
-fn invitation(ui: &mut Ui<'_>, t: &Tokens, offer: &Offer, busy: bool) -> Option<Request> {
-    let left = offer.expires.saturating_duration_since(Instant::now());
-    ui.request_repaint_after(left.min(Duration::from_secs(1)));
-    grant_line(ui, t, &offer.grant);
-    let mut request = None;
-    ui.row().w_fill().items_center().gap(12.).children(|ui| {
-        ui.text(tr("Pairing code"))
-            .text_size(FS_LABEL)
-            .text_color(t.muted);
-        ui.text(offer.code.as_str())
-            .mono()
-            .text_size(20.)
-            .font_weight(WEIGHT_TITLE)
-            .text_color(t.accent);
-        let seconds = left.as_secs_f32().ceil() as u64;
-        ui.text(format_args!("{}:{:02}", seconds / 60, seconds % 60))
-            .mono()
-            .text_size(FS_LABEL)
-            .text_color(t.muted);
-        ui.spacer();
-        if kit::button(
-            ui,
-            t,
-            tr("Cancel invite"),
-            ButtonKind::Danger,
-            0.,
-            None,
-            busy,
-        ) {
-            request = Some(Request::Cancel(None));
+fn qr_code(ui: &mut Ui<'_>, qr: &qrcode::QrCode) {
+    use cpui::{Color, Rect};
+    // Four white modules on all sides, with integer physical pixels per
+    // module even on a fractional DPI display. Never tint with the theme.
+    let width = qr.width();
+    let modules = (width + 8) as f32;
+    let scale = ui.scale_factor();
+    let unit = (164. * scale / modules).round().max(1.) / scale;
+    let side = modules * unit;
+    ui.canvas(side, side).pointer_events_none().paint(|p| {
+        p.rect(Rect::new(0., 0., side, side), Color::hex(0xffffff));
+        for y in 0..width {
+            let mut x = 0;
+            while x < width {
+                if qr[(x, y)] == qrcode::Color::Light {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < width && qr[(x, y)] == qrcode::Color::Dark {
+                    x += 1;
+                }
+                p.rect(
+                    Rect::new(
+                        (start + 4) as f32 * unit,
+                        (y + 4) as f32 * unit,
+                        (x - start) as f32 * unit,
+                        unit,
+                    ),
+                    Color::hex(0),
+                );
+            }
         }
     });
-    note(
-        ui,
-        t,
-        tr(
-            "On the other device, choose Add remote host → Pair device. Share this code privately. Closing this panel does not cancel it.",
-        ),
-        false,
-    );
-    request
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_vanishing_scope_never_promotes_an_invite_to_all_sessions() {
-        let session = |name: &str| SessionInfo {
-            name: name.into(),
-            status: Status::Detached,
-            auto_remove: false,
-            remember: false,
-            cwd: None,
-            command: Vec::new(),
-            host: None,
-            error: None,
-        };
-        let mut form = Form::default();
-        form.update_options(&[session("one"), session("two")]);
-        form.scope = Scope::One(1);
-        form.update_options(&[session("two"), session("one")]);
-        assert!(form.scope == Scope::One(0));
-        form.update_options(&[]);
-        assert!(form.scope == Scope::Choose);
-    }
 }

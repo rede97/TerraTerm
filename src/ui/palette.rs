@@ -1701,7 +1701,7 @@ impl Palette {
                         }
                     }
                 } else if let Some(panel) = &mut self.sharing {
-                    ui.key(page, |ui| panel.ui(ui, &t, &self.sessions));
+                    ui.key(page, |ui| panel.ui(ui, &t));
                 } else if let Some(panel) = &mut self.inspector {
                     action = ui.key(page, |ui| panel.ui(ui, &t, &mut dismiss));
                 } else if self.launcher.is_some() {

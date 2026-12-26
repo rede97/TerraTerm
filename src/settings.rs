@@ -82,6 +82,9 @@ impl Disabled {
 #[serde(default)]
 pub struct Settings {
     pub language: Lang,
+    /// Empty follows the local computer name, even after a rename.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
     pub skin: Skin,
     /// Empty follows the interface skin until the user picks a terminal scheme.
     pub color_scheme: String,
@@ -113,6 +116,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Lang::default(),
+            device_name: String::new(),
             skin: Skin::default(),
             color_scheme: String::new(),
             custom_schemes: Vec::new(),
@@ -135,7 +139,40 @@ impl Default for Settings {
     }
 }
 
+fn desktop_name(host: &str) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::from("desktop-");
+    for c in host.trim().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+            name.push(c.to_ascii_lowercase());
+        } else {
+            // Keep non-ASCII machine names distinct using protocol-safe text.
+            write!(&mut name, "u{:x}", c as u32).unwrap();
+        }
+        if name.len() >= 64 - "-terraterm".len() {
+            name.truncate(64 - "-terraterm".len());
+            break;
+        }
+    }
+    if name == "desktop-" {
+        name.push_str("pc");
+    }
+    name.push_str("-terraterm");
+    name
+}
+
 impl Settings {
+    pub fn device_name(&self) -> &str {
+        static DEFAULT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            desktop_name(&env::var("COMPUTERNAME").unwrap_or_default())
+        });
+        if self.device_name.is_empty() {
+            &DEFAULT
+        } else {
+            &self.device_name
+        }
+    }
+
     pub fn default_shell<'a>(&self, local: &'a [Profile]) -> Option<&'a Profile> {
         let enabled = |p: &&Profile| !self.disabled.shells.contains(&p.name);
         local
@@ -309,6 +346,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_name_is_portable_and_only_overrides_are_stored() {
+        assert_eq!(desktop_name("LAB-PC"), "desktop-lab-pc-terraterm");
+        assert_ne!(desktop_name("一"), desktop_name("二"));
+        for host in ["", "work.pc", &"电脑".repeat(64)] {
+            let name = desktop_name(host);
+            assert!(reconsole_protocol::valid_name(&name) && name.ends_with("-terraterm"));
+        }
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(
+            serde_json::to_value(&settings)
+                .unwrap()
+                .get("device_name")
+                .is_none()
+        );
+        settings.device_name = "living-room".into();
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored.device_name(), "living-room");
+    }
+
     #[test]
     fn restore_only_resident_tabs_in_strip_order_regardless_of_launch_name() {
         let mark = |name: &str| Bookmark {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Owner commands only. The CLI authenticates the manager and owns device storage.
-use crate::{i18n::tr, profiles};
+use crate::{i18n::tr, profiles, remote};
 use reconsole_protocol::valid_name;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -28,10 +28,9 @@ use zeroize::Zeroizing;
 
 pub(super) type Result<T, E = &'static str> = std::result::Result<T, E>;
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Role {
-    #[default]
     Observe,
     Control,
     Manage,
@@ -55,6 +54,7 @@ pub(super) struct Device {
 
 #[derive(Default, Deserialize)]
 pub(super) struct Devices {
+    pub pair_id: Option<u64>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub pending: Option<Device>,
     pub devices: Vec<Device>,
@@ -67,9 +67,9 @@ pub(super) struct Running {
 }
 
 pub(super) struct Offer {
-    pub code: Zeroizing<String>,
+    pub key: Zeroizing<String>,
+    pub qr: Option<qrcode::QrCode>,
     pub expires: Instant,
-    pub grant: Grant,
 }
 
 pub(super) struct Snapshot {
@@ -82,14 +82,10 @@ pub(super) enum Request {
     Refresh,
     Start(bool),
     Stop,
-    Invite(Grant),
-    Cancel(Option<Device>),
-    Approve(Device, Zeroizing<String>),
+    Invite { digits: bool },
+    Cancel(u64),
+    Approve(Device),
     Revoke(Device),
-}
-
-pub(super) fn eight_digits(text: &str) -> bool {
-    text.len() == 8 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn invalid() -> &'static str {
@@ -169,8 +165,8 @@ impl Host<'_> {
             .map_err(|_| {
                 tr("Cannot run the local reconsole.exe. Check its installation and permissions.")
             })?;
-        // The invite and QR token both appear in stdout. Never forward process
-        // output or parser errors into diagnostics, even on failure.
+        // stdout can contain a pairing secret. Never forward it or parser
+        // errors into diagnostics, even on failure.
         let bytes = Zeroizing::new(output.stdout);
         if !output.status.success() {
             return Err(error);
@@ -209,6 +205,11 @@ impl Host<'_> {
                 tr("Cannot read devices. Check the local service and update ReConsole."),
             )
             .await?;
+        if list.pending.is_some() && list.pair_id.is_none() {
+            return Err(tr(
+                "Update ReConsole and restart its service before pairing.",
+            ));
+        }
         for device in list.pending.iter().chain(&list.devices) {
             if !valid_name(&device.name)
                 || device
@@ -228,44 +229,45 @@ impl Host<'_> {
         Ok(list)
     }
 
-    async fn invite(&self, grant: Grant) -> Result<Offer> {
+    async fn invite(&self, digits: bool) -> Result<(u64, Offer)> {
         #[derive(Deserialize)]
         struct Invitation {
-            code: String,
+            key: String,
+            pair_id: u64,
             expires_in: u64,
-            #[serde(flatten)]
-            grant: Grant,
-        }
-        let scope;
-        let mut args = vec!["pair"];
-        if let Some(name) = &grant.session {
-            scope = format!("--session={name}");
-            args.push(&scope);
-        }
-        match grant.role {
-            Role::Observe => {}
-            Role::Control => args.push("--control"),
-            Role::Manage => args.push("--manage"),
         }
         let start = Instant::now();
         let reply: Invitation = self
             .call(
-                &args,
+                if digits {
+                    &["pair", "--digits"]
+                } else {
+                    &["pair"]
+                },
                 tr("Cannot create an invite. Check that the service allows SSH."),
             )
             .await?;
-        let code = Zeroizing::new(reply.code);
-        let expires = start
-            .checked_add(Duration::from_secs(reply.expires_in))
-            .ok_or_else(invalid)?;
-        if !eight_digits(&code) || reply.grant != grant || expires <= Instant::now() {
+        let key = Zeroizing::new(reply.key);
+        if reply.expires_in != 600 {
             return Err(invalid());
         }
-        Ok(Offer {
-            code,
-            expires,
-            grant,
-        })
+        let qr = if digits && remote::pairing_code(&key) {
+            None
+        } else if !digits
+            && remote::pairing_service(&key).is_some_and(|s| s.eq_ignore_ascii_case(self.instance))
+        {
+            Some(qrcode::QrCode::new(key.as_bytes()).map_err(|_| invalid())?)
+        } else {
+            return Err(invalid());
+        };
+        Ok((
+            reply.pair_id,
+            Offer {
+                key,
+                qr,
+                expires: start + Duration::from_secs(reply.expires_in),
+            },
+        ))
     }
 
     async fn confirm(&self, args: &[&str], error: &'static str) -> Result<()> {
@@ -315,30 +317,38 @@ impl Host<'_> {
                 .await?;
                 service = self.status().await?;
             }
-            Request::Invite(grant) if service.is_some_and(|s| s.allow_ssh) => {
-                let access = self.devices().await?;
+            Request::Invite { digits } if service.is_some_and(|s| s.allow_ssh) => {
+                let mut access = self.devices().await?;
                 if access.pending.is_some() {
                     return Err(changed);
                 }
-                let offer = Some(self.invite(grant).await?);
+                let (id, offer) = self.invite(digits).await?;
+                access.pair_id = Some(id);
                 return Ok(Snapshot {
                     service,
                     access,
-                    offer,
+                    offer: Some(offer),
                 });
             }
-            Request::Cancel(pending) if self.devices().await?.pending == pending => {
+            Request::Cancel(id) if self.devices().await?.pair_id == Some(id) => {
                 self.confirm(
                     &["pair", "cancel"],
                     tr("Cannot cancel the invite. Refresh and check the service."),
                 )
                 .await?;
             }
-            Request::Approve(device, code)
-                if eight_digits(&code)
-                    && self.devices().await?.pending.as_ref() == Some(&device) =>
-            {
-                self.confirm(&["devices", "approve", "--", &device.name, &code], tr("Approval failed. Refresh and check the code on the requesting device or invite it again.")).await?;
+            Request::Approve(device) if self.devices().await?.pending.as_ref() == Some(&device) => {
+                self.confirm(
+                    &[
+                        "devices",
+                        "approve",
+                        "--",
+                        &device.name,
+                        &device.fingerprint,
+                    ],
+                    tr("Approval failed. Check the device fingerprint or create a new invitation."),
+                )
+                .await?;
             }
             Request::Revoke(device) if self.devices().await?.devices.contains(&device) => {
                 self.confirm(
@@ -405,13 +415,5 @@ mod tests {
         assert!(serde_json::from_str::<Grant>(r#"{"role":"observe"}"#).is_err());
         let all: Grant = serde_json::from_str(r#"{"role":"observe","session":null}"#).unwrap();
         assert!(all.session.is_none());
-    }
-
-    #[test]
-    fn confirmation_preserves_leading_zeroes_and_rejects_non_ascii() {
-        assert!(eight_digits("00001234"));
-        for wrong in ["1234", "123456789", "12é4567", "+1234567", "1234567 "] {
-            assert!(!eight_digits(wrong));
-        }
     }
 }

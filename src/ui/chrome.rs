@@ -35,8 +35,8 @@ const CLOSE_INSET: f32 = 6.;
 const BADGE_INSET: f32 = 10.;
 const CHOICE_GAP: f32 = 4.;
 const CONTROLS_W: f32 = 3. * WIN_BTN + 2. * WIN_BTN_GAP;
-// Sidebar, new/menu/recent, find/settings, divider and controls.
-const FIXED_W: f32 = 6. * COMPACT_W + 9. + CONTROLS_W;
+// Sidebar, new/menu, find/settings, divider and controls.
+const FIXED_W: f32 = 5. * COMPACT_W + 9. + CONTROLS_W;
 
 fn strip_space(width: f32) -> f32 {
     let caption = (width * 0.15).clamp(84., 160.);
@@ -791,44 +791,30 @@ impl Chrome {
             ) {
                 action = Some(Action::Default);
             }
-            for (icon, tip, shortcut, anchor, target) in [
-                (
-                    Icon::ChevronDown,
-                    tr("Choose a terminal"),
-                    keys.label(Command::Choose),
-                    &mut flyout.anchor,
-                    Action::Flyout,
-                ),
-                (
-                    Icon::History,
-                    Command::Recent.label(),
-                    keys.label(Command::Recent),
-                    &mut flyout.recent_anchor,
-                    Action::Show(Page::Recent),
-                ),
-            ] {
-                let (_, hit) = kit::interactive_keyed(
-                    ui,
-                    tip,
-                    Style::column().size(COMPACT_W, BAR_H),
-                    |ui, over| {
-                        ui.row()
-                            .absolute()
-                            .inset(0.)
-                            .center()
-                            .bg(if over { t.chrome_hover } else { CLEAR })
-                            .children(|ui| {
-                                ui.icon(icon)
-                                    .size(if icon == Icon::ChevronDown { 12. } else { 15. })
-                                    .text_color(if over { t.accent } else { t.chrome_text });
+            let tip = tr("Choose a terminal");
+            let (_, hit) = kit::interactive_keyed(
+                ui,
+                tip,
+                Style::column().size(COMPACT_W, BAR_H),
+                |ui, over| {
+                    ui.row()
+                        .absolute()
+                        .inset(0.)
+                        .center()
+                        .bg(if over { t.chrome_hover } else { CLEAR })
+                        .children(|ui| {
+                            ui.icon(Icon::ChevronDown).size(12.).text_color(if over {
+                                t.accent
+                            } else {
+                                t.chrome_text
                             });
-                    },
-                );
-                kit::shortcut_tip(ui, &hit, tip, shortcut);
-                *anchor = hit.rect();
-                if hit.clicked() {
-                    action = Some(target);
-                }
+                        });
+                },
+            );
+            kit::shortcut_tip(ui, &hit, tip, keys.label(Command::Choose));
+            flyout.anchor = hit.rect();
+            if hit.clicked() {
+                action = Some(Action::Flyout);
             }
             ui.row().w_fill().h(BAR_H).children(|_| {});
             if active.is_some_and(|i| tabs[i].embedded())

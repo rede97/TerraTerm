@@ -275,32 +275,18 @@ struct Enrollment<'a> {
     invite: &'a str,
 }
 
-pub struct Pairing {
-    pub message: String,
-    pub session: Option<String>,
-    pub manage: bool,
-    pub confirmation: String,
-}
-
-/// Called off the UI thread. The pending DPAPI file rolls back on any failure.
-pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<Pairing> {
+/// Return this device's fingerprint for owner approval. The pending DPAPI
+/// file rolls back if the signed enrollment request fails.
+pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<String> {
     target.validate()?;
     let mut target = target.clone();
     target.service.make_ascii_lowercase();
     let invite = invite.trim();
-    let code = invite.len() == 8 && invite.bytes().all(|c| c.is_ascii_digit());
-    let qr = invite
-        .strip_prefix("reconsole:pair:v1:")
-        .and_then(|s| s.split_once(':'))
-        .is_some_and(|(service, token)| {
-            service == target.service
-                && token.len() == 32
-                && token.bytes().all(|c| c.is_ascii_hexdigit())
-        });
-    if !valid_name(device) || !(code || qr) {
-        return Err(invalid(
-            "Enter a valid ReConsole device name and pairing code",
-        ));
+    if !valid_name(device) {
+        return Err(invalid("Check the device name in Settings → General."));
+    }
+    if !super::pairing_code(invite) && super::pairing_service(invite) != Some(&target.service) {
+        return Err(invalid("Enter a valid pairing key or 8-digit code."));
     }
     let name = device.to_ascii_lowercase();
     let request = Enrollment {
@@ -317,40 +303,20 @@ pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<Pairing> 
         )
     })?;
     let runtime = super::runtime()?;
-    let (confirmation, fingerprint, session, manage) = runtime.block_on(async {
+    let fingerprint = runtime.block_on(async {
         let (bridge, reply, packet) = Bridge::begin(&target, &key, &bytes).await?;
-        if reply["pending"] != name {
+        if reply["pending"] != name
+            || reply["role"] != "manage"
+            || reply.get("session") != Some(&Value::Null)
+        {
             return Err(bad_reply());
         }
         bridge.finish().await?;
-        // Only our locally signed live-manager packet determines these values.
-        let public = packet[..32].try_into().unwrap();
-        let session = match &reply["session"] {
-            Value::Null => None,
-            Value::String(name) if valid_name(name) => Some(name.to_ascii_lowercase()),
-            _ => return Err(bad_reply()),
-        };
-        Ok((
-            device::confirmation(&packet),
-            device::fingerprint(public),
-            session,
-            reply["role"] == "manage",
-        ))
+        // Never trust a fingerprint supplied by the remote endpoint.
+        Ok(device::fingerprint(packet[..32].try_into().unwrap()))
     })?;
     key.persist()?;
-    let separator = if name.starts_with('-') { "-- " } else { "" };
-    let message = format!(
-        "{} {fingerprint}\n{}\nreconsole --service {} devices approve {separator}{name} {confirmation}",
-        tr("Fingerprint:"),
-        tr("Verify the fingerprint and approve on the remote host:"),
-        target.service
-    );
-    Ok(Pairing {
-        message,
-        session,
-        manage,
-        confirmation,
-    })
+    Ok(fingerprint)
 }
 
 #[cfg(test)]
@@ -372,6 +338,29 @@ mod tests {
             service: "desktop".into(),
             key: r"C:\private\device.key".into(),
         }
+    }
+
+    #[test]
+    fn pairing_accepts_leading_zeroes_but_never_a_destination_or_command() {
+        use crate::remote::{pairing_code, pairing_service};
+        assert!(pairing_code("00001234"));
+        for invalid in ["1234", "123456789", "12é4567", "+1234567", "1234567 "] {
+            assert!(!pairing_code(invalid));
+        }
+        let key = "reconsole:pair:v1:lab-2:0123456789abcdef0123456789abcdef";
+        assert_eq!(pairing_service(key), Some("lab-2"));
+        for invalid in [
+            "",
+            "-option",
+            "other:port",
+            "host/path",
+            "a&dir",
+            "user@host",
+        ] {
+            assert_eq!(pairing_service(&key.replace("lab-2", invalid)), None);
+        }
+        assert!(pairing_service(&key[..key.len() - 1]).is_none());
+        assert!(pairing_service(&key.replace("abcdef", "abXdef")).is_none());
     }
 
     #[test]

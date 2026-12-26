@@ -93,6 +93,7 @@ impl Panel {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Setting {
     Language,
+    DeviceName,
     Restore,
     InlineTabConfirm,
     History,
@@ -124,8 +125,9 @@ fn segments<V: PartialEq, const N: usize>(
 }
 
 impl Setting {
-    const ALL: [Setting; 15] = [
+    const ALL: [Setting; 16] = [
         Setting::Language,
+        Setting::DeviceName,
         Setting::Restore,
         Setting::InlineTabConfirm,
         Setting::History,
@@ -144,9 +146,12 @@ impl Setting {
 
     fn panel(self) -> Panel {
         match self {
-            Self::Language | Self::Restore | Self::InlineTabConfirm | Self::History | Self::Ime => {
-                Panel::General
-            }
+            Self::Language
+            | Self::DeviceName
+            | Self::Restore
+            | Self::InlineTabConfirm
+            | Self::History
+            | Self::Ime => Panel::General,
             Self::Skin
             | Self::UiFontSize
             | Self::Fonts
@@ -162,6 +167,7 @@ impl Setting {
     fn group(self) -> &'static str {
         match self {
             Self::Language => tr("Language"),
+            Self::DeviceName => tr("Device pairing"),
             Self::Restore | Self::InlineTabConfirm | Self::History => tr("Session"),
             Self::Ime => tr("Input method"),
             Self::Skin | Self::UiFontSize => tr("Interface"),
@@ -175,6 +181,7 @@ impl Setting {
     fn label(self) -> &'static str {
         match self {
             Self::Language => tr("Interface language"),
+            Self::DeviceName => tr("Device name"),
             Self::Restore => tr("Reconnect tabs on startup"),
             Self::InlineTabConfirm => tr("Inline tab confirmation"),
             Self::History => tr("New session history"),
@@ -195,6 +202,7 @@ impl Setting {
     fn description(self) -> Option<&'static str> {
         Some(match self {
             Self::Language => tr("The language of the interface and of these settings."),
+            Self::DeviceName => tr("Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name."),
             Self::Restore => {
                 tr("Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions.")
             }
@@ -228,6 +236,7 @@ impl Setting {
     fn key(self) -> &'static str {
         match self {
             Self::Language => "language",
+            Self::DeviceName => "device-name",
             Self::Restore => "restore",
             Self::InlineTabConfirm => "inline-tab-confirm",
             Self::History => "history",
@@ -317,6 +326,7 @@ impl Page {
         let (d, s) = (&self.draft, &self.defaults);
         match setting {
             Setting::Language => d.language != s.language,
+            Setting::DeviceName => !d.device_name.is_empty(),
             Setting::Restore => d.restore != s.restore,
             Setting::InlineTabConfirm => d.inline_tab_confirm != s.inline_tab_confirm,
             Setting::History => d.history_mib != s.history_mib,
@@ -341,6 +351,7 @@ impl Page {
         let d = &mut self.draft;
         match setting {
             Setting::Language => d.language = s.language,
+            Setting::DeviceName => d.device_name.clear(),
             Setting::Restore => d.restore = s.restore,
             Setting::InlineTabConfirm => d.inline_tab_confirm = s.inline_tab_confirm,
             Setting::History => d.history_mib = s.history_mib,
@@ -528,6 +539,20 @@ impl Page {
                 &mut d.language,
                 Lang::ALL.map(|lang| (lang, lang.label())),
             ),
+            Setting::DeviceName => kit::editors(ui, |ui| {
+                let changed = ui
+                    .text_input(&mut d.device_name)
+                    .placeholder(self.defaults.device_name())
+                    .max_length(64)
+                    .w(264.)
+                    .response()
+                    .changed();
+                if changed {
+                    d.device_name
+                        .retain(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+                }
+                changed
+            }),
             Setting::Padding => {
                 kit::stepper(ui, t, &mut d.terminal_layout.padding, 0..=MAX_PADDING, key)
             }

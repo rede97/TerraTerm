@@ -5,7 +5,7 @@ mod bridge;
 pub mod catalog;
 mod monitor;
 
-pub use bridge::{Pairing, pair};
+pub use bridge::pair;
 pub use monitor::{Monitor, Recent, Row};
 
 use crate::{i18n::tr, ssh::Host};
@@ -49,6 +49,21 @@ pub enum Launch {
         location: Location,
         history_mib: u32,
     },
+}
+
+pub(crate) fn pairing_code(value: &str) -> bool {
+    value.len() == 8 && value.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Only the local service identifier can come from a pairing key. The SSH
+/// destination must always come from a saved, verified profile.
+pub(crate) fn pairing_service(key: &str) -> Option<&str> {
+    let (service, token) = key.strip_prefix("reconsole:pair:v1:")?.split_once(':')?;
+    (valid_name(service)
+        && !service.starts_with('-')
+        && token.len() == 32
+        && token.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(service)
 }
 
 fn invalid(reason: &'static str) -> io::Error {

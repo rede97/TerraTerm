@@ -10,10 +10,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Float over terminal" => "悬浮在终端上方",
         "Not reported" => "未上报",
         "Aborting requires management access" => "需要管理权限才能终止会话",
-        "Confirmation code" => "确认码",
-        "On the host, open Share this PC, check the fingerprint and enter this code." => {
-            "在主机上打开“共享本机”，核对设备指纹并输入此确认码。"
+        "On the host, open Share this PC. Approve only if the device fingerprints match." => {
+            "请在主机上打开“共享本机”，两端设备指纹一致时再批准。"
         }
+        "Copy fingerprint" => "复制指纹",
         "Working directory" => "工作目录",
         "Uptime" => "运行时间",
         "Profile" => "配置",
@@ -23,7 +23,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Paused" => "已暂停",
         "Finished" => "已完成",
         "Invalid session name" => "会话名称无效",
-        "Only for a session-scoped key" => "仅限单一会话的密钥需填写",
         "This session is attached. Aborting ends the process for every client and discards unsaved work." => {
             "此会话正在使用中。终止将断开所有客户端，并丢弃未保存的工作。"
         }
@@ -51,7 +50,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Stop service?" => "停止服务？",
         "Revoke device access?" => "撤销设备授权？",
         "Connected clients will be disconnected and the current invite will expire." => {
-            "已连接的客户端将断开，当前邀请码将失效。"
+            "已连接的客户端将断开，当前配对邀请将失效。"
         }
         "Terminal sessions will keep running. You can reconnect after restarting the service." => {
             "终端会话会继续运行，重新启动服务后可再次连接。"
@@ -61,36 +60,44 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "此设备将断开连接，再次接入须重新配对。会话会继续运行。"
         }
         "Confirm revocation" => "确认撤销授权",
-        "Choose a session" => "选择会话",
-        "Read-only access to every current and future session." => {
-            "可只读查看所有当前和今后的会话。"
+        "Device pairing" => "设备配对",
+        "Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name." => {
+            "新配对时向远程主机显示。限 64 个英文字母、数字、- 或 _。清空后根据计算机名自动生成。"
         }
-        "Read-only access, including future sessions with the same name." => {
-            "只读查看此会话，包括今后同名的会话。"
+        "Pairing method" => "配对方式",
+        "Numeric code" => "数字配对码",
+        "Pairing key" => "配对 Key",
+        "QR code" => "二维码",
+        "Approval allows running programs as you, managing all current and future sessions, browsing directories, profiles and history." => {
+            "批准后，对方可用你的身份运行程序、管理所有现有和未来的会话，并访问目录、配置和历史记录。"
         }
-        "Allows input and commands as you in every current and future session." => {
-            "可在所有当前和今后的会话中以你的身份输入并执行命令。"
+        "Generating a new invite invalidates the previous one." => {
+            "重新生成后，原配对邀请立即失效。"
         }
-        "Allows input and commands as you, including after a session is recreated." => {
-            "可用你的身份输入并执行命令，重建同名会话后仍有效。"
-        }
-        "Full access to programs, sessions, directories, profiles and history." => {
-            "可运行程序、管理所有会话、浏览目录并访问配置与历史记录。"
-        }
-        "Can run programs and stop or recreate this session." => "可运行程序、停止或重建此会话。",
-        "Replaces any active invite." => "新邀请会替换当前邀请。",
+        "One use. Approve within 10 minutes." => "仅可使用一次，须在 10 分钟内完成审批。",
+        "Generate code" => "生成配对码",
+        "Generate key" => "生成 Key",
+        "Generate QR code" => "生成二维码",
         "Cancel invite" => "取消邀请",
-        "Create invite" => "创建邀请",
+        "Copied" => "已复制",
+        "Copy key" => "复制 Key",
+        "Copy code" => "复制配对码",
         "Pending approval" => "等待审批",
-        "Verify the fingerprint and access. Enter the confirmation code from the other device, not the invite." => {
-            "请核对指纹和权限，输入对方设备显示的确认码，而非邀请码。"
+        "Compare the fingerprint with the requesting device. Approving grants management of all current and future sessions." => {
+            "请与申请设备核对指纹。批准后，此设备可管理所有现有和未来的会话。"
         }
         "Approve" => "批准",
         "The other device needs verified, non-interactive OpenSSH login as this user and reconsole on the SSH PATH." => {
             "对方设备须验证主机密钥，能以当前用户免交互登录 OpenSSH，且 SSH 环境的 PATH 中须有 reconsole。"
         }
-        "On the other device, choose Add remote host → Pair device. Share this code privately. Closing this panel does not cancel it." => {
-            "请在对方设备上选择“添加远程主机 → 配对设备”。请私下传递此邀请码。关闭此面板不会取消邀请。"
+        "On the other device, open Add remote host → Pair device. Share this invitation privately." => {
+            "请在另一台设备上打开“添加远程主机 → 配对设备”。仅向可信设备传递此邀请。"
+        }
+        "Scan with a compatible client. Keep this QR code private." => {
+            "请用支持扫码配对的客户端扫描，勿公开此二维码。"
+        }
+        "Update ReConsole and restart its service before pairing." => {
+            "请更新 ReConsole 并重启其服务后再配对。"
         }
         "Install reconsole.exe beside TerraTerm or set TERRATERM_RECONSOLE_DIR to its local folder." => {
             "请将 reconsole.exe 安装到 TerraTerm 同目录，或将 TERRATERM_RECONSOLE_DIR 设为其本机目录。"
@@ -122,8 +129,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Cannot cancel the invite. Refresh and check the service." => {
             "无法取消邀请，请刷新并检查服务。"
         }
-        "Approval failed. Refresh and check the code on the requesting device or invite it again." => {
-            "审批失败，请刷新并核对对方设备显示的确认码，或重新邀请。"
+        "Approval failed. Check the device fingerprint or create a new invitation." => {
+            "审批失败，请核对设备指纹或重新生成配对邀请。"
         }
         "Cannot revoke this device. Refresh and check its registration." => {
             "无法撤销此设备的授权，请刷新并检查注册状态。"
@@ -167,11 +174,12 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Pair device" => "配对设备",
         "Existing key" => "已有密钥",
         "Device name" => "设备名",
+        "This device" => "本机设备名",
         "Device key" => "设备密钥",
-        "Pairing code" => "邀请码",
-        "8 digits" => "8 位数字",
-        "On the remote host, enable SSH access and run reconsole pair. Add --control for input or --manage for history." => {
-            "请在远端允许 SSH 访问并运行 reconsole pair。需要输入权加 --control；需要历史加 --manage。"
+        "Pairing" => "配对凭据",
+        "Paste a key or enter 8 digits" => "粘贴配对 Key 或输入 8 位数字",
+        "Generate a pairing key or code in Share this PC on the remote host." => {
+            "请在远程主机的“共享本机”中生成配对 Key 或数字配对码。"
         }
         "Requires non-interactive OpenSSH and a verified host key." => {
             "需能用 OpenSSH 免交互登录，并已验证主机密钥。"
@@ -202,16 +210,12 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Cannot open the ReConsole device key. Check pairing and service name." => {
             "无法打开 ReConsole 设备密钥，请检查配对和服务名。"
         }
-        "Enter a valid ReConsole device name and pairing code" => {
-            "请输入有效的 ReConsole 设备名和邀请码"
-        }
+        "Check the device name in Settings → General." => "请检查“设置 → 通用”中的设备名。",
+        "Enter a valid pairing key or 8-digit code." => "请输入有效的配对 Key 或 8 位数字配对码。",
         "Cannot create the device key. Choose a new file in a local folder." => {
             "无法创建设备密钥，请选择本机新文件。"
         }
         "Fingerprint:" => "指纹：",
-        "Verify the fingerprint and approve on the remote host:" => {
-            "核对指纹后，请在远端执行审批命令："
-        }
         "Choose a terminal" => "选择终端",
         "Minimize" => "最小化",
         "Maximize or restore" => "最大化或还原",

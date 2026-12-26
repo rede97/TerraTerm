@@ -149,7 +149,7 @@ impl Dashboard {
                     .gap(6.)
                     .children(|ui| {
                         kit::logo(ui, 27.);
-                        ui.text("Terra")
+                        ui.text("TerraTerm")
                             .font_weight(WEIGHT_TITLE)
                             .text_size(FS_XL + 2.)
                             .text_color(t.text);
