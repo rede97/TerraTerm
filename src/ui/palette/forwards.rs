@@ -2,6 +2,7 @@
 //! Live russh listeners. Keep the input focused while navigating active rules.
 use super::{Action, CHROME_MONO, FS_BODY, FS_LABEL, Icon, Key, Palette, Tokens, Ui, kit, tr};
 use crate::ssh::{Connection, Direction, Forward};
+use crate::ui::choice;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -44,6 +45,7 @@ impl Palette {
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
+        name: &str,
         client: &Connection,
     ) -> Option<Action> {
         let ready = client.ready && !client.busy;
@@ -54,7 +56,9 @@ impl Palette {
         let down = keys && ui.take_key(Key::Down);
         let rules = &client.rules;
         let mut remove = keys && self.query.is_empty() && self.delete_pressed(ui);
-        let state = &mut self.forwards;
+        let super::Surface::Forwards(state) = &mut self.surface else {
+            unreachable!()
+        };
         if ready && state.adding {
             state.adding = false;
             if client.error.is_none() {
@@ -63,13 +67,8 @@ impl Palette {
             }
             self.focus_search = true;
         }
-        self.selected = self.selected.min(rules.len().saturating_sub(1));
-        if (up || down) && !rules.is_empty() {
-            self.selected = if up {
-                (self.selected + rules.len() - 1) % rules.len()
-            } else {
-                (self.selected + 1) % rules.len()
-            };
+        choice::advance(&mut self.selected, rules.len(), up, down);
+        if up || down {
             state.armed = None;
         }
         ui.row()
@@ -157,7 +156,7 @@ impl Palette {
                 Ok(rule) => {
                     self.error.clear();
                     state.adding = true;
-                    action = Some(Action::Forward(self.target.clone(), rule, true));
+                    action = Some(Action::Forward(name.to_owned(), rule, true));
                 }
             }
         }
@@ -208,15 +207,7 @@ impl Palette {
                                         .gap(8.)
                                         .items_center()
                                         .rounded(t.radius_ctrl)
-                                        .bg(if armed {
-                                            t.close_confirm
-                                        } else if selected {
-                                            t.selected
-                                        } else if over {
-                                            t.hover
-                                        } else {
-                                            kit::CLEAR
-                                        })
+                                        .bg(choice::background(t, armed, selected, over))
                                         .children(|ui| {
                                             ui.text(rule.flag()).mono().text_color(t.text);
                                             let spec = rule.spec();
@@ -253,7 +244,7 @@ impl Palette {
             if state.armed.as_ref() == Some(rule) {
                 state.armed = None;
                 self.error.clear();
-                action = Some(Action::Forward(self.target.clone(), rule.clone(), false));
+                action = Some(Action::Forward(name.to_owned(), rule.clone(), false));
             } else {
                 state.armed = Some(rule.clone());
             }
@@ -268,10 +259,8 @@ impl Palette {
             .py(8.)
             .gap(7.)
             .children(|ui| {
-                let hint = |ui: &mut Ui<'_>, key: &str, label: &str| {
-                    kit::kbd(ui, t, key, None, true);
-                    ui.text(label).text_size(FS_LABEL).text_color(t.muted);
-                };
+                let hint =
+                    |ui: &mut Ui<'_>, key: &str, label: &str| choice::hint(ui, t, key, None, label);
                 if state.armed.is_some() {
                     hint(ui, "Del", tr("Confirm removal"));
                 } else {

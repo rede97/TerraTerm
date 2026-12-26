@@ -141,7 +141,7 @@ impl Workspace {
             self.settings.clone(),
         );
         if let Some(tabs) = tabs {
-            next.palette.local = self.palette.local.clone();
+            next.catalog.local = self.catalog.local.clone();
             next.connect(ui)?;
             next.send(Job::History(Change::Refresh))?;
             self.move_into(&mut next, tabs, None)?;

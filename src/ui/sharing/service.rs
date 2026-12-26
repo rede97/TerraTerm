@@ -2,13 +2,14 @@
 //! ReConsole owns these settings. Never mirror them in TerraTerm's settings.json.
 use super::{
     ButtonKind, Device, FS_BODY, FS_LABEL, Form, Icon, Panel, Request, Snapshot, Tokens, Ui,
-    WEIGHT_TITLE,
-    host::{Policy, Setting},
-    identity, kit, note, tr,
+    WEIGHT_TITLE, identity, kit, tr,
 };
-use crate::ui::{
-    settings::Page,
-    theme::{SETTINGS_INSET, SETTINGS_ROW_TALL},
+use crate::{
+    service::{Policy, Setting},
+    ui::{
+        settings::Page,
+        theme::{SETTINGS_INSET, SETTINGS_ROW_TALL},
+    },
 };
 
 const DIALOG: &str = "service-action";
@@ -41,19 +42,15 @@ impl Panel {
     }
 
     pub(in crate::ui) fn hide(&mut self) {
-        // Drop any displayed secret. Reopening must read the current owner and
-        // configuration, not a stale PID from a previous visit.
-        if self.state.is_some() || self.error.is_some() || self.pending.is_some() {
-            self.state = None;
-            self.pending = None;
-            self.error = None;
+        if self.client.state.is_some() || self.client.error.is_some() || self.client.pending() {
+            self.client.clear();
             self.form = Form::default();
         }
     }
 
     pub(in crate::ui) fn settings(&mut self, ui: &mut Ui<'_>, t: &Tokens) {
         let mut request = self.refresh_due(ui, true);
-        let busy = self.busy();
+        let busy = self.client.busy();
         Page::group(ui, t, "", |ui| {
             ui.column()
                 .w_fill()
@@ -62,51 +59,34 @@ impl Panel {
                 .gap(9.)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(8.).children(|ui| {
-                        ui.icon(Icon::Server).size(16.).text_color(t.muted);
-                        let label = ui
-                            .text(format_args!("ReConsole / {}", self.instance))
-                            .w_fill()
-                            .truncate()
-                            .text_size(FS_BODY)
-                            .font_weight(WEIGHT_TITLE)
-                            .text_color(t.text)
-                            .response();
-                        ui.tooltip(&label, &self.instance);
-                        if kit::square_button(
-                            ui,
-                            t,
-                            Icon::Refresh,
-                            26.,
-                            tr("Refresh"),
-                            self.pending.is_some(),
-                        ) {
+                        self.service_name(ui, t);
+                        if self.refresh_button(ui, t) {
                             request = Some(Request::Refresh);
                         }
                     });
-                    if let Some(err) = self.error {
-                        ui.text(err).w_fill().text_size(FS_LABEL).text_color(t.bad);
-                    } else if let Some(state) = &self.state {
+                    if let Some(err) = self.client.error {
+                        kit::notice(ui, err, t.bad);
+                    } else if let Some(state) = &self.client.state {
                         if let Some(action) = self.form.lifecycle(ui, t, state, busy) {
                             request = Some(action);
                         }
                     } else {
-                        note(ui, t, tr("Loading…"), false);
+                        kit::notice(ui, tr("Loading…"), t.muted);
                     }
                 });
         });
-        if let Some(state) = &self.state {
+        if let Some(state) = &self.client.state {
             if let Some(policy) = state.policy {
                 if let Some(setting) = startup(ui, t, policy, busy) {
                     request = Some(Request::Toggle(setting));
                 }
             } else {
-                note(
+                kit::notice(
                     ui,
-                    t,
                     tr(
                         "Startup settings unavailable. Check the matching luncher.exe and the installation that registered this service. Only manual controls are available.",
                     ),
-                    true,
+                    t.warn,
                 );
             }
             if let Some(action) = self.form.devices(ui, t, state, busy) {
@@ -118,6 +98,19 @@ impl Panel {
         {
             self.submit(ui, request, true);
         }
+    }
+
+    fn service_name(&self, ui: &mut Ui<'_>, t: &Tokens) {
+        ui.icon(Icon::Server).size(16.).text_color(t.muted);
+        let label = ui
+            .text(format_args!("ReConsole / {}", self.client.instance))
+            .w_fill()
+            .truncate()
+            .text_size(FS_BODY)
+            .font_weight(WEIGHT_TITLE)
+            .text_color(t.text)
+            .response();
+        ui.tooltip(&label, &self.client.instance);
     }
 
     pub(in crate::ui) fn confirming(&self) -> bool {
@@ -138,31 +131,29 @@ impl Panel {
                 match confirm {
                     Confirm::Stop(pid) | Confirm::Restart { pid, .. } => {
                         ui.row().w_fill().items_center().gap(8.).children(|ui| {
-                            ui.icon(Icon::Server).size(16.).text_color(t.muted);
-                            let name = ui.text(format_args!("ReConsole / {}", self.instance))
-                                .w_fill().truncate().text_size(FS_BODY).font_weight(WEIGHT_TITLE).text_color(t.text).response();
-                            ui.tooltip(&name, &self.instance);
+                            self.service_name(ui, t);
                             ui.text(format_args!("PID {pid}")).mono().text_size(FS_LABEL).text_color(t.muted);
                         });
-                        note(ui, t, tr("Connected clients will be disconnected and the current invite will expire."), true);
-                        note(ui, t, tr("Terminal sessions will keep running. You can reconnect after restarting the service."), false);
+                        kit::notice(ui, tr("Connected clients will be disconnected and the current invite will expire."), t.warn);
+                        kit::notice(ui, tr("Terminal sessions will keep running. You can reconnect after restarting the service."), t.muted);
                         if let Confirm::Restart { ssh, .. } = confirm {
-                            note(ui, t, if *ssh { tr("SSH will be allowed after restart.") } else { tr("SSH will be off after restart.") }, false);
-                        } else if self.state.as_ref().and_then(|s| s.policy).is_some_and(|p| p.on_demand) {
-                            note(ui, t, tr("SSH on-demand startup remains enabled. An authorized connection can start the service again."), true);
+                            kit::notice(ui, if *ssh { tr("SSH will be allowed after restart.") } else { tr("SSH will be off after restart.") }, t.muted);
+                        } else if self.client.state.as_ref().and_then(|s| s.policy).is_some_and(|p| p.on_demand) {
+                            kit::notice(ui, tr("SSH on-demand startup remains enabled. An authorized connection can start the service again."), t.warn);
                         }
                     }
                     Confirm::Revoke(device) => {
                         identity(ui, t, device);
-                        note(ui, t, tr("This device will disconnect and must pair again. Its sessions keep running."), true);
+                        kit::notice(ui, tr("This device will disconnect and must pair again. Its sessions keep running."), t.warn);
                     }
                 }
             });
             ui.row().w_fill().pt(12.).justify_end().gap(8.).children(|ui| {
-                if kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false) {
+                let (cancel, accept) = kit::confirm_actions(ui, t, tr("Cancel"), label, ButtonKind::DangerFill, 88., false);
+                if cancel {
                     ui.close_dialog(DIALOG);
                 }
-                kit::button(ui, t, label, ButtonKind::DangerFill, 88., None, false)
+                accept
             })
         });
         if accepted == Some(true) {
@@ -266,13 +257,12 @@ impl Form {
         if let (Some(live), Some(saved)) = (state.service, state.policy)
             && live.allow_ssh != saved.allow_ssh
         {
-            note(
+            kit::notice(
                 ui,
-                t,
                 tr(
                     "Restart to apply the saved SSH setting. Existing connections have not changed.",
                 ),
-                true,
+                t.warn,
             );
         }
         action
@@ -411,7 +401,7 @@ fn startup(ui: &mut Ui<'_>, t: &Tokens, policy: Policy, busy: bool) -> Option<Se
                             .text_size(FS_BODY)
                             .font_weight(WEIGHT_TITLE)
                             .text_color(t.text);
-                        note(ui, t, detail, false);
+                        kit::notice(ui, detail, t.muted);
                     });
                     ui.row()
                         .disabled(locked || busy)

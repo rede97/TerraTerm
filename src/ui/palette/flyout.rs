@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Mouse-oriented launcher for terminals hosted by the local ReConsole runtime.
-use super::{Action, Page};
+use super::Page;
 use crate::{
     i18n::tr,
-    profiles::{self, Profile},
     ui::{
+        Catalog,
+        action::Action,
+        choice::{self, RowStyle},
         kit::{self, CLEAR},
         pane::render::CHROME_MONO,
         theme::{BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, Tokens},
     },
 };
-use cpui::{Align, IconName as Icon, Key, Place, Rect, Response, Side, Sizing, Style, Ui};
+use cpui::{Align, IconName as Icon, Key, Place, Rect, Response, Side, Style, Ui};
 
 #[derive(Default)]
 pub struct Flyout {
@@ -37,25 +39,7 @@ fn item(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, detail: &str) -> R
                 ui.icon(icon)
                     .size(16.)
                     .text_color(if over { t.text } else { t.chrome_text });
-                ui.text(label)
-                    .font(CHROME_MONO)
-                    .text_size(FS_BODY)
-                    .w(if detail.is_empty() {
-                        Sizing::FILL
-                    } else {
-                        Sizing::Fit
-                    })
-                    .truncate()
-                    .text_color(if over { t.text } else { t.chrome_text });
-                if !detail.is_empty() {
-                    ui.text(detail)
-                        .font(CHROME_MONO)
-                        .text_size(FS_CAPTION)
-                        .w_fill()
-                        .text_align(Align::End)
-                        .truncate()
-                        .text_color(if over { t.chrome_text } else { t.chrome_muted });
-                }
+                choice::launch_text(ui, t, label, detail, RowStyle::Flyout(over));
             });
     });
     if !detail.is_empty() {
@@ -119,16 +103,15 @@ impl Flyout {
         &mut self,
         ui: &mut Ui<'_>,
         settings: &crate::settings::Settings,
-        local: &[Profile],
-        hosts: &[profiles::SshHost],
-        ports: &[String],
+        catalog: &Catalog,
     ) -> Option<Action> {
         if !self.open {
             return None;
         }
         let t = settings.skin.tokens();
-        let local = settings.disabled.shells(local);
-        let hosts = settings.disabled.hosts(hosts);
+        let local = settings.disabled.shells(&catalog.local);
+        let hosts = settings.disabled.hosts(&catalog.hosts);
+        let ports = &catalog.ports;
         let mut action = None;
         let escape = ui.take_key(Key::Escape);
         let (_, away) = ui.overlay(Place::Fill).children_with_response(|_| {});

@@ -2,54 +2,18 @@
 //! The dashboard is a view of the registry, never a second session store.
 mod hosts;
 use super::{
-    Tab,
-    kit::{self, CLEAR},
-    palette::{Action, Page, Palette, Session},
+    Catalog, Tab,
+    action::Action,
+    choice,
+    kit::{self, CLEAR, IconButton},
+    palette::Page,
+    session::{Identity, Open, Session},
     theme::{FS_BODY, FS_CAPTION, FS_LABEL, FS_XL, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{i18n::tr, recent, remote, serial, settings::Settings};
 use cpui::{IconName as Icon, Rect, Style, Ui};
 use reconsole::Status;
 use std::time::{Duration, Instant};
-
-#[derive(Clone)]
-pub(super) struct Open {
-    pub target: Option<remote::Target>,
-    pub launch: remote::Launch,
-    pub label: String,
-}
-
-impl Open {
-    pub fn local(name: &str, pid: u32, label: &str, view: bool) -> Self {
-        let name = name.to_owned();
-        Self {
-            target: None,
-            launch: if view {
-                remote::Launch::Observe { name, pid }
-            } else {
-                remote::Launch::Attach { name, pid }
-            },
-            label: label.into(),
-        }
-    }
-    pub fn matches(&self, tab: &Tab) -> bool {
-        let (name, pid, view) = match &self.launch {
-            remote::Launch::Attach { name, pid } => (name, *pid, false),
-            remote::Launch::Observe { name, pid } => (name, *pid, true),
-            remote::Launch::Replay(_) | remote::Launch::Profile { .. } => return false,
-        };
-        if let Some(peer) = tab.pane.shared() {
-            return (view || !peer.read_only())
-                && peer.session().is_some_and(|(target, id, process)| {
-                    id == name && process == pid && target == self.target.as_ref()
-                });
-        }
-        self.target.is_none() && tab.mark.name == *name && tab.mark.pid == pid
-    }
-    pub fn action(self) -> Action {
-        Action::Access(Box::new(self))
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Dashboard {
@@ -135,7 +99,7 @@ impl Dashboard {
         instance: &str,
         tabs: &[Tab],
         active: &str,
-        palette: &Palette,
+        catalog: &Catalog,
     ) -> Option<Action> {
         let t = settings.skin.tokens();
         let mut action = None;
@@ -154,20 +118,32 @@ impl Dashboard {
                             .text_size(FS_XL + 2.)
                             .text_color(t.text);
                         ui.spacer();
-                        if tool(ui, &t, Icon::Key, tr("Share this PC"), false) {
+                        if kit::icon_button(
+                            ui,
+                            &t,
+                            Icon::Key,
+                            IconButton::Tool(false),
+                            tr("Share this PC"),
+                            false,
+                        )
+                        .clicked()
+                        {
                             action = Some(Action::Share);
                         }
-                        if tool(
+                        if kit::icon_button(
                             ui,
                             &t,
                             Icon::Pin,
+                            IconButton::Tool(self.pinned),
                             if self.pinned {
                                 tr("Float over terminal")
                             } else {
                                 tr("Pin sidebar")
                             },
-                            self.pinned,
-                        ) {
+                            false,
+                        )
+                        .clicked()
+                        {
                             self.pinned = !self.pinned;
                             ui.request_repaint();
                         }
@@ -197,7 +173,7 @@ impl Dashboard {
                 if self.remote {
                     let selected = self
                         .hosts
-                        .draw(ui, &t, settings, instance, tabs, active, palette);
+                        .draw(ui, &t, settings, instance, tabs, active, catalog);
                     action = action.take().or(selected);
                 } else {
                     ui.scroll().fill().children(|ui| {
@@ -208,7 +184,7 @@ impl Dashboard {
                             .pb(12.)
                             .gap(2.)
                             .children(|ui| {
-                                let picked = self.local(ui, &t, tabs, active, palette);
+                                let picked = self.local(ui, &t, tabs, active, catalog);
                                 action = action.take().or(picked);
                             });
                     });
@@ -227,7 +203,16 @@ impl Dashboard {
                                 .w_fill()
                                 .truncate()
                                 .text_color(t.muted);
-                            if tool(ui, &t, Icon::Refresh, tr("Refresh"), false) {
+                            if kit::icon_button(
+                                ui,
+                                &t,
+                                Icon::Refresh,
+                                IconButton::Tool(false),
+                                tr("Refresh"),
+                                false,
+                            )
+                            .clicked()
+                            {
                                 self.next_sample = None;
                                 ui.request_repaint();
                             }
@@ -251,13 +236,13 @@ impl Dashboard {
         t: &Tokens,
         tabs: &[Tab],
         active: &str,
-        palette: &Palette,
+        catalog: &Catalog,
     ) -> Option<Action> {
         let mut action = None;
         if let Some(error) = &self.error {
             note(ui, t, error, true);
         }
-        let local = palette.sessions.iter().filter(|s| {
+        let local = catalog.sessions.iter().filter(|s| {
             matches!(s.status, Status::Detached | Status::Attached) && s.host.is_some()
         });
         let embedded = tabs.iter().filter(|tab| tab.embedded());
@@ -272,7 +257,7 @@ impl Dashboard {
             return Some(Action::Show(Page::Local));
         }
         if !self.sessions_closed {
-            if palette.sessions.iter().any(|s| {
+            if catalog.sessions.iter().any(|s| {
                 s.status == Status::Unavailable
                     && s.error
                         .as_deref()
@@ -321,16 +306,11 @@ impl Dashboard {
                     });
                 }
             }
+            let selected = tabs.iter().find(|tab| tab.mark.name == active);
             for session in local {
                 let host = session.host.as_ref().unwrap();
-                let own = tabs
-                    .iter()
-                    .find(|t| t.mark.name == session.name && t.mark.pid == host.pid);
-                let active_view = tabs.iter().any(|tab| {
-                    tab.mark.name == active
-                        && tab.pane.shared().and_then(|c| c.session())
-                            == Some((None, session.name.as_str(), host.pid))
-                });
+                let identity = Identity::local(&session.name, host.pid);
+                let own = tabs.iter().find(|tab| identity.owns(tab));
                 let activity = host
                     .extra
                     .get("telemetry")
@@ -340,7 +320,7 @@ impl Dashboard {
                     .unwrap_or_default();
                 let badge = Badge::host(own.is_some(), host.attached, activity);
                 let serial = serial::from_command(&session.command);
-                let profile = recent::profile_name(&palette.local, &session.command);
+                let profile = recent::profile_name(&catalog.local, &session.command);
                 let fallback = if let Some(link) = &serial {
                     link.port.as_str()
                 } else if !session.auto_remove {
@@ -370,19 +350,15 @@ impl Dashboard {
                         folder,
                         Icon::Folder,
                         badge,
-                        active_view || active == session.name,
+                        selected.is_some_and(|tab| identity.matches(tab)),
                         true,
                     )
                 });
                 if let Some(pick) = pick {
                     action = Some(match pick {
-                        Pick::Open => Open::local(
-                            &session.name,
-                            host.pid,
-                            title,
-                            host.attached || ui.input().shift,
-                        )
-                        .action(),
+                        Pick::Open => identity
+                            .open(title, host.attached || ui.input().shift)
+                            .action(),
                         Pick::Info | Pick::Remove => {
                             let description = serial.as_ref().map(serial::profile);
                             let info = Session::local(
@@ -408,16 +384,16 @@ impl Dashboard {
             ui,
             t,
             Section::History,
-            palette.entries.len(),
+            catalog.entries.len(),
             &mut self.history_closed,
         ) {
             return Some(Action::ConfirmClear(None));
         }
         if !self.history_closed {
-            if palette.entries.is_empty() {
+            if catalog.entries.is_empty() {
                 note(ui, t, tr("No recent launches"), false);
             }
-            for e in palette.entries.iter() {
+            for e in catalog.entries.iter() {
                 let title = recent::folder_name(&e.directory);
                 let icon = if e.serial.is_some() {
                     Icon::Usb
@@ -441,38 +417,8 @@ impl Dashboard {
 
 fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str, error: bool) {
     ui.row().w_fill().px(10.).py(7.).children(|ui| {
-        ui.text(text)
-            .w_fill()
-            .text_size(FS_LABEL)
-            .text_color(if error { t.bad } else { t.muted });
+        kit::notice(ui, text, if error { t.bad } else { t.muted });
     });
-}
-
-fn tool(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str, on: bool) -> bool {
-    let (_, hit) = kit::interactive_keyed(ui, tip, Style::column().size(26., 26.), |ui, over| {
-        ui.row()
-            .fill()
-            .center()
-            .rounded(t.radius_ctrl)
-            .bg(if on {
-                t.selected
-            } else if over {
-                t.chrome_hover
-            } else {
-                CLEAR
-            })
-            .children(|ui| {
-                ui.icon(icon).size(15.).text_color(if on {
-                    t.accent
-                } else if over {
-                    t.text
-                } else {
-                    t.chrome_text
-                });
-            });
-    });
-    ui.tooltip(&hit, tip);
-    hit.clicked()
 }
 
 enum Section {
@@ -522,7 +468,10 @@ fn section(ui: &mut Ui<'_>, t: &Tokens, kind: Section, count: usize, closed: &mu
         ui.column()
             .disabled(!enabled)
             .opacity(if enabled { 1. } else { 0.35 })
-            .children(|ui| tool(ui, t, icon, tip, false) && enabled)
+            .children(|ui| {
+                let hit = kit::icon_button(ui, t, icon, IconButton::Tool(false), tip, !enabled);
+                enabled && hit.clicked()
+            })
     })
 }
 
@@ -583,23 +532,6 @@ enum Pick {
     Open,
     Info,
     Remove,
-}
-
-fn close(ui: &mut Ui<'_>, t: &Tokens, tip: &str) -> bool {
-    let (_, hit) = kit::interactive_keyed(ui, "remove", Style::row().size(24., 26.), |ui, over| {
-        ui.row()
-            .fill()
-            .center()
-            .rounded(t.radius_ctrl)
-            .bg(if over { t.bad.alpha(0.14) } else { CLEAR })
-            .children(|ui| {
-                ui.icon(Icon::Close)
-                    .size(13.)
-                    .text_color(if over { t.bad } else { t.muted });
-            });
-    });
-    ui.tooltip(&hit, tip);
-    hit.clicked()
 }
 
 fn session_row(
@@ -684,15 +616,20 @@ fn session_row(
                     })
                     .1;
                 ui.tooltip(&hit, tr("Aborting requires management access"));
-            } else if close(
+            } else if kit::icon_button(
                 ui,
                 t,
+                Icon::Close,
+                IconButton::Remove,
                 if matches!(badge, Badge::Embedded | Badge::Connecting) {
                     tr("Disconnect…")
                 } else {
                     tr("Abort…")
                 },
-            ) {
+                false,
+            )
+            .clicked()
+            {
                 pick = Some(Pick::Remove);
             }
         });
@@ -737,7 +674,15 @@ fn history_row(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, sub: &str) 
                 &body,
                 format_args!("{label}\n{sub}\n{}", tr("Start a new session")),
             );
-            let remove = close(ui, t, tr("Remove from history"));
+            let remove = kit::icon_button(
+                ui,
+                t,
+                Icon::Close,
+                IconButton::Remove,
+                tr("Remove from history"),
+                false,
+            )
+            .clicked();
             (remove || body.clicked()).then_some(remove)
         })
 }

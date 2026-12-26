@@ -1,100 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pins refer to saved SSH entries. A missing or retargeted alias must never
-//! turn into a direct network destination, even if its name resembles one.
 mod enroll;
 use super::*;
-use crate::{profiles::SshHost, settings};
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Source {
-    alias: String,
-    imported: bool,
-    endpoint: String,
-}
-impl Source {
-    fn from_host(h: &SshHost) -> Self {
-        Self {
-            alias: h.spec.alias.clone(),
-            imported: h.imported,
-            endpoint: h.endpoint.clone(),
-        }
-    }
-    fn resolve<'a>(&self, settings: &'a Settings, palette: &'a Palette) -> Option<&'a SshHost> {
-        let mut found = None;
-        for (_, h) in settings.disabled.hosts(&palette.hosts) {
-            if self.imported == h.imported
-                && self.alias == h.spec.alias
-                && self.endpoint == h.endpoint
-            {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(h);
-            }
-        }
-        found
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pin {
-    source: Source,
-    service: String,
-    key: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session: Option<String>,
-    // A non-authoritative UI hint. ReConsole authorizes every operation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    manage: Option<bool>,
-}
-impl Pin {
-    fn target(&self, settings: &Settings, palette: &Palette) -> io::Result<remote::Target> {
-        let h = self
-            .source
-            .resolve(settings, palette)
-            .ok_or_else(|| io::Error::other(tr("SSH profile missing, changed or disabled")))?;
-        let target = remote::Target {
-            host: h.spec.clone(),
-            imported: h.imported,
-            service: self.service.clone(),
-            key: self.key.clone(),
-        };
-        target.validate()?;
-        Ok(target)
-    }
-    fn matches(&self, other: &Self) -> bool {
-        self.source == other.source && self.service.eq_ignore_ascii_case(&other.service)
-    }
-}
-
-fn save(path: &Path, pin: &Pin, remove: bool) -> io::Result<Vec<Pin>> {
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("json.lock"))?;
-    lock.lock()?;
-    let mut pins: Vec<Pin> = settings::load(path)?;
-    if remove {
-        pins.retain(|p| p != pin);
-    } else if pins.iter().any(|p| p.matches(pin)) {
-        return Err(io::Error::other(tr(
-            "This host and service are already pinned",
-        )));
-    } else {
-        pins.push(pin.clone());
-    }
-    settings::save(path, &pins)?;
-    Ok(pins)
-}
+use crate::remote::pins::{self, Pin};
+use std::{io, path::PathBuf};
 
 struct Watch {
     target: remote::Target,
@@ -145,12 +53,9 @@ impl Watch {
             }
             for r in rows {
                 ui.key((&r.name, r.pid), |ui| {
-                    let existing = tabs.iter().find(|tab| {
-                        tab.pane.shared().and_then(|c| c.session())
-                            == Some((Some(&self.target), r.name.as_str(), r.pid))
-                    });
-                    let controller =
-                        existing.filter(|tab| tab.pane.shared().is_some_and(|p| !p.read_only()));
+                    let identity = Identity::remote(&self.target, &r.name, r.pid);
+                    let existing = tabs.iter().find(|tab| identity.matches(tab));
+                    let controller = existing.filter(|tab| identity.owns(tab));
                     let title = controller
                         .and_then(|tab| tab.pane.title())
                         .unwrap_or(&r.title);
@@ -171,19 +76,11 @@ impl Watch {
                         return;
                     };
                     if pick == Pick::Open {
-                        let name = r.name.clone();
-                        let pid = r.pid;
+                        let label = format!("{} · {}", self.target.host.alias, title);
                         action = Some(
-                            Open {
-                                target: Some(self.target.clone()),
-                                launch: if r.attached || ui.input().shift {
-                                    remote::Launch::Observe { name, pid }
-                                } else {
-                                    remote::Launch::Attach { name, pid }
-                                },
-                                label: format!("{} · {}", self.target.host.alias, title),
-                            }
-                            .action(),
+                            identity
+                                .open(&label, r.attached || ui.input().shift)
+                                .action(),
                         );
                     } else {
                         let session = Session::remote(
@@ -263,8 +160,8 @@ struct Host {
     confirm_remove: bool,
 }
 impl Host {
-    fn connect(&self, ui: &Ui<'_>, settings: &Settings, palette: &Palette) -> io::Result<Watch> {
-        let target = self.pin.target(settings, palette)?;
+    fn connect(&self, ui: &Ui<'_>, settings: &Settings, catalog: &Catalog) -> io::Result<Watch> {
+        let target = self.pin.target(settings, &catalog.hosts)?;
         let monitor = remote::Monitor::open(target.clone(), self.pin.session.clone(), ui.waker())?;
         Ok(Watch {
             target,
@@ -282,8 +179,8 @@ impl Host {
         settings: &Settings,
         tabs: &[Tab],
         active: &str,
-        palette: &Palette,
-        remove: &mut Option<Pin>,
+        catalog: &Catalog,
+        remove: &mut bool,
     ) -> Option<Action> {
         let mut action = None;
         let pin = &self.pin;
@@ -344,25 +241,18 @@ impl Host {
             self.watch = if open {
                 None
             } else {
-                Some(self.connect(ui, settings, palette))
+                Some(self.connect(ui, settings, catalog))
             };
             ui.request_repaint();
         }
         let watched = self.watch.as_mut()?;
         if let Ok(w) = watched {
-            if !pin
-                .source
-                .resolve(settings, palette)
-                .is_some_and(|h| h.spec == w.target.host)
+            match pin
+                .check_target(settings, &catalog.hosts, &w.target)
+                .and_then(|()| w.draw(ui, t, tabs, active, pin))
             {
-                *watched = Err(io::Error::other(tr(
-                    "SSH profile missing, changed or disabled",
-                )));
-            } else {
-                match w.draw(ui, t, tabs, active, pin) {
-                    Ok(pick) => action = pick,
-                    Err(e) => *watched = Err(e),
-                }
+                Ok(pick) => action = pick,
+                Err(e) => *watched = Err(e),
             }
         }
         if let Err(e) = watched {
@@ -389,7 +279,7 @@ impl Host {
                         None,
                         false,
                     ) {
-                        *remove = Some(self.pin.clone());
+                        *remove = true;
                     }
                 } else {
                     let label = if self.pin.source.imported {
@@ -408,15 +298,33 @@ impl Host {
                         &source,
                         format_args!("{}\n{}", self.pin.source.endpoint, self.pin.key.display()),
                     );
-                    if tool(ui, t, Icon::Refresh, tr("Refresh"), false) {
+                    if kit::icon_button(
+                        ui,
+                        t,
+                        Icon::Refresh,
+                        IconButton::Tool(false),
+                        tr("Refresh"),
+                        false,
+                    )
+                    .clicked()
+                    {
                         if let Some(Ok(w)) = &mut self.watch {
                             w.monitor.refresh();
                         } else {
-                            self.watch = Some(self.connect(ui, settings, palette));
+                            self.watch = Some(self.connect(ui, settings, catalog));
                         }
                         ui.request_repaint();
                     }
-                    if tool(ui, t, Icon::Trash, tr("Unpin host"), false) {
+                    if kit::icon_button(
+                        ui,
+                        t,
+                        Icon::Trash,
+                        IconButton::Tool(false),
+                        tr("Unpin host"),
+                        false,
+                    )
+                    .clicked()
+                    {
                         self.confirm_remove = true;
                     }
                 }
@@ -529,7 +437,7 @@ impl Board {
             .collect();
     }
     pub fn reload(&mut self) {
-        match settings::load(&self.path) {
+        match pins::load(&self.path) {
             Ok(pins) => self.update(pins),
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -542,7 +450,7 @@ impl Board {
         instance: &str,
         tabs: &[Tab],
         active: &str,
-        palette: &Palette,
+        catalog: &Catalog,
     ) -> Option<Action> {
         let mut action = None;
         let mut remove = None;
@@ -578,7 +486,16 @@ impl Board {
                     ui.open_dialog(enroll::DIALOG);
                     action = Some(Action::LoadHosts);
                 }
-                if tool(ui, t, Icon::Refresh, tr("Reload SSH profiles"), false) {
+                if kit::icon_button(
+                    ui,
+                    t,
+                    Icon::Refresh,
+                    IconButton::Tool(false),
+                    tr("Reload SSH profiles"),
+                    false,
+                )
+                .clicked()
+                {
                     action = Some(Action::LoadHosts);
                 }
             });
@@ -587,7 +504,7 @@ impl Board {
                 if let Some(err) = &self.error {
                     note(ui, t, err, true);
                 }
-                if let Some(err) = &palette.ssh_error {
+                if let Some(err) = &catalog.ssh_error {
                     note(ui, t, err, true);
                 }
                 if self.hosts.is_empty() {
@@ -599,21 +516,25 @@ impl Board {
                     );
                 }
                 for (i, host) in self.hosts.iter_mut().enumerate() {
+                    let mut unpin = false;
                     let pick = ui.key(i, |ui| {
-                        host.draw(ui, t, settings, tabs, active, palette, &mut remove)
+                        host.draw(ui, t, settings, tabs, active, catalog, &mut unpin)
                     });
+                    if unpin {
+                        remove = Some(i);
+                    }
                     action = action.take().or(pick);
                 }
             });
         });
-        if let Some(pin) = remove {
-            match save(&self.path, &pin, true) {
+        if let Some(index) = remove {
+            match self.hosts[index].pin.remove(&self.path) {
                 Ok(pins) => self.update(pins),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
         if let Some(mut form) = self.editor.take() {
-            if let Some(pins) = form.draw(ui, t, settings, palette, &self.path, &self.hosts) {
+            if let Some(pins) = form.draw(ui, t, settings, catalog, &self.path, &self.hosts) {
                 self.update(pins);
             }
             if ui.is_dialog_open(enroll::DIALOG) || form.busy() {
@@ -621,35 +542,5 @@ impl Board {
             }
         }
         action
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pin_requires_same_saved_profile_source_and_destination() {
-        let mut palette = Palette::default();
-        let mut settings = Settings::default();
-        let host = SshHost::new(
-            crate::ssh::Host {
-                alias: "lab".into(),
-                hostname: "workbox".into(),
-                ..Default::default()
-            },
-            false,
-        );
-        let pin = Source::from_host(&host);
-        assert!(pin.resolve(&settings, &palette).is_none());
-        palette.hosts.push(host);
-        assert!(pin.resolve(&settings, &palette).is_some());
-        palette.hosts[0].imported = true;
-        assert!(pin.resolve(&settings, &palette).is_none());
-        palette.hosts[0].imported = false;
-        settings.disabled.ssh.insert("lab".into());
-        assert!(pin.resolve(&settings, &palette).is_none());
-        settings.disabled.ssh.clear();
-        palette.hosts[0].endpoint = "other:22".into();
-        assert!(pin.resolve(&settings, &palette).is_none());
     }
 }

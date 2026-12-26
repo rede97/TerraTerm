@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     kit::{self, ButtonKind},
-    theme::{FS_BODY, FS_CAPTION, FS_LABEL, Tokens, WEIGHT_TITLE},
+    settings::{
+        Page,
+        profile_row::{self, ProfileRow},
+    },
+    theme::{FS_BODY, FS_CAPTION, FS_LABEL, SETTINGS_INSET, Tokens, WEIGHT_TITLE},
 };
 use crate::{
     i18n::tr,
@@ -11,18 +15,8 @@ use crate::{
 use cpui::{IconName as Icon, Key, Place, Sizing, Ui};
 use std::{io, path::Path};
 
-fn message(ui: &mut Ui<'_>, t: &Tokens, text: &str) {
-    ui.text(text).w_fill().text_size(FS_LABEL).text_color(t.bad);
-}
-
 fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, input: impl FnOnce(&mut Ui<'_>)) {
-    ui.row().w_fill().items_center().gap(8.).children(|ui| {
-        ui.text(label)
-            .w(94.)
-            .text_size(FS_LABEL)
-            .text_color(t.muted);
-        kit::editors(ui, input);
-    });
+    kit::field(ui, t, label, 94., FS_LABEL, |ui| kit::editors(ui, input));
 }
 
 #[derive(Default)]
@@ -129,7 +123,7 @@ impl ForwardEditor {
             self.error.clear();
         }
         if !self.error.is_empty() {
-            message(ui, t, &self.error);
+            kit::notice(ui, &self.error, t.bad);
         }
         change
     }
@@ -164,12 +158,11 @@ pub(super) fn prompt(ui: &mut Ui<'_>, t: &Tokens, client: &mut Connection) -> bo
                         .text_color(t.text);
                     match &q.kind {
                         Prompt::Trust(fp) => {
-                            ui.text(tr(
-                                "Verify the host key fingerprint before trusting this server.",
-                            ))
-                            .w_fill()
-                            .text_size(FS_LABEL)
-                            .text_color(t.warn);
+                            kit::notice(
+                                ui,
+                                tr("Verify the host key fingerprint before trusting this server."),
+                                t.warn,
+                            );
                             ui.text(fp)
                                 .mono()
                                 .w_fill()
@@ -270,7 +263,7 @@ impl Profiles {
             .w_fill()
             .items_center()
             .gap(8.)
-            .px(12.)
+            .px(SETTINGS_INSET)
             .py(10.)
             .children(|ui| {
                 if kit::button(
@@ -323,14 +316,9 @@ impl Profiles {
         changed: &mut bool,
     ) -> bool {
         let mut reload = false;
-        ui.text(tr(
-            "Switch off a profile to hide it from the new tab menu and palette on this client.",
-        ))
-        .w_fill()
-        .text_size(FS_LABEL)
-        .text_color(t.muted);
+        profile_row::visibility_hint(ui, t);
         if let Some(error) = error {
-            message(ui, t, error);
+            kit::notice(ui, error, t.bad);
         }
         for imported in [false, true] {
             let title = if imported {
@@ -338,7 +326,7 @@ impl Profiles {
             } else {
                 "TerraTerm · ssh.json"
             };
-            super::settings::Page::group(ui, t, title, |ui| {
+            Page::group(ui, t, title, |ui| {
                 if !imported {
                     reload = self.toolbar(ui, t, path, error.is_some());
                 }
@@ -353,78 +341,34 @@ impl Profiles {
                     }
                     any = true;
                     ui.key(i, |ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .px(12.)
-                            .py(8.)
-                            .gap(6.)
-                            .children(|ui| {
-                                ui.column().w_fill().gap(3.).children(|ui| {
-                                    ui.text(&h.spec.alias)
-                                        .w_fill()
-                                        .truncate()
-                                        .font_weight(WEIGHT_TITLE)
-                                        .text_size(FS_BODY)
-                                        .text_color(t.text);
-                                    ui.text(&h.endpoint)
-                                        .w_fill()
-                                        .truncate()
-                                        .mono()
-                                        .text_size(FS_LABEL)
-                                        .text_color(t.muted);
-                                    for rule in &h.spec.forwards {
-                                        ui.text(format_args!("{} {}", rule.flag(), rule.spec()))
-                                            .w_fill()
-                                            .truncate()
-                                            .mono()
-                                            .text_size(FS_CAPTION)
-                                            .text_color(t.muted);
-                                    }
-                                });
-                                if !imported
-                                    && kit::square_button(ui, t, Icon::Edit, 28., tr("Edit"), false)
-                                {
-                                    self.show(ui, Some(h.spec.clone()), h.spec.clone(), false);
-                                }
-                                if kit::square_button(
-                                    ui,
-                                    t,
-                                    Icon::Copy,
-                                    28.,
-                                    tr("Copy as custom profile"),
-                                    error.is_some(),
-                                ) {
-                                    let mut host = h.spec.clone();
-                                    if !imported {
-                                        host.alias.push_str("-copy");
-                                    }
-                                    self.show(ui, None, host, false);
-                                }
-                                if !imported
-                                    && kit::square_button(
-                                        ui,
-                                        t,
-                                        Icon::Trash,
-                                        28.,
-                                        tr("Remove"),
-                                        false,
-                                    )
-                                {
-                                    self.show(ui, Some(h.spec.clone()), h.spec.clone(), true);
-                                }
-                                let hidden = if imported {
-                                    &mut disabled.openssh
-                                } else {
-                                    &mut disabled.ssh
-                                };
-                                *changed |=
-                                    super::settings::visibility(ui, t, hidden, &h.spec.alias);
-                            })
+                        let hidden = if imported {
+                            &mut disabled.openssh
+                        } else {
+                            &mut disabled.ssh
+                        };
+                        let actions = ProfileRow::Ssh {
+                            host: h,
+                            invalid: error.is_some(),
+                        }
+                        .show(ui, t, Some(hidden));
+                        if actions.edit {
+                            self.show(ui, Some(h.spec.clone()), h.spec.clone(), false);
+                        }
+                        if actions.copy {
+                            let mut host = h.spec.clone();
+                            if !imported {
+                                host.alias.push_str("-copy");
+                            }
+                            self.show(ui, None, host, false);
+                        }
+                        if actions.remove {
+                            self.show(ui, Some(h.spec.clone()), h.spec.clone(), true);
+                        }
+                        *changed |= actions.visibility_changed;
                     });
                 }
                 if !any {
-                    super::settings::Page::note(
+                    Page::note(
                         ui,
                         t,
                         if imported {
@@ -438,12 +382,11 @@ impl Profiles {
                 }
             });
         }
-        ui.text(tr(
-            "Hold Shift when connecting to use temporary russh instead of OpenSSH.",
-        ))
-        .w_fill()
-        .text_size(FS_LABEL)
-        .text_color(t.muted);
+        kit::notice(
+            ui,
+            tr("Hold Shift when connecting to use temporary russh instead of OpenSSH."),
+            t.muted,
+        );
         reload
     }
 
@@ -506,30 +449,21 @@ impl Profiles {
                 });
             }
             if !edit.error.is_empty() {
-                message(ui, t, &edit.error);
+                kit::notice(ui, &edit.error, t.bad);
             }
             ui.row().w_fill().gap(6.).pt(10.).children(|ui| {
                 ui.spacer();
-                if kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 80., None, false) {
+                let (label, kind) = if edit.remove {
+                    (tr("Remove"), ButtonKind::DangerFill)
+                } else {
+                    (tr("Save"), ButtonKind::Primary)
+                };
+                let (cancel, accept) =
+                    kit::confirm_actions(ui, t, tr("Cancel"), label, kind, 80., false);
+                if cancel {
                     ui.close_dialog(MODAL);
                 }
-                save = kit::button(
-                    ui,
-                    t,
-                    if edit.remove {
-                        tr("Remove")
-                    } else {
-                        tr("Save")
-                    },
-                    if edit.remove {
-                        ButtonKind::DangerFill
-                    } else {
-                        ButtonKind::Primary
-                    },
-                    80.,
-                    None,
-                    false,
-                );
+                save = accept;
             });
         });
         if save {

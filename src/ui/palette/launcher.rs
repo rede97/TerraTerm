@@ -1,25 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Use the normal searchable launcher, but never feed a server choice to the local runtime.
-use super::{Action, CHROME_MONO, FS_LABEL, Icon, Item, Key, Page, Palette, Tokens, Ui, kit, tr};
+use super::{
+    Action, CHROME_MONO, FS_LABEL, Icon, Item, Key, Page, Palette, Surface, Tokens, Ui, kit, tr,
+};
 use crate::{
     remote::{
         self,
         catalog::{self, Catalog, Request},
     },
-    ui::dashboard::Open,
+    ui::{action::RemoteChoice, session::Open},
 };
 use std::io;
-
-#[derive(Clone)]
-pub enum RemoteChoice {
-    Shell(String),
-    Browse(String),
-    Serial(String),
-    Enter(String),
-    More(String),
-    Here,
-    Back,
-}
 
 pub(super) struct Launcher {
     target: Box<remote::Target>,
@@ -124,16 +115,14 @@ impl Launcher {
 impl Palette {
     pub fn new_remote(&mut self, ui: &Ui<'_>, target: Box<remote::Target>) -> io::Result<()> {
         let request = catalog::profiles(&target, ui.waker())?;
-        self.begin(Page::Local);
-        self.items.clear();
-        self.launcher = Some(Launcher {
+        self.begin(Surface::Remote(Launcher {
             target,
             request: Some(request),
             profile: None,
             serial: false,
             path: String::new(),
             parents: Vec::new(),
-        });
+        }));
         Ok(())
     }
 
@@ -144,7 +133,9 @@ impl Palette {
         history_mib: u32,
     ) -> io::Result<Option<Action>> {
         use RemoteChoice::*;
-        let picker = self.launcher.as_mut().unwrap();
+        let Surface::Remote(picker) = &mut self.surface else {
+            unreachable!()
+        };
         match pick {
             Shell(alias) => {
                 return Ok(Some(picker.launch(
@@ -214,7 +205,9 @@ impl Palette {
         t: &Tokens,
         tabs: &[super::Tab],
     ) -> Option<Action> {
-        let picker = self.launcher.as_mut().unwrap();
+        let Surface::Remote(picker) = &mut self.surface else {
+            unreachable!()
+        };
         if let Some(req) = &mut picker.request
             && let Some(reply) = req.poll()
         {
@@ -287,6 +280,6 @@ impl Palette {
             return (launch && !self.query.trim().is_empty())
                 .then_some(Action::RemoteChoice(RemoteChoice::Here));
         }
-        self.list(ui, t, Page::Local, tabs)
+        self.list(ui, t, Page::Local, tabs, &[])
     }
 }

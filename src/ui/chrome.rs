@@ -8,9 +8,11 @@ pub(super) mod taskbar;
 
 use super::{
     SPLIT_PANES, Tab,
+    action::Action,
     kit::{self, CLEAR, white},
-    palette::{Action, Page, flyout::Flyout},
+    palette::flyout::Flyout,
     pane::render::TAB_FONT,
+    session::Kind,
     theme::{
         BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, FS_MD, Skin, TAB_CHROME, TAB_CLOSE, TAB_FADE,
         TAB_GAP, TAB_H, TAB_W_MAX, TAB_W_MIN, Tokens, WEIGHT_UI, WIN_BTN, WIN_BTN_GAP,
@@ -327,7 +329,7 @@ impl Chrome {
             && surface.clicked()
         {
             if let Hit::Badge(i) = pressed {
-                return Some(Action::ToggleResident(i));
+                return Some(tabs[i].badge_action(i));
             }
             return self.close_tab(tabs, pressed.index(), choice, settings.inline_tab_confirm);
         }
@@ -419,7 +421,7 @@ impl Chrome {
         let mut chosen = None;
         let id = tab.pane.id();
         let name = &tab.mark.name;
-        if !tab.shared()
+        if tab.kind().can_duplicate()
             && ui
                 .menu_item(if tab.serial.is_some() {
                     tr("Duplicate to another port…")
@@ -440,14 +442,14 @@ impl Chrome {
         }
         ui.menu_separator();
         if ui
-            .menu_item(tr("Session details"))
+            .menu_item(Command::Details.label())
             .icon(Icon::Info)
             .clicked()
         {
-            chosen = Some(Action::Details(name.clone()));
+            chosen = Command::Details.action(Some(tab), &[]);
         }
-        if let Some(peer) = tab.pane.shared() {
-            if peer.read_only()
+        if tab.shared() {
+            if tab.kind() == Kind::Viewer
                 && ui
                     .menu_item(tr("Connect when free"))
                     .icon(Icon::Keyboard)
@@ -491,7 +493,7 @@ impl Chrome {
             .danger()
             .clicked()
         {
-            chosen = Some(Action::CloseTab(name.clone()));
+            chosen = Command::CloseTab.action(Some(tab), &[]);
         }
         chosen
     }
@@ -509,7 +511,7 @@ impl Chrome {
         let t = skin.tokens();
         let space = strip_space(
             ui.window_size().0
-                - if !tabs[active].hosted() || tabs[active].serial.is_some() {
+                - if tabs[active].kind() != Kind::Shell {
                     COMPACT_W
                 } else {
                     0.
@@ -744,9 +746,9 @@ impl Chrome {
                                 .text_color(if over { t.text } else { t.chrome_text });
                         });
                 });
-            ui.tooltip(&hit, tr("Switch tab"));
+            ui.tooltip(&hit, Command::Tabs.label());
             if hit.clicked() {
-                action = Some(Action::Show(Page::Tabs));
+                action = Command::Tabs.action(None, &[]);
             }
         }
         action
@@ -771,10 +773,10 @@ impl Chrome {
                 ui,
                 t,
                 Icon::Sidebar,
-                tr("Toggle sidebar"),
+                Command::Dashboard.label(),
                 keys.label(Command::Dashboard),
             ) {
-                action = Some(Action::Dashboard);
+                action = Command::Dashboard.action(None, &[]);
             }
             if let Some(index) = active {
                 let picked = ui.key("tabs", |ui| {
@@ -786,12 +788,12 @@ impl Chrome {
                 ui,
                 t,
                 Icon::Plus,
-                tr("New default terminal"),
+                Command::NewTab.label(),
                 keys.label(Command::NewTab),
             ) {
-                action = Some(Action::Default);
+                action = Command::NewTab.action(None, &[]);
             }
-            let tip = tr("Choose a terminal");
+            let tip = Command::Choose.label();
             let (_, hit) = kit::interactive_keyed(
                 ui,
                 tip,
@@ -817,27 +819,17 @@ impl Chrome {
                 action = Some(Action::Flyout);
             }
             ui.row().w_fill().h(BAR_H).children(|_| {});
-            if active.is_some_and(|i| tabs[i].embedded())
-                && kit::chrome_button(
-                    ui,
-                    t,
-                    Icon::ArrowLeftRight,
-                    Command::Forwards.label(),
-                    keys.label(Command::Forwards),
-                )
-            {
-                action = Some(Action::Forwards(String::new()));
-            } else if active.is_some_and(|i| tabs[i].serial.is_some())
-                && kit::chrome_button(
-                    ui,
-                    t,
-                    Icon::Usb,
-                    Command::SerialSettings.label(),
-                    keys.label(Command::SerialSettings),
-                )
-            {
-                action = Some(Action::SerialEdit(String::new()));
-            } else if let Some(peer) = active.and_then(|i| tabs[i].pane.shared()) {
+            let current = active.map(|i| &tabs[i]);
+            let tool = match current.map(Tab::kind) {
+                Some(Kind::Russh) => Some((Command::Forwards, Icon::ArrowLeftRight)),
+                Some(Kind::Serial) => Some((Command::SerialSettings, Icon::Usb)),
+                _ => None,
+            };
+            if let Some((command, icon)) = tool {
+                if kit::chrome_button(ui, t, icon, command.label(), keys.label(command)) {
+                    action = command.action(current, &[]);
+                }
+            } else if let Some(peer) = current.and_then(|tab| tab.pane.shared()) {
                 let view = peer.read_only();
                 if kit::chrome_button(
                     ui,
@@ -857,17 +849,13 @@ impl Chrome {
                     });
                 }
             }
-            if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
-                action = Some(Action::Find);
-            }
-            if kit::chrome_button(
-                ui,
-                t,
-                Icon::Settings,
-                tr("Settings"),
-                keys.label(Command::Settings),
-            ) {
-                action = Some(Action::Settings);
+            for (command, icon) in [
+                (Command::Find, Icon::Search),
+                (Command::Settings, Icon::Settings),
+            ] {
+                if kit::chrome_button(ui, t, icon, command.label(), keys.label(command)) {
+                    action = command.action(current, &[]);
+                }
             }
             kit::divider(ui, t);
             action

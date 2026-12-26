@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod access;
+mod dispatch;
 mod transfer;
 
 use super::{
-    SPLIT_PANES, Tab,
+    Catalog, SPLIT_PANES, Tab,
+    action::Action,
     chrome::{
         self,
         groups::{DropTarget, Groups},
         taskbar::Taskbar,
     },
     folder::Picker,
-    palette::{self, Action, Page, Palette, flyout::Flyout},
+    palette::{Page, Palette, flyout::Flyout},
     pane::{self, Pane},
+    session::{Identity, Kind, Open},
     settings::{Event as SettingsEvent, Page as SettingsPage, SettingsTarget},
     theme::BAR_H,
 };
@@ -54,7 +57,8 @@ struct Workspace {
     window: Window,
     transfer: transfer::State,
     dashboard: super::dashboard::Dashboard,
-    locate: Option<super::dashboard::Open>,
+    catalog: Catalog,
+    locate: Option<Open>,
     runtime: Runtime,
     instance: String,
     store: Store,
@@ -159,6 +163,7 @@ impl Workspace {
             primary_selection: String::new(),
             mode: Mode::Window,
             maximized: false,
+            catalog: Catalog::default(),
             palette: Palette::default(),
             flyout: Flyout::default(),
             close_pending: false,
@@ -208,12 +213,12 @@ impl Workspace {
         cwd: Option<PathBuf>,
         size: Size,
     ) -> io::Result<()> {
-        if self.palette.local.is_empty() {
-            self.palette.local = profiles::local(&self.settings.profiles).into();
+        if self.catalog.local.is_empty() {
+            self.catalog.local = profiles::local(&self.settings.profiles).into();
         }
         // Explicit --profile is independent of menu visibility, as is replay.
         let mut p = if let Some(name) = specified {
-            self.palette
+            self.catalog
                 .local
                 .iter()
                 .find(|p| p.name == name)
@@ -223,7 +228,7 @@ impl Workspace {
                         format!("{}: {name}", tr("Profile not found")),
                     )
                 })?
-        } else if let Some(p) = self.settings.default_shell(&self.palette.local) {
+        } else if let Some(p) = self.settings.default_shell(&self.catalog.local) {
             p
         } else {
             self.settings_target = Some(SettingsTarget::Manage);
@@ -240,7 +245,7 @@ impl Workspace {
         self.worker = Some(Worker::new(
             self.runtime.clone(),
             ui.waker(),
-            History::new(self.instance.clone(), self.palette.local.clone()),
+            History::new(self.instance.clone(), self.catalog.local.clone()),
         )?);
         Ok(())
     }
@@ -249,7 +254,7 @@ impl Workspace {
         let Some((launch, cwd)) = self.initial.take() else {
             return Ok(());
         };
-        self.palette.local = profiles::local(&self.settings.profiles).into();
+        self.catalog.local = profiles::local(&self.settings.profiles).into();
         self.connect(ui)?;
         match launch {
             Launch::Recent(id) => self.send(Job::Replay(id, size)),
@@ -316,8 +321,11 @@ impl Workspace {
         self.groups.remove(index);
         let mut tab = self.tabs.remove(index);
         if self.palette.showing_sessions() {
-            self.palette.sessions.retain(|s| s.name != tab.mark.name);
-            self.palette.populate(&self.tabs, &self.settings);
+            self.catalog.sessions.retain(|s| {
+                s.name != tab.mark.name || s.host.as_ref().is_none_or(|h| h.pid != tab.mark.pid)
+            });
+            self.palette
+                .populate(&self.tabs, &self.settings, &self.catalog);
         }
         let _ = tab.pane.blur();
         self.recent.retain(|n| *n != tab.mark.name);
@@ -411,10 +419,11 @@ impl Workspace {
     }
 
     fn receive(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
+        let mut refresh = false;
         while let Some(event) = self.worker.as_mut().and_then(|w| w.events.try_recv().ok()) {
             let worker = self.worker.as_mut().unwrap();
             worker.pending -= 1;
-            let refresh = match event {
+            refresh |= match event {
                 Err(e) => {
                     self.close_pending = false;
                     self.message = Some(e.to_string());
@@ -430,10 +439,10 @@ impl Workspace {
                 }) => {
                     let pane = Pane::new(Terminal::open(view, size, ui.waker())?, size);
                     if resident
-                        && let Some(i) = self.tabs.iter().position(|t| {
-                            t.pane.shared().and_then(|p| p.session())
-                                == Some((None, mark.name.as_str(), mark.pid))
-                        })
+                        && let Some(i) = self
+                            .tabs
+                            .iter()
+                            .position(|t| Identity::local(&mark.name, mark.pid).viewer(t))
                     {
                         self.remove(i);
                     }
@@ -463,39 +472,39 @@ impl Workspace {
                             page.sync(&self.settings);
                         }
                     }
-                    self.palette.local = local;
+                    self.catalog.local = local;
                     true
                 }
                 Ok(Event::Recent(entries)) => {
-                    self.palette.entries = entries;
+                    self.catalog.entries = entries;
                     true
                 }
                 Ok(Event::Dashboard(result)) => {
                     match result {
                         Ok((rows, entries)) => {
                             self.dashboard.error = None;
-                            self.palette.sessions = rows;
-                            self.palette.entries = entries;
+                            self.catalog.sessions = rows;
+                            self.catalog.entries = entries;
                         }
                         Err(e) => self.dashboard.error = Some(e.to_string()),
                     }
-                    false
+                    true
                 }
                 Ok(Event::Sessions(sessions)) => {
-                    self.palette.sessions = sessions;
+                    self.catalog.sessions = sessions;
                     true
                 }
                 Ok(Event::Ports(ports)) => {
-                    self.palette.ports(ports);
+                    self.catalog.ports = ports;
                     false
                 }
                 Ok(Event::Ssh(hosts, error)) => {
-                    self.palette.ssh_error = error;
-                    self.palette.hosts = hosts;
+                    self.catalog.ssh_error = error;
+                    self.catalog.hosts = hosts;
                     true
                 }
                 Ok(Event::Stopping(target)) => {
-                    self.palette.sessions.retain(|info| !target.matches(info));
+                    self.catalog.sessions.retain(|info| !target.matches(info));
                     self.dashboard.next_sample = None;
                     // EOF may have removed the tab before the acknowledgement.
                     if let StopTarget::Tab(mark) = target
@@ -506,9 +515,10 @@ impl Workspace {
                     true
                 }
             };
-            if refresh && self.palette.open() {
-                self.palette.populate(&self.tabs, &self.settings);
-            }
+        }
+        if refresh && self.palette.open() {
+            self.palette
+                .populate(&self.tabs, &self.settings, &self.catalog);
         }
         if self.worker.as_ref().is_some_and(|w| w.pending == 0)
             && let Some((active, saved)) = self.restoring.take()
@@ -577,18 +587,6 @@ impl Workspace {
         self.mode = next;
     }
 
-    fn tab_dialog(&mut self, name: String, page: Page) {
-        let target = if name.is_empty() {
-            self.active.clone()
-        } else {
-            name
-        };
-        if self.tabs.iter().any(|tab| tab.mark.name == target) {
-            self.palette.target(target);
-            self.palette.show(page, &self.tabs, &self.settings);
-        }
-    }
-
     fn configure(&mut self, ui: &mut Ui<'_>, settings: Settings) -> io::Result<()> {
         let profiles_changed = settings.profiles != self.settings.profiles;
         if profiles_changed
@@ -643,7 +641,7 @@ impl Workspace {
             || settings.disabled != self.settings.disabled
         {
             if self.palette.open() {
-                self.palette.populate(&self.tabs, &settings);
+                self.palette.populate(&self.tabs, &settings, &self.catalog);
             }
             ui.waker().wake();
         }
@@ -670,7 +668,7 @@ impl Workspace {
             page.sync(&self.settings);
         }
         if profiles_changed {
-            self.palette.local = Default::default();
+            self.catalog.local = Default::default();
             self.send(Job::Local)?;
             self.send(Job::History(Change::Refresh))?;
         }
@@ -693,10 +691,10 @@ impl Workspace {
             page.ui(
                 ui,
                 self.settings.skin,
-                &self.palette.local,
-                &self.palette.hosts,
+                &self.catalog.local,
+                &self.catalog.hosts,
                 &self.ssh_path,
-                self.palette.ssh_error.as_deref(),
+                self.catalog.ssh_error.as_deref(),
             )
         });
         let launch = page.take_launch();
@@ -714,350 +712,6 @@ impl Workspace {
         if launch.is_some() {
             self.profile_launch = launch;
             ui.waker().wake();
-        }
-        Ok(())
-    }
-
-    fn action(&mut self, ui: &mut Ui<'_>, action: Action, size: Size) -> io::Result<()> {
-        if !matches!(
-            action,
-            Action::ForgetRecent(_)
-                | Action::ClearRecent
-                | Action::RemoteChoice(_)
-                | Action::OpenWith(_)
-                | Action::Forward(..)
-        ) && !(matches!(action, Action::Stop(_)) && self.palette.showing_sessions())
-        {
-            self.palette.close();
-        }
-        self.flyout.open = false;
-        ui.request_repaint();
-        if !matches!(
-            action,
-            Action::Dashboard
-                | Action::LoadHosts
-                | Action::ConfirmClear(_)
-                | Action::Share
-                | Action::Inspect(..)
-                | Action::Stop(_)
-                | Action::ForgetRecent(_)
-                | Action::EditRemote(..)
-                | Action::ClearRecent
-        ) {
-            self.dashboard.dismiss_float();
-        }
-        match action {
-            Action::Dashboard => {
-                self.dashboard.toggle();
-                if self.dashboard.remote && self.dashboard.open {
-                    self.dashboard.hosts.reload();
-                    self.send(Job::Ssh(self.ssh_path.clone()))?;
-                }
-            }
-            Action::LoadHosts => {
-                self.dashboard.hosts.reload();
-                self.send(Job::Ssh(self.ssh_path.clone()))?;
-            }
-            Action::NewRemote(target) => self.palette.new_remote(ui, target)?,
-            Action::RemoteChoice(choice) => {
-                if let Some(next) =
-                    self.palette
-                        .remote_choice(ui, choice, self.settings.history_mib)?
-                {
-                    self.action(ui, next, size)?;
-                }
-            }
-            Action::ConfirmClear(target) => self.palette.confirm_history(target),
-            Action::Share => self.palette.share(&self.instance),
-            Action::Inspect(session, confirm) => self.palette.inspect(ui, session, confirm)?,
-            Action::EditRemote(target, edit) => self.dashboard.hosts.edit(target, edit, ui)?,
-            Action::Access(open) => self.locate = Some(*open),
-            Action::Claim(id) => {
-                let id = if id.is_empty() { &self.active } else { &id };
-                if let Some(tab) = self.tabs.iter().find(|tab| tab.mark.name == *id)
-                    && let Some(peer) = tab.pane.shared()
-                    && peer.read_only()
-                    && let Some((target, name, pid)) = peer.session()
-                {
-                    self.locate = Some(super::dashboard::Open {
-                        target: target.cloned(),
-                        launch: crate::remote::Launch::Attach {
-                            name: name.into(),
-                            pid,
-                        },
-                        label: tab
-                            .mark
-                            .label
-                            .strip_prefix(&format!("{} · ", tr("Read only")))
-                            .unwrap_or(&tab.mark.label)
-                            .into(),
-                    });
-                }
-            }
-            Action::Show(page) => {
-                match page {
-                    Page::Commands => self.palette.target(self.active.clone()),
-                    Page::Sessions => {
-                        self.palette.sessions.clear();
-                        self.palette.entries = Default::default();
-                        self.send(Job::Sessions)?;
-                        self.send(Job::History(Change::Refresh))?;
-                    }
-                    Page::Recent => self.send(Job::History(Change::Refresh))?,
-                    Page::Local => self.send(Job::Local)?,
-                    Page::Ssh | Page::QuickSsh => self.send(Job::Ssh(self.ssh_path.clone()))?,
-                    Page::Serial => {
-                        self.send(Job::Local)?;
-                        self.send(Job::Ports)?;
-                    }
-                    _ => {}
-                }
-                self.palette.show(page, &self.tabs, &self.settings);
-                if page == Page::QuickSsh {
-                    self.palette.embedded = ui.input().shift;
-                }
-            }
-            Action::OpenFolder(profile) => {
-                let initial = self
-                    .palette
-                    .entries
-                    .iter()
-                    .find(|entry| entry.serial.is_none())
-                    .map(|last| last.directory.clone())
-                    .or_else(|| std::env::current_dir().ok());
-                self.picker = Some(Picker::open(ui, profile, initial)?);
-            }
-            Action::OpenWith(folder) => {
-                self.palette.show_folder(folder, &self.tabs, &self.settings);
-            }
-            Action::Replay(id) => self.send(Job::Replay(id, size))?,
-            Action::ForgetRecent(id) => self.send(Job::History(Change::Forget(id)))?,
-            Action::ClearRecent => self.send(Job::History(Change::Clear))?,
-            Action::Flyout => {
-                self.send(Job::Local)?;
-                self.send(Job::Ssh(self.ssh_path.clone()))?;
-                self.send(Job::Ports)?;
-                self.send(Job::History(Change::Refresh))?;
-                self.flyout.open = true;
-            }
-            Action::Settings | Action::ServiceSettings | Action::NewProfile | Action::NewSsh => {
-                match action {
-                    Action::ServiceSettings => self.settings_target = Some(SettingsTarget::Service),
-                    Action::NewProfile => self.settings_target = Some(SettingsTarget::NewShell),
-                    Action::NewSsh => self.settings_target = Some(SettingsTarget::NewSsh),
-                    _ => {}
-                }
-                if self.page.is_none() {
-                    self.send(Job::Local)?;
-                    self.send(Job::Ssh(self.ssh_path.clone()))?;
-                }
-                // CPUI only allows top-level windows to minimize independently.
-                let height = ui.window_monitor().map_or(724., |monitor| {
-                    (monitor.work_area.h - BAR_H).clamp(510. + BAR_H, 724.)
-                });
-                ui.open_window(
-                    settings_window(self.window),
-                    cpui::Options::new(tr("Settings"))
-                        .decorations(false)
-                        .size(900, height)
-                        .min_size(780, 510. + BAR_H)
-                        .centered(),
-                );
-            }
-            Action::Start(profile) => self.start(profile, LaunchHistory::Record, size)?,
-            Action::StartSsh(index) => {
-                let host = &self.palette.hosts[index];
-                if ui.input().shift {
-                    self.embedded(ui, host.spec.clone(), size)?;
-                } else {
-                    self.start(host.openssh()?, LaunchHistory::Skip, size)?;
-                }
-            }
-            Action::OpenSsh(profile) => self.start(profile, LaunchHistory::Skip, size)?,
-            Action::Embedded(host) => self.embedded(ui, *host, size)?,
-            Action::Forwards(name) => self.tab_dialog(name, Page::Forwards),
-            Action::Forward(name, rule, add) => {
-                if let Some(client) = self
-                    .tabs
-                    .iter_mut()
-                    .find(|t| t.mark.name == name)
-                    .and_then(|t| t.pane.ssh_mut())
-                {
-                    client.change(rule, add)?;
-                }
-            }
-            Action::Default => self.start_shell(ui, None, None, size)?,
-            Action::MoveToWindow(id) => self.move_to_window(id),
-            Action::Duplicate(id) => {
-                let Some(tab) = self.tabs.iter().find(|tab| tab.pane.id() == id) else {
-                    return Ok(());
-                };
-                if tab.shared() {
-                    self.tab_dialog(tab.mark.name.clone(), Page::Details);
-                } else if let Some(ssh) = tab.pane.ssh() {
-                    self.embedded(ui, (*ssh.destination).clone(), size)?;
-                } else if let Some(draft) = &tab.serial {
-                    let mut draft = draft.clone();
-                    draft.link.port.clear();
-                    self.send(Job::Ports)?;
-                    self.palette.show(Page::Serial, &self.tabs, &self.settings);
-                    self.palette.serial = draft;
-                } else {
-                    self.send(Job::Duplicate(
-                        tab.mark.clone(),
-                        (self.settings.history_mib as usize) << 20,
-                        size,
-                    ))?;
-                }
-            }
-            Action::ToggleResident(index) => {
-                if self.tabs[index].shared() {
-                    self.tab_dialog(self.tabs[index].mark.name.clone(), Page::Details);
-                } else if self.tabs[index].embedded() {
-                    self.tab_dialog(self.tabs[index].mark.name.clone(), Page::Forwards);
-                } else {
-                    let tab = &mut self.tabs[index];
-                    tab.resident = !tab.resident;
-                    self.dirty = true;
-                }
-            }
-            Action::Join(name) => self.send(Job::Join(name, None, size))?,
-            Action::Select(name) => {
-                self.chrome.reset();
-                self.select(&name);
-            }
-            Action::Split => {
-                if let Some(i) = self.current() {
-                    let group = self.groups.group(i);
-                    if self.groups.range(group).len() < 2 {
-                        ui.toast(tr("This column has only one tab"));
-                    } else if !self.groups.can_split(ui.window_size().0) {
-                        ui.toast(tr("The window is too narrow for another column"));
-                    } else {
-                        self.dirty |= self.groups.move_tabs(
-                            &mut self.tabs,
-                            &[i],
-                            i,
-                            DropTarget::New(group + 1),
-                        );
-                        self.chrome.reset();
-                    }
-                }
-            }
-            Action::Merge => {
-                if self.groups.len() > 1
-                    && let Some(i) = self.current()
-                {
-                    self.groups.merge(i);
-                    self.chrome.reset();
-                    self.dirty = true;
-                }
-            }
-            Action::Details(name) => self.tab_dialog(name, Page::Details),
-            Action::CloseTab(name) => {
-                let target = if name.is_empty() { &self.active } else { &name };
-                if let Some(i) = self
-                    .tabs
-                    .iter()
-                    .position(|t| t.shared() && t.mark.name == *target)
-                {
-                    self.remove(i);
-                } else {
-                    self.tab_dialog(name, Page::Terminate);
-                }
-            }
-            Action::Detach(name) => {
-                if let Some(i) = if name.is_empty() {
-                    self.current()
-                } else {
-                    self.tabs.iter().position(|t| t.mark.name == name)
-                } {
-                    if self.tabs[i].shared() {
-                        self.remove(i);
-                    } else if self.tabs[i].embedded() {
-                        ui.toast(tr("Built-in SSH is temporary and cannot detach."));
-                    } else {
-                        self.remove(i);
-                        ui.toast(tr("Detached · reconnect from Sessions"));
-                    }
-                }
-            }
-            Action::Find => {
-                if let Some(i) = self.current() {
-                    self.tabs[i].pane.find();
-                }
-            }
-            Action::Fullscreen => self.mode(ui, Mode::Full),
-            Action::Zen => self.mode(ui, Mode::Zen),
-            Action::SerialPort(port) => {
-                let link = self
-                    .settings
-                    .serials
-                    .for_device(&self.settings.serial_profile, port)?;
-                self.send(Job::Serial(
-                    link,
-                    (self.settings.history_mib as usize) << 20,
-                    size,
-                ))?;
-            }
-            Action::SerialRecipe(recipe) => {
-                self.send(Job::Ports)?;
-                self.palette.show(Page::Serial, &self.tabs, &self.settings);
-                self.palette.serial = self
-                    .settings
-                    .serials
-                    .draft(&self.settings.serial_profile, recipe);
-            }
-            Action::SerialEdit(name) => {
-                let target = if name.is_empty() { &self.active } else { &name };
-                if let Some(tab) = self.tabs.iter().find(|t| &t.mark.name == target)
-                    && let Some(link) = &tab.serial
-                {
-                    self.palette.show(Page::Serial, &self.tabs, &self.settings);
-                    self.palette.serial = link.clone();
-                    self.palette.live_serial = Some(tab.mark.clone());
-                }
-            }
-            Action::ConnectSerial => {
-                let draft = std::mem::take(&mut self.palette.serial);
-                if let Some(mark) = self.palette.live_serial.take() {
-                    self.send(Job::ConfigureSerial(mark, draft))?;
-                } else {
-                    self.send(Job::Serial(
-                        draft.link,
-                        (self.settings.history_mib as usize) << 20,
-                        size,
-                    ))?;
-                }
-            }
-            Action::Stop(StopTarget::Tab(mark))
-                if self.tabs.iter().any(|t| !t.hosted() && t.mark == mark) =>
-            {
-                if let Some(i) = self.tabs.iter().position(|t| t.mark == mark) {
-                    self.remove(i);
-                }
-            }
-            Action::Stop(target) => self.send(Job::Terminate(target))?,
-            Action::Window => self.new_window(),
-            Action::Close => ui.request_close(),
-            Action::DetachAll => {
-                for tab in &mut self.tabs {
-                    tab.resident = tab.hosted();
-                }
-                self.dirty = true;
-                self.persist()?;
-                ui.close_window();
-            }
-            Action::EndUnmarked => {
-                for i in (0..self.tabs.len()).rev() {
-                    if !self.tabs[i].hosted() {
-                        self.remove(i);
-                    } else if !self.tabs[i].resident {
-                        self.send(Job::Terminate(StopTarget::Tab(self.tabs[i].mark.clone())))?;
-                    }
-                }
-                self.close_pending = true;
-            }
         }
         Ok(())
     }
@@ -1104,7 +758,8 @@ impl Workspace {
                         self.start(profile, LaunchHistory::Record, size)?;
                     } else {
                         self.send(Job::Local)?;
-                        self.palette.show_folder(dir, &self.tabs, &self.settings);
+                        self.palette
+                            .show_folder(dir, &self.tabs, &self.settings, &self.catalog);
                     }
                 }
                 Ok(None) => {}
@@ -1128,7 +783,7 @@ impl Workspace {
             if self.tabs.iter().any(|tab| !tab.resident && !tab.shared()) {
                 self.flyout.open = false;
                 self.palette
-                    .show(Page::CloseWindow, &self.tabs, &self.settings);
+                    .show(Page::CloseWindow, &self.tabs, &self.settings, &self.catalog);
             } else {
                 self.persist()?;
                 ui.close_window();
@@ -1204,11 +859,9 @@ impl Workspace {
             && self.restoring.is_none()
             && !self.chrome.menu_open()
             && let Some(command) = self.settings.keybindings.pressed(ui.input())
-            && (command != crate::keymap::Command::Forwards
-                || self.current().is_some_and(|i| self.tabs[i].embedded()))
-            && (!locked || self.palette.can_switch() && palette::is_picker(command))
+            && (!locked || self.palette.can_switch() && command.is_picker())
         {
-            action = palette::shortcut(command, &self.recent);
+            action = command.shortcut(self.current().map(|i| &self.tabs[i]), &self.recent);
         }
         let skin = self.settings.skin;
         let t = skin.tokens();
@@ -1345,7 +998,7 @@ impl Workspace {
                             &self.instance,
                             &self.tabs,
                             &self.active,
-                            &self.palette,
+                            &self.catalog,
                         )
                     });
                 if !locked && self.dashboard.open {
@@ -1365,16 +1018,15 @@ impl Workspace {
             self.remove(i);
             ui.request_repaint();
         }
-        let picked = self
-            .palette
-            .ui(ui, &self.tabs, &self.settings, &self.flyout, top);
-        let flown = self.flyout.ui(
+        let picked = self.palette.ui(
             ui,
+            &self.tabs,
             &self.settings,
-            &self.palette.local,
-            &self.palette.hosts,
-            &self.palette.ports,
+            &self.catalog,
+            &self.flyout,
+            top,
         );
+        let flown = self.flyout.ui(ui, &self.settings, &self.catalog);
         if !self.close_pending
             && let Some(a) = picked.or(flown).or(action)
         {

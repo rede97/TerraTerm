@@ -4,11 +4,11 @@ use crate::{
     terminal::Screen,
     text::{self, Span},
     ui::{
-        kit::{self, CLEAR},
-        theme::{FS_LABEL, Tokens},
+        kit::{self, IconButton},
+        theme::FS_LABEL,
     },
 };
-use cpui::{IconName, Key, Place, Response, Style, Ui};
+use cpui::{IconName, Key, Place, Response, Ui};
 
 /// The search bar's footprint: input, two chevrons, the count and the close.
 const BAR_W: f32 = 308.;
@@ -131,30 +131,42 @@ impl Find {
                     self.refresh(screen, edited);
                     let count = self.hits.len();
                     let current = if count == 0 { 0 } else { self.current + 1 };
-                    let prev = !compact
-                        && button(
+                    let (prev, next) = if compact {
+                        (false, false)
+                    } else {
+                        let disabled = count == 0;
+                        let prev = kit::icon_button(
                             ui,
                             &t,
                             IconName::ChevronUp,
+                            IconButton::Search,
                             tr("Previous (Shift+Enter)"),
-                            count == 0,
+                            disabled,
                         );
-                    let next = !compact
-                        && button(
+                        let next = kit::icon_button(
                             ui,
                             &t,
                             IconName::ChevronDown,
+                            IconButton::Search,
                             tr("Next (Enter)"),
-                            count == 0,
+                            disabled,
                         );
-                    if !compact {
                         ui.column().min_w(36.).items_center().children(|ui| {
                             ui.text(format_args!("{current} / {count}"))
                                 .text_size(FS_LABEL)
                                 .text_color(t.muted);
                         });
-                    }
-                    close = button(ui, &t, IconName::Close, tr("Close (Esc)"), false);
+                        (!disabled && prev.clicked(), !disabled && next.clicked())
+                    };
+                    close = kit::icon_button(
+                        ui,
+                        &t,
+                        IconName::Close,
+                        IconButton::Search,
+                        tr("Close (Esc)"),
+                        false,
+                    )
+                    .clicked();
                     let navigate = !composing && (field.submitted() || step || prev || next);
                     if navigate && count > 0 {
                         let backwards = prev || (shift && !next);
@@ -170,22 +182,4 @@ impl Find {
         });
         !close && !(ui.input().pressed && area.pressed())
     }
-}
-
-/// `#search-bar button`: a bare 14px icon, filled by the selection color.
-fn button(ui: &mut Ui<'_>, t: &Tokens, icon: IconName, tip: &str, disabled: bool) -> bool {
-    let (_, hit) = kit::interactive_keyed(ui, tip, Style::row(), |ui, over| {
-        let over = over && !disabled;
-        ui.row()
-            .absolute()
-            .inset(0.)
-            .rounded(t.radius_ctrl)
-            .bg(if over { t.selected } else { CLEAR })
-            .children(|_| {});
-        ui.row().px(6.).py(2.).items_center().children(|ui| {
-            ui.icon(icon).size(14.).text_color(t.text);
-        });
-    });
-    ui.tooltip(&hit, tip);
-    hit.clicked() && !disabled
 }

@@ -1,32 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Local owner controls for the current namespace, never the selected remote tab.
-mod host;
 mod service;
 
 use super::{
     kit::{self, ButtonKind},
     theme::{FS_BODY, FS_CAPTION, FS_LABEL, Tokens, WEIGHT_TITLE},
 };
-use crate::i18n::tr;
-use cpui::{IconName as Icon, Ui};
-use host::{Device, Grant, Offer, Request, Role, Snapshot};
-use service::Confirm;
-use std::{
-    sync::mpsc::{Receiver, TryRecvError},
-    time::{Duration, Instant},
+use crate::{
+    i18n::tr,
+    service::{Client, Device, Grant, Offer, Request, Role, Snapshot, Update},
 };
-
-struct Pending {
-    rx: Receiver<host::Result<Snapshot>>,
-    changing: bool,
-}
+use cpui::{IconName as Icon, Ui};
+use service::Confirm;
+use std::time::{Duration, Instant};
 
 pub(super) struct Panel {
-    instance: String,
-    state: Option<Snapshot>,
-    pending: Option<Pending>,
-    refresh: Instant,
-    error: Option<&'static str>,
+    client: Client,
     form: Form,
 }
 
@@ -60,88 +49,17 @@ impl Role {
 impl Panel {
     pub(super) fn new(instance: String) -> Self {
         Self {
-            instance,
-            state: None,
-            pending: None,
-            refresh: Instant::now(),
-            error: None,
+            client: Client::new(instance),
             form: Form::default(),
         }
     }
 
-    fn busy(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|p| p.changing || self.state.is_none())
-    }
-
-    fn receive(&mut self) {
-        let Some(pending) = &self.pending else { return };
-        let result = match pending.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err(tr("Cannot start a ReConsole worker. Try again."))
-            }
-            Ok(result) => result,
-        };
-        self.pending = None;
-        self.refresh = Instant::now() + Duration::from_secs(2);
-        match result {
-            Err(message) => {
-                self.error = Some(message);
-                self.state = None;
-                self.form = Form::default();
-            }
-            Ok(mut state) => {
-                if let Some(old) = &mut self.state {
-                    if old.service != state.service {
-                        self.form = Form::default();
-                    } else if state.access.pending.is_none()
-                        && state.offer.is_none()
-                        && old.access.pair_id == state.access.pair_id
-                    {
-                        // Only the issuing window ever receives the secret. A
-                        // replacement from another window must hide the old QR.
-                        state.offer = old.offer.take();
-                    } else {
-                        self.form.copied_until = None;
-                    }
-                }
-                self.state = Some(state);
-            }
-        }
-    }
-
     fn submit(&mut self, ui: &mut Ui<'_>, request: Request, management: bool) {
-        self.error = None;
         self.form.confirm = None;
-        let expected = self
-            .state
-            .as_ref()
-            .map(|s| (s.service, s.policy))
-            .unwrap_or_default();
         if matches!(request, Request::Cancel(_) | Request::Approve(_)) {
             self.form.pairing_open = false;
         }
-        if matches!(request, Request::Cancel(_))
-            && let Some(state) = &mut self.state
-        {
-            state.offer = None;
-        }
-        // A click supersedes an in-flight read, never a mutation. The worker
-        // rechecks the exact state the user saw before applying the change.
-        let changing = !matches!(request, Request::Refresh);
-        self.pending = None;
-        match host::submit(
-            self.instance.clone(),
-            expected,
-            management,
-            request,
-            ui.waker(),
-        ) {
-            Ok(rx) => self.pending = Some(Pending { rx, changing }),
-            Err(message) => self.error = Some(message),
-        }
+        self.client.submit(request, management, ui.waker());
         ui.request_repaint();
     }
 
@@ -149,47 +67,37 @@ impl Panel {
         if self.form.confirm.is_some() {
             return None;
         }
-        self.receive();
-        let now = Instant::now();
-        if let Some(state) = &mut self.state
-            && state
-                .offer
-                .as_ref()
-                .is_some_and(|offer| now >= offer.expires)
-        {
-            state.offer = None;
-            self.refresh = now;
+        let (update, delay) = self.client.poll(management);
+        match update {
+            Update::ServiceChanged => self.form = Form::default(),
+            Update::InvitationChanged => self.form.copied_until = None,
+            Update::Unchanged => {}
         }
-        if self.pending.is_some() || self.error.is_some() {
-            return None;
-        }
-        let Some(state) = &self.state else {
-            return Some(Request::Refresh);
-        };
-        if !management
-            && state.access.pair_id.is_none()
-            && state.service.is_some_and(|s| s.allow_ssh)
-        {
-            return None;
-        }
-        let due = if state.access.pair_id.is_some() {
-            self.refresh
-        } else {
-            self.refresh + Duration::from_secs(3)
-        };
-        if now >= due {
+        let delay = delay?;
+        if delay.is_zero() {
             Some(Request::Refresh)
         } else {
-            ui.request_repaint_after(due - now);
+            ui.request_repaint_after(delay);
             None
         }
+    }
+
+    fn refresh_button(&self, ui: &mut Ui<'_>, t: &Tokens) -> bool {
+        kit::square_button(
+            ui,
+            t,
+            Icon::Refresh,
+            26.,
+            tr("Refresh"),
+            self.client.pending(),
+        )
     }
 
     /// The sidebar key is a pairing shortcut. Lifecycle and access management
     /// belong to Settings, even when pairing is not currently available.
     pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens) -> bool {
         let mut request = self.refresh_due(ui, false);
-        let busy = self.busy();
+        let busy = self.client.busy();
         let mut settings = false;
         ui.row()
             .w_fill()
@@ -203,7 +111,7 @@ impl Panel {
                     .text_size(FS_BODY)
                     .font_weight(WEIGHT_TITLE)
                     .text_color(t.text);
-                ui.text(&self.instance)
+                ui.text(&self.client.instance)
                     .mono()
                     .w_fill()
                     .truncate()
@@ -214,17 +122,11 @@ impl Panel {
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                 }
-                if kit::square_button(
-                    ui,
-                    t,
-                    Icon::Refresh,
-                    26.,
-                    tr("Refresh"),
-                    self.pending.is_some(),
-                ) {
+                if self.refresh_button(ui, t) {
                     request = Some(Request::Refresh);
                 }
                 if self
+                    .client
                     .state
                     .as_ref()
                     .and_then(|s| s.service)
@@ -242,7 +144,7 @@ impl Panel {
                 kit::kbd(ui, t, "Esc", None, false);
             });
         kit::hairline(ui, t);
-        if let Some(error) = self.error {
+        if let Some(error) = self.client.error {
             ui.text(error)
                 .w_fill()
                 .mx(16.)
@@ -250,7 +152,7 @@ impl Panel {
                 .text_size(FS_LABEL)
                 .text_color(t.bad);
         }
-        if let Some(state) = &self.state {
+        if let Some(state) = &self.client.state {
             let available = (ui.window_size().1 - 166.).max(120.);
             ui.scroll().w_fill().max_h(available).children(|ui| {
                 ui.column().w_fill().px(16.).py(12.).gap(9.).children(|ui| {
@@ -259,11 +161,11 @@ impl Panel {
                             request = Some(action);
                         }
                     } else {
-                        note(ui, t, if state.service.is_none() {
+                        kit::notice(ui, if state.service.is_none() {
                             tr("To pair, turn on Allow SSH and start the service in Settings.")
                         } else {
                             tr("SSH is off. Turn on Allow SSH in Settings and restart the service to pair.")
-                        }, false);
+                        }, t.muted);
                         ui.row().w_fill().justify_end().children(|ui| {
                             settings = kit::button(ui, t, tr("Service settings"), ButtonKind::Primary, 0., Some(Icon::Settings), busy);
                         });
@@ -278,13 +180,6 @@ impl Panel {
         }
         settings
     }
-}
-
-fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str, warn: bool) {
-    ui.text(text)
-        .w_fill()
-        .text_size(FS_LABEL)
-        .text_color(if warn { t.warn } else { t.muted });
 }
 
 fn grant_line(ui: &mut Ui<'_>, t: &Tokens, grant: &Grant) {
@@ -356,13 +251,12 @@ impl Form {
         {
             return self.invitation(ui, t, offer, id, busy);
         }
-        note(
+        kit::notice(
             ui,
-            t,
             tr(
                 "Approval allows running programs as you, managing all current and future sessions, browsing directories, profiles and history.",
             ),
-            true,
+            t.warn,
         );
         prerequisite(ui, t);
         let mut request = None;
@@ -373,21 +267,30 @@ impl Form {
             } else {
                 tr("One use. Approve within 10 minutes.")
             };
-            ui.text(hint)
-                .w_fill()
-                .text_size(FS_LABEL)
-                .text_color(t.muted);
-            if let Some(id) = active
-                && cancel(ui, t, busy)
-            {
-                request = Some(Request::Cancel(id));
-            }
+            kit::notice(ui, hint, t.muted);
             let label = match self.method {
                 Method::Digits => tr("Generate code"),
                 Method::Key => tr("Generate key"),
                 Method::Qr => tr("Generate QR code"),
             };
-            if kit::button(ui, t, label, ButtonKind::Primary, 0., None, busy) {
+            let generate = if let Some(id) = active {
+                let (cancel, generate) = kit::confirm_actions(
+                    ui,
+                    t,
+                    tr("Cancel invite"),
+                    label,
+                    ButtonKind::Primary,
+                    0.,
+                    busy,
+                );
+                if cancel {
+                    request = Some(Request::Cancel(id));
+                }
+                generate
+            } else {
+                kit::button(ui, t, label, ButtonKind::Primary, 0., None, busy)
+            };
+            if generate {
                 request = Some(Request::Invite { digits });
             }
         });
@@ -423,13 +326,15 @@ impl Form {
                     let size = if self.method == Method::Digits { 24. } else { FS_BODY };
                     ui.text(offer.key.as_str()).w_fill().mono().text_size(size).text_color(t.text);
                 }
-                note(ui, t, if self.method == Method::Qr {
+                kit::notice(ui, if self.method == Method::Qr {
                     tr("Scan with a compatible client. Keep this QR code private.")
                 } else {
                     tr("On the other device, open Add remote host → Pair device. Share this invitation privately.")
-                }, false);
+                }, t.muted);
                 ui.row().w_fill().justify_end().gap(6.).children(|ui| {
-                    if cancel(ui, t, busy) { request = Some(Request::Cancel(id)); }
+                    if kit::button(ui, t, tr("Cancel invite"), ButtonKind::Ghost, 0., None, busy) {
+                        request = Some(Request::Cancel(id));
+                    }
                     let copied = self.copied_until.is_some_and(|until| now < until);
                     let label = if copied { tr("Copied") } else if self.method == Method::Digits { tr("Copy code") } else { tr("Copy key") };
                     let icon = if copied { Icon::Check } else { Icon::Copy };
@@ -445,49 +350,43 @@ impl Form {
     }
 }
 
-fn cancel(ui: &mut Ui<'_>, t: &Tokens, busy: bool) -> bool {
-    kit::button(
-        ui,
-        t,
-        tr("Cancel invite"),
-        ButtonKind::Ghost,
-        0.,
-        None,
-        busy,
-    )
-}
-
 fn approval(ui: &mut Ui<'_>, t: &Tokens, device: &Device, id: u64, busy: bool) -> Option<Request> {
     kit::group_title(ui, tr("Pending approval"), t.accent);
     identity(ui, t, device);
-    note(
+    kit::notice(
         ui,
-        t,
         tr(
             "Compare the fingerprint with the requesting device. Approving grants management of all current and future sessions.",
         ),
-        true,
+        t.warn,
     );
-    let mut request = None;
-    ui.row().w_fill().justify_end().gap(8.).children(|ui| {
-        if cancel(ui, t, busy) {
-            request = Some(Request::Cancel(id));
-        }
-        if kit::button(ui, t, tr("Approve"), ButtonKind::Primary, 0., None, busy) {
-            request = Some(Request::Approve(device.clone()));
-        }
+    let (cancel, approve) = ui.row().w_fill().justify_end().gap(8.).children(|ui| {
+        kit::confirm_actions(
+            ui,
+            t,
+            tr("Cancel invite"),
+            tr("Approve"),
+            ButtonKind::Primary,
+            0.,
+            busy,
+        )
     });
-    request
+    if approve {
+        Some(Request::Approve(device.clone()))
+    } else if cancel {
+        Some(Request::Cancel(id))
+    } else {
+        None
+    }
 }
 
 fn prerequisite(ui: &mut Ui<'_>, t: &Tokens) {
-    note(
+    kit::notice(
         ui,
-        t,
         tr(
             "The other device needs verified, non-interactive OpenSSH login as this user and reconsole on the SSH PATH.",
         ),
-        false,
+        t.muted,
     );
 }
 

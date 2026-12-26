@@ -4,6 +4,7 @@
 mod bridge;
 pub mod catalog;
 mod monitor;
+pub(crate) mod pins;
 
 pub use bridge::pair;
 pub use monitor::{Monitor, Recent, Row};

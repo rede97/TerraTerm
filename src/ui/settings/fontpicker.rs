@@ -16,7 +16,7 @@ use crate::{
         theme::{CTRL_H, FS_BODY, FS_CTRL, FS_LABEL, Tokens, WEIGHT_TITLE},
     },
 };
-use cpui::{Bitmap, Color, Font, IconName as Icon, Rect, Style, TextAntialias, Theme, Ui};
+use cpui::{Bitmap, Color, Font, IconName as Icon, Rect, Style, TextAntialias, Ui};
 use cpui_render::{FontFamily, Renderer};
 use std::sync::mpsc;
 
@@ -341,10 +341,7 @@ impl FontPicker {
                     .text_size(FS_BODY)
                     .font_weight(WEIGHT_TITLE)
                     .text_color(t.text);
-                ui.text(tr("Drag to set fallback order."))
-                    .text_size(FS_LABEL)
-                    .w_fill()
-                    .text_color(t.muted);
+                kit::notice(ui, tr("Drag to set fallback order."), t.muted);
             });
         ui.scroll()
             .fill()
@@ -478,12 +475,7 @@ impl FontPicker {
         let t = settings.skin.tokens();
         let width = (ui.window_size().0 - 56.).min(920.);
         let mut outcome = Outcome::None;
-        let theme = Theme {
-            surface: t.well,
-            border: t.line_strong,
-            ..ui.theme()
-        };
-        ui.with_theme(theme, |ui| {
+        super::modal(ui, &t, |ui| {
             ui.sheet(PICKER)
                 .title(tr("Font settings"))
                 .size(width)

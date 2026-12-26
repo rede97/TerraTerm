@@ -9,7 +9,7 @@ use std::{
     os::windows::{fs::MetadataExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::PathBuf,
     process::Stdio,
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 use tokio::{process::Command, time::timeout};
@@ -26,18 +26,18 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
-pub(super) type Result<T, E = &'static str> = std::result::Result<T, E>;
+type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Role {
+pub enum Role {
     Observe,
     Control,
     Manage,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
-pub(super) struct Grant {
+pub struct Grant {
     pub role: Role,
     // Only an explicit JSON null means all sessions. A missing scope is not a grant.
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -45,7 +45,7 @@ pub(super) struct Grant {
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
-pub(super) struct Device {
+pub struct Device {
     pub name: String,
     pub fingerprint: String,
     #[serde(flatten)]
@@ -53,7 +53,7 @@ pub(super) struct Device {
 }
 
 #[derive(Default, Deserialize)]
-pub(super) struct Devices {
+pub struct Devices {
     pub pair_id: Option<u64>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub pending: Option<Device>,
@@ -61,14 +61,14 @@ pub(super) struct Devices {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Running {
+pub struct Running {
     pub pid: u32,
     pub allow_ssh: bool,
 }
 
 /// Saved policy and the running process can legitimately differ until restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Policy {
+pub struct Policy {
     registered: bool,
     pub allow_ssh: bool,
     pub sign_in: bool,
@@ -76,7 +76,7 @@ pub(super) struct Policy {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Setting {
+pub enum Setting {
     AllowSsh,
     SignIn,
     OnDemand,
@@ -153,22 +153,22 @@ impl LauncherStatus {
     }
 }
 
-pub(super) type Expected = (Option<Running>, Option<Policy>);
+type Expected = (Option<Running>, Option<Policy>);
 
-pub(super) struct Offer {
+pub struct Offer {
     pub key: Zeroizing<String>,
     pub qr: Option<qrcode::QrCode>,
     pub expires: Instant,
 }
 
-pub(super) struct Snapshot {
+pub struct Snapshot {
     pub service: Option<Running>,
     pub policy: Option<Policy>,
     pub access: Devices,
     pub offer: Option<Offer>,
 }
 
-pub(super) enum Request {
+pub enum Request {
     Refresh,
     Start(bool),
     Restart(bool),
@@ -178,6 +178,146 @@ pub(super) enum Request {
     Cancel(u64),
     Approve(Device),
     Revoke(Device),
+}
+
+struct Pending {
+    rx: Receiver<Result<Snapshot>>,
+    changing: bool,
+}
+
+pub enum Update {
+    Unchanged,
+    ServiceChanged,
+    InvitationChanged,
+}
+
+pub struct Client {
+    pub instance: String,
+    pub state: Option<Snapshot>,
+    pub error: Option<&'static str>,
+    pending: Option<Pending>,
+    refresh: Instant,
+}
+
+impl Client {
+    pub fn new(instance: String) -> Self {
+        Self {
+            instance,
+            state: None,
+            error: None,
+            pending: None,
+            refresh: Instant::now(),
+        }
+    }
+
+    /// Forget any secret and require a fresh owner and configuration on reuse.
+    pub fn clear(&mut self) {
+        self.state = None;
+        self.pending = None;
+        self.error = None;
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.changing || self.state.is_none())
+    }
+
+    pub fn submit(&mut self, request: Request, management: bool, wake: cpui::Waker) {
+        self.error = None;
+        let expected = self
+            .state
+            .as_ref()
+            .map(|s| (s.service, s.policy))
+            .unwrap_or_default();
+        if matches!(request, Request::Cancel(_))
+            && let Some(state) = &mut self.state
+        {
+            state.offer = None;
+        }
+        // A click supersedes an in-flight read, never a mutation. The worker
+        // rechecks the exact state the user saw before applying the change.
+        let changing = !matches!(request, Request::Refresh);
+        self.pending = None;
+        match submit(self.instance.clone(), expected, management, request, wake) {
+            Ok(rx) => self.pending = Some(Pending { rx, changing }),
+            Err(message) => self.error = Some(message),
+        }
+    }
+
+    fn receive(&mut self) -> Update {
+        let Some(pending) = &self.pending else {
+            return Update::Unchanged;
+        };
+        let result = match pending.rx.try_recv() {
+            Err(TryRecvError::Empty) => return Update::Unchanged,
+            Err(TryRecvError::Disconnected) => {
+                Err(tr("Cannot start a ReConsole worker. Try again."))
+            }
+            Ok(result) => result,
+        };
+        self.pending = None;
+        self.refresh = Instant::now() + Duration::from_secs(2);
+        match result {
+            Err(message) => {
+                self.error = Some(message);
+                self.state = None;
+                Update::ServiceChanged
+            }
+            Ok(mut state) => {
+                let mut update = Update::Unchanged;
+                if let Some(old) = &mut self.state {
+                    if old.service != state.service {
+                        update = Update::ServiceChanged;
+                    } else if state.access.pending.is_none()
+                        && state.offer.is_none()
+                        && old.access.pair_id == state.access.pair_id
+                    {
+                        // Only the issuing window ever receives the secret. A
+                        // replacement from another window must hide the old QR.
+                        state.offer = old.offer.take();
+                    } else {
+                        update = Update::InvitationChanged;
+                    }
+                }
+                self.state = Some(state);
+                update
+            }
+        }
+    }
+
+    /// Consume any completed request and report the delay until the next read.
+    pub fn poll(&mut self, management: bool) -> (Update, Option<Duration>) {
+        let update = self.receive();
+        let now = Instant::now();
+        if let Some(state) = &mut self.state
+            && state
+                .offer
+                .as_ref()
+                .is_some_and(|offer| now >= offer.expires)
+        {
+            state.offer = None;
+            self.refresh = now;
+        }
+        let delay = if self.pending() || self.error.is_some() {
+            None
+        } else if let Some(state) = &self.state {
+            if state.access.pair_id.is_some() {
+                Some(self.refresh.saturating_duration_since(now))
+            } else if !management && state.service.is_some_and(|s| s.allow_ssh) {
+                None
+            } else {
+                Some((self.refresh + Duration::from_secs(3)).saturating_duration_since(now))
+            }
+        } else {
+            Some(Duration::ZERO)
+        };
+        (update, delay)
+    }
 }
 
 fn invalid() -> &'static str {
@@ -535,7 +675,7 @@ impl Host<'_> {
     }
 }
 
-pub(super) fn submit(
+fn submit(
     instance: String,
     expected: Expected,
     management: bool,

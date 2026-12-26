@@ -12,6 +12,7 @@ mod remote;
 mod schemes;
 mod scrollback;
 mod serial;
+mod service;
 mod settings;
 mod shared;
 mod ssh;

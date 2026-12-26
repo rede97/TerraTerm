@@ -476,20 +476,19 @@ impl Editor {
     }
 }
 
+#[track_caller]
 fn reset_button(ui: &mut Ui<'_>, t: &Tokens, modified: bool) -> bool {
-    let slot = Style::row()
-        .size(RESET_SIZE, RESET_SIZE)
-        .items_center()
-        .justify_center();
     if !modified {
-        ui.row().style(slot).children(|_| {});
+        ui.row().size(RESET_SIZE, RESET_SIZE).children(|_| {});
         return false;
     }
-    let (_, reset) = kit::interactive(ui, slot, |ui, over| {
-        ui.icon(Icon::RotateCcw)
-            .size(14.)
-            .text_color(if over { t.accent } else { t.muted });
-    });
-    ui.tooltip(&reset, tr("Restore default"));
-    reset.clicked()
+    kit::icon_button(
+        ui,
+        t,
+        Icon::RotateCcw,
+        kit::IconButton::Reset(RESET_SIZE),
+        tr("Restore default"),
+        false,
+    )
+    .clicked()
 }

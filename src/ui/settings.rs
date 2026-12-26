@@ -3,6 +3,7 @@
 //! effect on confirmation; other controls apply their changes immediately.
 mod colors;
 mod fontpicker;
+pub(super) mod profile_row;
 mod profiles;
 mod shortcuts;
 
@@ -28,22 +29,13 @@ use std::sync::LazyLock;
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const ABOUT_BUTTON_W: f32 = 148.;
 
-pub(super) fn visibility(
-    ui: &mut Ui<'_>,
-    t: &Tokens,
-    hidden: &mut std::collections::BTreeSet<String>,
-    name: &str,
-) -> bool {
-    let mut shown = !hidden.contains(name);
-    if !kit::switch(ui, t, &mut shown, name) {
-        return false;
-    }
-    if shown {
-        hidden.remove(name);
-    } else {
-        hidden.insert(name.to_owned());
-    }
-    true
+fn modal(ui: &mut Ui<'_>, t: &Tokens, body: impl FnOnce(&mut Ui<'_>)) {
+    let theme = cpui::Theme {
+        surface: t.well,
+        border: t.line_strong,
+        ..ui.theme()
+    };
+    ui.with_theme(theme, body);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,145 +109,176 @@ enum Setting {
 fn segments<V: PartialEq, const N: usize>(
     ui: &mut Ui<'_>,
     t: &Tokens,
-    setting: Setting,
+    row: &SettingRow,
     value: &mut V,
     options: [(V, &str); N],
 ) -> bool {
-    kit::segmented(ui, t, value, setting.label(), false, |group| {
+    kit::segmented(ui, t, value, tr(row.label), false, |group| {
         for (choice, label) in options {
             group.item(choice, label);
         }
     })
 }
 
-impl Setting {
-    const ALL: [Setting; 16] = [
-        Setting::Language,
-        Setting::DeviceName,
-        Setting::Restore,
-        Setting::InlineTabConfirm,
-        Setting::History,
-        Setting::Ime,
-        Setting::Skin,
-        Setting::UiFontSize,
-        Setting::Fonts,
-        Setting::Size,
-        Setting::Padding,
-        Setting::Alignment,
-        Setting::PartialHistory,
-        Setting::DefaultProfile,
-        Setting::SerialMode,
-        Setting::SerialProfile,
+/// Keep display order, search text and stable control keys together. Translate
+/// only when displaying or searching, since the language can change live.
+struct SettingRow {
+    setting: Setting,
+    panel: Panel,
+    group: &'static str,
+    key: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
+}
+
+impl SettingRow {
+    const ALL: &[Self] = &[
+        Self {
+            setting: Setting::Language,
+            panel: Panel::General,
+            group: "Language",
+            key: "language",
+            label: "Interface language",
+            description: Some("The language of the interface and of these settings."),
+        },
+        Self {
+            setting: Setting::DeviceName,
+            panel: Panel::General,
+            group: "Device pairing",
+            key: "device-name",
+            label: "Device name",
+            description: Some(
+                "Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name.",
+            ),
+        },
+        Self {
+            setting: Setting::Restore,
+            panel: Panel::General,
+            group: "Session",
+            key: "restore",
+            label: "Reconnect tabs on startup",
+            description: Some(
+                "Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions.",
+            ),
+        },
+        Self {
+            setting: Setting::InlineTabConfirm,
+            panel: Panel::General,
+            group: "Session",
+            key: "inline-tab-confirm",
+            label: "Inline tab confirmation",
+            description: Some(
+                "Click × to show Detach and Abort on the tab instead of opening a dialog.",
+            ),
+        },
+        Self {
+            setting: Setting::History,
+            panel: Panel::General,
+            group: "Session",
+            key: "history",
+            label: "New session history",
+            description: Some("How much scrollback each new session keeps, in MiB."),
+        },
+        Self {
+            setting: Setting::Ime,
+            panel: Panel::General,
+            group: "Input method",
+            key: "ime",
+            label: "Input method position",
+            description: Some(
+                "The candidate window follows the terminal cursor, or stays in the bottom left.",
+            ),
+        },
+        Self {
+            setting: Setting::Skin,
+            panel: Panel::Appearance,
+            group: "Interface",
+            key: "skin",
+            label: "Interface skin",
+            description: Some("Applies to settings, menus, the command palette and the tab bar."),
+        },
+        Self {
+            setting: Setting::UiFontSize,
+            panel: Panel::Appearance,
+            group: "Interface",
+            key: "ui-font-size",
+            label: "Interface font size",
+            description: Some("Tabs, menus and settings, in pixels. Reset to follow the system."),
+        },
+        Self {
+            setting: Setting::Fonts,
+            panel: Panel::Appearance,
+            group: "Terminal font",
+            key: "fonts",
+            label: "Font family",
+            description: None,
+        },
+        Self {
+            setting: Setting::Size,
+            panel: Panel::Appearance,
+            group: "Terminal font",
+            key: "size",
+            label: "Terminal font size",
+            description: Some("Terminal text and font preview, in pixels."),
+        },
+        Self {
+            setting: Setting::Padding,
+            panel: Panel::Appearance,
+            group: "Terminal layout",
+            key: "terminal-padding",
+            label: "Padding",
+            description: Some("Space on all four sides of the terminal, in pixels (0–10)."),
+        },
+        Self {
+            setting: Setting::Alignment,
+            panel: Panel::Appearance,
+            group: "Terminal layout",
+            key: "terminal-alignment",
+            label: "Terminal alignment",
+            description: Some("Keep the first or last row flush with the padding."),
+        },
+        Self {
+            setting: Setting::PartialHistory,
+            panel: Panel::Appearance,
+            group: "Terminal layout",
+            key: "terminal-partial-history",
+            label: "Fill top gap",
+            description: Some(
+                "When bottom-aligned, fill the gap above the first row with scrollback.",
+            ),
+        },
+        Self {
+            setting: Setting::DefaultProfile,
+            panel: Panel::Profile,
+            group: "Default terminal",
+            key: "default-profile",
+            label: "Default terminal for new tabs",
+            description: Some("Used by the + button and the command palette."),
+        },
+        Self {
+            setting: Setting::SerialMode,
+            panel: Panel::Serial,
+            group: "Quick connect",
+            key: "serial-mode",
+            label: "Default serial mode",
+            description: Some("Used when you click a detected COM port in the new tab menu."),
+        },
+        Self {
+            setting: Setting::SerialProfile,
+            panel: Panel::Serial,
+            group: "Quick connect",
+            key: "serial-profile",
+            label: "Default RAW profile",
+            description: Some("RAW processes text without interpreting VT sequences."),
+        },
     ];
 
-    fn panel(self) -> Panel {
-        match self {
-            Self::Language
-            | Self::DeviceName
-            | Self::Restore
-            | Self::InlineTabConfirm
-            | Self::History
-            | Self::Ime => Panel::General,
-            Self::Skin
-            | Self::UiFontSize
-            | Self::Fonts
-            | Self::Size
-            | Self::Padding
-            | Self::Alignment
-            | Self::PartialHistory => Panel::Appearance,
-            Self::DefaultProfile => Panel::Profile,
-            Self::SerialMode | Self::SerialProfile => Panel::Serial,
-        }
-    }
-
-    fn group(self) -> &'static str {
-        match self {
-            Self::Language => tr("Language"),
-            Self::DeviceName => tr("Device pairing"),
-            Self::Restore | Self::InlineTabConfirm | Self::History => tr("Session"),
-            Self::Ime => tr("Input method"),
-            Self::Skin | Self::UiFontSize => tr("Interface"),
-            Self::Fonts | Self::Size => tr("Terminal font"),
-            Self::Padding | Self::Alignment | Self::PartialHistory => tr("Terminal layout"),
-            Self::DefaultProfile => tr("Default terminal"),
-            Self::SerialMode | Self::SerialProfile => tr("Quick connect"),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Language => tr("Interface language"),
-            Self::DeviceName => tr("Device name"),
-            Self::Restore => tr("Reconnect tabs on startup"),
-            Self::InlineTabConfirm => tr("Inline tab confirmation"),
-            Self::History => tr("New session history"),
-            Self::Ime => tr("Input method position"),
-            Self::Skin => tr("Interface skin"),
-            Self::UiFontSize => tr("Interface font size"),
-            Self::Fonts => tr("Font family"),
-            Self::Size => tr("Terminal font size"),
-            Self::Padding => tr("Padding"),
-            Self::Alignment => tr("Terminal alignment"),
-            Self::PartialHistory => tr("Fill top gap"),
-            Self::DefaultProfile => tr("Default terminal for new tabs"),
-            Self::SerialMode => tr("Default serial mode"),
-            Self::SerialProfile => tr("Default RAW profile"),
-        }
-    }
-
-    fn description(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Language => tr("The language of the interface and of these settings."),
-            Self::DeviceName => tr("Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name."),
-            Self::Restore => {
-                tr("Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions.")
-            }
-            Self::InlineTabConfirm => tr("Click × to show Detach and Abort on the tab instead of opening a dialog."),
-            Self::History => tr("How much scrollback each new session keeps, in MiB."),
-            Self::Ime => tr("The candidate window follows the terminal cursor, or stays in the bottom left."),
-            Self::Skin => tr("Applies to settings, menus, the command palette and the tab bar."),
-            Self::UiFontSize => tr("Tabs, menus and settings, in pixels. Reset to follow the system."),
-            Self::Fonts => "",
-            Self::Size => tr("Terminal text and font preview, in pixels."),
-            Self::Padding => tr("Space on all four sides of the terminal, in pixels (0–10)."),
-            Self::Alignment => tr("Keep the first or last row flush with the padding."),
-            Self::PartialHistory => {
-                tr("When bottom-aligned, fill the gap above the first row with scrollback.")
-            }
-            Self::DefaultProfile => tr("Used by the + button and the command palette."),
-            Self::SerialMode => tr("Used when you click a detected COM port in the new tab menu."),
-            Self::SerialProfile=>tr("RAW processes text without interpreting VT sequences."),
-        })
-        .filter(|text| !text.is_empty())
-    }
-
-    /// Whether the row's name or description holds `query`, lowercased.
-    fn matches(self, query: &str) -> bool {
-        self.label().to_lowercase().contains(query)
+    fn matches(&self, query: &str) -> bool {
+        tr(self.group).to_lowercase().contains(query)
+            || tr(self.label).to_lowercase().contains(query)
             || self
-                .description()
-                .is_some_and(|text| text.to_lowercase().contains(query))
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Language => "language",
-            Self::DeviceName => "device-name",
-            Self::Restore => "restore",
-            Self::InlineTabConfirm => "inline-tab-confirm",
-            Self::History => "history",
-            Self::Ime => "ime",
-            Self::Skin => "skin",
-            Self::UiFontSize => "ui-font-size",
-            Self::Fonts => "fonts",
-            Self::Size => "size",
-            Self::Padding => "terminal-padding",
-            Self::Alignment => "terminal-alignment",
-            Self::PartialHistory => "terminal-partial-history",
-            Self::DefaultProfile => "default-profile",
-            Self::SerialMode => "serial-mode",
-            Self::SerialProfile => "serial-profile",
-        }
+                .description
+                .is_some_and(|text| tr(text).to_lowercase().contains(query))
     }
 }
 
@@ -463,10 +486,11 @@ impl Page {
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
-        setting: Setting,
+        spec: &SettingRow,
         local: &[Profile],
     ) -> bool {
-        let description = setting.description();
+        let setting = spec.setting;
+        let description = spec.description.map(tr);
         let detailed = description.is_some() || setting == Setting::Fonts;
         let mut reset = false;
         let mut edited = false;
@@ -490,7 +514,7 @@ impl Page {
             .children(|ui| {
                 ui.column().w_fill().gap(3.).children(|ui| {
                     ui.row().w_fill().items_center().gap(6.).children(|ui| {
-                        ui.text(setting.label())
+                        ui.text(tr(spec.label))
                             .text_size(FS_BODY)
                             .font_weight(WEIGHT_TITLE)
                             .text_color(t.text);
@@ -499,7 +523,7 @@ impl Page {
                         let slot = Style::row().size(20., 20.).items_center().justify_center();
                         if self.changed(setting) {
                             let (_, hit) =
-                                kit::interactive_keyed(ui, setting.key(), slot, |ui, over| {
+                                kit::interactive_keyed(ui, spec.key, slot, |ui, over| {
                                     ui.icon(Icon::RotateCcw).size(13.).text_color(if over {
                                         t.accent
                                     } else {
@@ -525,7 +549,7 @@ impl Page {
                 } else {
                     control.min_h(SETTINGS_CONTROL_H)
                 };
-                edited = control.children(|ui| self.control(ui, t, setting, local));
+                edited = control.children(|ui| self.control(ui, t, spec, local));
             });
         if reset {
             self.reset(setting);
@@ -537,17 +561,17 @@ impl Page {
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
-        setting: Setting,
+        spec: &SettingRow,
         local: &[Profile],
     ) -> bool {
         let d = &mut self.draft;
-        let key = setting.key();
+        let key = spec.key;
         let width = SETTINGS_CHOICE_W.max(210.);
-        match setting {
+        match spec.setting {
             Setting::Language => segments(
                 ui,
                 t,
-                setting,
+                spec,
                 &mut d.language,
                 Lang::ALL.map(|lang| (lang, lang.label())),
             ),
@@ -571,7 +595,7 @@ impl Page {
             Setting::Alignment => segments(
                 ui,
                 t,
-                setting,
+                spec,
                 &mut d.terminal_layout.alignment,
                 [
                     (Alignment::Top, tr("Top")),
@@ -665,7 +689,7 @@ impl Page {
             Setting::SerialMode => segments(
                 ui,
                 t,
-                setting,
+                spec,
                 &mut d.serial_profile.mode,
                 [(Kind::Term, "Term"), (Kind::Raw, "RAW")],
             ),
@@ -922,10 +946,10 @@ impl Page {
         let searching = !query.is_empty();
         let mut found = (self.panel == Panel::General || searching) && Self::overview(ui, t, query);
         let mut edited = false;
-        for group in Setting::ALL
-            .chunk_by(|a, b| a.panel() == b.panel() && (searching || a.group() == b.group()))
+        for group in
+            SettingRow::ALL.chunk_by(|a, b| a.panel == b.panel && (searching || a.group == b.group))
         {
-            let panel = group[0].panel();
+            let panel = group[0].panel;
             if !searching && panel != self.panel {
                 continue;
             }
@@ -933,10 +957,8 @@ impl Page {
             let raw = self.draft.serial_profile.mode == Kind::Raw;
             let mut rows = group
                 .iter()
-                .copied()
                 .filter(|row| {
-                    (*row != Setting::SerialProfile || raw)
-                        && (all || row.group().to_lowercase().contains(query) || row.matches(query))
+                    (row.setting != Setting::SerialProfile || raw) && (all || row.matches(query))
                 })
                 .peekable();
             if rows.peek().is_none() {
@@ -945,17 +967,17 @@ impl Page {
             found = true;
             let title = if searching {
                 panel.label()
-            } else if group[0] == Setting::Skin {
+            } else if group[0].setting == Setting::Skin {
                 ""
             } else {
-                group[0].group()
+                tr(group[0].group)
             };
             Self::group(ui, t, title, |ui| {
-                for (index, setting) in rows.enumerate() {
+                for (index, row) in rows.enumerate() {
                     if index != 0 {
                         kit::hairline(ui, t);
                     }
-                    edited |= ui.key(setting.key(), |ui| self.setting_row(ui, t, setting, local));
+                    edited |= ui.key(row.key, |ui| self.setting_row(ui, t, row, local));
                 }
             });
         }

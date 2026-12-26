@@ -10,7 +10,7 @@ use crate::{
         theme::{FS_BODY, FS_CTRL, FS_DESC, FS_LABEL, Tokens, WEIGHT_TITLE},
     },
 };
-use cpui::{Bitmap, Color, Font, IconName as Icon, Rect, Style, Theme, Ui};
+use cpui::{Bitmap, Color, Font, IconName as Icon, Rect, Style, Ui};
 
 const EDITOR: &str = "terminal-colors";
 const DELETE: &str = "delete-terminal-colors";
@@ -193,14 +193,9 @@ impl Gallery {
             return false;
         };
         let t = settings.skin.tokens();
-        let theme = Theme {
-            surface: t.well,
-            border: t.line_strong,
-            ..ui.theme()
-        };
         let width = (ui.window_size().0 - 56.).min(880.);
         let mut decision = None;
-        ui.with_theme(theme, |ui| {
+        super::modal(ui, &t, |ui| {
             let title = if editor.original.is_some() {
                 tr("Edit color scheme")
             } else {

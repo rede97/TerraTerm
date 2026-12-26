@@ -2,7 +2,7 @@
 //! TTerm kit controls (`src/ui/kit/controls.css`, `src/styles.css`) as CPUI
 //! containers. Every metric and color comes from `theme::Tokens`.
 use super::theme::{
-    BAR_H, COMPACT_W, CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_MICRO, SETTINGS_CONTROL_H,
+    BAR_H, COMPACT_W, CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, FS_MICRO, SETTINGS_CONTROL_H,
     SETTINGS_STEP_W, SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_VALUE_W, Tokens, WEIGHT_TITLE,
 };
 use cpui::{Color, Direction, IconName as Icon, Response, Sizing, Style, Ui};
@@ -29,6 +29,29 @@ pub const fn white(a: f32) -> Color {
         b: 1.,
         a,
     }
+}
+
+/// Label and control share a row; the caller chooses which editors to theme.
+#[track_caller]
+pub fn field(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    label: &str,
+    label_width: f32,
+    font_size: f32,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
+    ui.row().w_fill().items_center().gap(8.).children(|ui| {
+        ui.text(label)
+            .w(label_width)
+            .text_size(font_size)
+            .text_color(t.muted);
+        body(ui);
+    });
+}
+
+pub fn notice(ui: &mut Ui<'_>, text: &str, color: Color) {
+    ui.text(text).w_fill().text_size(FS_LABEL).text_color(color);
 }
 
 /// CPUI already colors the 1px field border on focus. Skip the additional
@@ -171,28 +194,122 @@ pub fn shortcut_tip(ui: &mut Ui<'_>, hit: &Response, label: &str, shortcut: &str
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum IconButton {
+    Chrome,
+    Square(f32),
+    Tool(bool),
+    Remove,
+    Search,
+    Reset(f32),
+}
+
+#[track_caller]
+fn icon_hit(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    icon: Icon,
+    kind: IconButton,
+    tip: &str,
+    disabled: bool,
+) -> Response {
+    use IconButton::*;
+    let (key, slot) = match kind {
+        Chrome => (tip, Style::column().size(COMPACT_W, BAR_H)),
+        Square(side) => (tip, Style::column().size(side, side)),
+        Tool(_) => (tip, Style::column().size(26., 26.)),
+        Remove => ("remove", Style::row().size(24., 26.)),
+        Search => (tip, Style::row()),
+        Reset(side) => ("", Style::row().size(side, side).center()),
+    };
+    let (_, hit) = interactive_keyed(ui, key, slot, |ui, over| {
+        let over = over && !disabled;
+        let (size, ink, fill) = match kind {
+            Chrome => (
+                15.,
+                if over { t.accent } else { t.chrome_text },
+                if over { t.chrome_hover } else { CLEAR },
+            ),
+            Square(_) => (
+                12.,
+                if over { t.text } else { t.muted },
+                if over { t.hover } else { t.inset },
+            ),
+            Tool(true) => (15., t.accent, t.selected),
+            Tool(false) if over => (15., t.text, t.chrome_hover),
+            Tool(false) => (15., t.chrome_text, CLEAR),
+            Remove => (
+                13.,
+                if over { t.bad } else { t.muted },
+                if over { t.bad.alpha(0.14) } else { CLEAR },
+            ),
+            Search => (14., t.text, if over { t.selected } else { CLEAR }),
+            Reset(_) => {
+                ui.icon(icon)
+                    .size(14.)
+                    .text_color(if over { t.accent } else { t.muted });
+                return;
+            }
+        };
+        let face = ui.row().bg(fill);
+        let face = match kind {
+            Chrome => face.absolute().inset(0.).center(),
+            Square(_) => {
+                let face = face.absolute().inset(0.).center().rounded(t.radius_ctrl);
+                if disabled {
+                    face.opacity(0.45)
+                } else {
+                    face.border(1., if over { t.muted } else { t.line_strong })
+                }
+            }
+            // The search hit area follows the padded glyph, not a fixed slot.
+            Search => face.px(6.).py(2.).rounded(t.radius_ctrl),
+            _ => face.fill().center().rounded(t.radius_ctrl),
+        };
+        face.children(|ui| {
+            ui.icon(icon).size(size).text_color(ink);
+        });
+    });
+    hit
+}
+
+/// Disabled controls retain their hit area and tooltip. Gate clicks at the caller.
+#[track_caller]
+pub fn icon_button(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    icon: Icon,
+    kind: IconButton,
+    tip: &str,
+    disabled: bool,
+) -> Response {
+    let hit = icon_hit(ui, t, icon, kind, tip, disabled);
+    if !tip.is_empty() {
+        ui.tooltip(&hit, tip);
+    }
+    hit
+}
+
 /// `.chrome-icon-btn`: 30px, chrome text, chrome hover, accent while hovered.
+#[track_caller]
 pub fn chrome_button(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, tip: &str, shortcut: &str) -> bool {
-    let (_, hit) = interactive_keyed(
-        ui,
-        tip,
-        Style::column().size(COMPACT_W, BAR_H),
-        |ui, over| {
-            ui.column()
-                .absolute()
-                .inset(0.)
-                .items_center()
-                .justify_center()
-                .bg(if over { t.chrome_hover } else { CLEAR })
-                .children(|ui| {
-                    ui.icon(icon)
-                        .size(15.)
-                        .text_color(if over { t.accent } else { t.chrome_text });
-                });
-        },
-    );
+    let hit = icon_hit(ui, t, icon, IconButton::Chrome, tip, false);
     shortcut_tip(ui, &hit, tip, shortcut);
     hit.clicked()
+}
+
+/// `.stepper-btn` / `.fp-font-add`: a square icon button on an inset well.
+#[track_caller]
+pub fn square_button(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    icon: Icon,
+    size: f32,
+    tip: &str,
+    disabled: bool,
+) -> bool {
+    let hit = icon_button(ui, t, icon, IconButton::Square(size), tip, disabled);
+    !disabled && hit.clicked()
 }
 
 /// `.win-divider`: 1px × 14px hairline between the two chrome clusters.
@@ -300,41 +417,19 @@ pub fn button(
     hit.clicked() && !disabled
 }
 
-/// `.stepper-btn` / `.fp-font-add`: a square icon button on an inset well.
-pub fn square_button(
+/// Draw both actions without imposing a footer, focus policy or key bindings.
+pub fn confirm_actions(
     ui: &mut Ui<'_>,
     t: &Tokens,
-    icon: Icon,
-    size: f32,
-    tip: &str,
+    cancel: &str,
+    accept: &str,
+    kind: ButtonKind,
+    width: f32,
     disabled: bool,
-) -> bool {
-    let (_, hit) = interactive_keyed(ui, tip, Style::column().size(size, size), |ui, over| {
-        let over = over && !disabled;
-        let mut style = ui
-            .row()
-            .absolute()
-            .inset(0.)
-            .items_center()
-            .justify_center()
-            .rounded(t.radius_ctrl)
-            .bg(if over { t.hover } else { t.inset });
-        if !disabled {
-            style = style.border(1., if over { t.muted } else { t.line_strong });
-        }
-        if disabled {
-            style = style.opacity(0.45);
-        }
-        style.children(|ui| {
-            ui.icon(icon)
-                .size(12.)
-                .text_color(if over { t.text } else { t.muted });
-        });
-    });
-    if !tip.is_empty() {
-        ui.tooltip(&hit, tip);
-    }
-    hit.clicked() && !disabled
+) -> (bool, bool) {
+    let cancel = button(ui, t, cancel, ButtonKind::Ghost, width, None, false);
+    let accept = button(ui, t, accept, kind, width, None, disabled);
+    (cancel, accept)
 }
 
 /// `.pal-kbd`: a key chip; `lit` is the selected-row variant.

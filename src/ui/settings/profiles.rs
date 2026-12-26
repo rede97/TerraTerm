@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
-    ButtonKind, FS_BODY, FS_CTRL, Icon, Page, SETTINGS_CONTROL_H, SETTINGS_INSET, Tokens,
-    WEIGHT_TITLE, kit, tr,
+    ButtonKind, FS_CTRL, Icon, Page, SETTINGS_INSET, Tokens, kit,
+    profile_row::{self, ProfileRow},
+    tr,
 };
 use crate::{
     profiles::{CommandLine, Profile, custom},
     serial,
     settings::Settings,
-    ui::{pane::render::CHROME_MONO, theme::FS_LABEL},
+    ui::serial_editor,
 };
-use cpui::{Theme, Ui};
+use cpui::Ui;
 use std::io;
 
 const MODAL: &str = "terminal-profile";
@@ -181,12 +182,13 @@ impl Editor {
             }
             command.submitted()
         });
-        ui.text(tr(
-            "Arguments are written to the local registry; do not put passwords or tokens in them.",
-        ))
-        .w_fill()
-        .text_size(FS_LABEL)
-        .text_color(t.muted);
+        kit::notice(
+            ui,
+            tr(
+                "Arguments are written to the local registry; do not put passwords or tokens in them.",
+            ),
+            t.muted,
+        );
         if !self.error.is_empty() {
             ui.text(&self.error)
                 .w_fill()
@@ -263,12 +265,7 @@ impl Profiles {
     ) -> bool {
         let mut changed = false;
         let hidden = &mut settings.disabled.shells;
-        ui.text(tr(
-            "Switch off a profile to hide it from the new tab menu and palette on this client.",
-        ))
-        .w_fill()
-        .text_size(FS_LABEL)
-        .text_color(t.muted);
+        profile_row::visibility_hint(ui, t);
         Page::group(ui, t, tr("Shared Shell profiles · ReConsole"), |ui| {
             ui.row().w_fill().px(SETTINGS_INSET).py(9.).children(|ui| {
                 if kit::button(
@@ -359,64 +356,35 @@ impl Profiles {
                         kit::hairline(ui, t);
                     }
                     ui.key(*i, |ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .px(SETTINGS_INSET)
-                            .py(9.)
-                            .gap(6.)
-                            .children(|ui| {
-                                ui.column().w_fill().gap(3.).children(|ui| {
-                                    ui.text(preset.choice.name())
-                                        .w_fill()
-                                        .truncate()
-                                        .font_weight(WEIGHT_TITLE)
-                                        .text_size(FS_BODY)
-                                        .text_color(t.text);
-                                    if shared {
-                                        ui.text(serial::profile(&preset.link))
-                                            .w_fill()
-                                            .text_size(FS_LABEL)
-                                            .text_color(t.muted);
-                                    } else {
-                                        ui.text(serial::description(preset.link.mode))
-                                            .w_fill()
-                                            .text_size(FS_LABEL)
-                                            .text_color(t.muted);
-                                    }
-                                });
-                                let button = |ui: &mut Ui<'_>, icon, tip| {
-                                    kit::square_button(ui, t, icon, SETTINGS_CONTROL_H, tip, false)
-                                };
-                                if let Some(index) = preset.source
-                                    && button(ui, Icon::Edit, tr("Edit"))
-                                {
-                                    let p = &settings.profiles[index];
-                                    let editor = Editor {
-                                        name: p.name.clone(),
-                                        original: Some(p.clone()),
-                                        ..Default::default()
-                                    };
-                                    self.show(
-                                        ui,
-                                        Dialog::Serial(editor, serial::Draft::from_preset(preset)),
-                                    );
-                                }
-                                if button(ui, Icon::Copy, tr("Copy as custom profile")) {
-                                    self.show(
-                                        ui,
-                                        Dialog::Serial(
-                                            Editor::default(),
-                                            serial::Draft::from_preset(preset),
-                                        ),
-                                    );
-                                }
-                                if let Some(index) = preset.source
-                                    && button(ui, Icon::Trash, tr("Remove"))
-                                {
-                                    self.show(ui, Dialog::Remove(settings.profiles[index].clone()));
-                                }
-                            })
+                        let actions = ProfileRow::Serial(preset).show(ui, t, None);
+                        if let Some(index) = preset.source
+                            && actions.edit
+                        {
+                            let p = &settings.profiles[index];
+                            let editor = Editor {
+                                name: p.name.clone(),
+                                original: Some(p.clone()),
+                                ..Default::default()
+                            };
+                            self.show(
+                                ui,
+                                Dialog::Serial(editor, serial::Draft::from_preset(preset)),
+                            );
+                        }
+                        if actions.copy {
+                            self.show(
+                                ui,
+                                Dialog::Serial(
+                                    Editor::default(),
+                                    serial::Draft::from_preset(preset),
+                                ),
+                            );
+                        }
+                        if let Some(index) = preset.source
+                            && actions.remove
+                        {
+                            self.show(ui, Dialog::Remove(settings.profiles[index].clone()));
+                        }
                     });
                 }
             });
@@ -431,74 +399,26 @@ impl Profiles {
         saved: bool,
         hidden: &mut std::collections::BTreeSet<String>,
     ) -> bool {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .px(SETTINGS_INSET)
-            .py(10.)
-            .gap(6.)
-            .children(|ui| {
-                ui.column().w_fill().gap(3.).children(|ui| {
-                    let name = ui
-                        .text(&profile.name)
-                        .w_fill()
-                        .truncate()
-                        .text_size(FS_BODY)
-                        .font_weight(WEIGHT_TITLE)
-                        .text_color(t.text)
-                        .response();
-                    ui.tooltip(&name, &profile.name);
-                    let command = CommandLine(&profile.command);
-                    let label = ui
-                        .text(&command)
-                        .font(CHROME_MONO)
-                        .text_size(FS_LABEL)
-                        .w_fill()
-                        .truncate()
-                        .text_color(t.muted)
-                        .response();
-                    ui.tooltip(&label, command);
-                    if !saved && let Some(cwd) = &profile.cwd {
-                        let path = ui
-                            .text(cwd.display())
-                            .text_size(FS_LABEL)
-                            .w_fill()
-                            .truncate()
-                            .text_color(t.muted)
-                            .response();
-                        ui.tooltip(&path, cwd.display());
-                    }
-                });
-                let button = |ui: &mut Ui<'_>, icon, tip| {
-                    kit::square_button(ui, t, icon, SETTINGS_CONTROL_H, tip, false)
-                };
-                if kit::square_button(
-                    ui,
-                    t,
-                    Icon::Play,
-                    SETTINGS_CONTROL_H,
-                    tr("Start"),
-                    hidden.contains(&profile.name),
-                ) {
-                    self.launch = Some((profile.clone(), false));
-                }
-                if saved && button(ui, Icon::Edit, tr("Edit")) {
-                    self.show(ui, Dialog::Edit(Editor::edit(profile)));
-                }
-                if button(ui, Icon::Copy, tr("Copy as custom profile")) {
-                    self.show(
-                        ui,
-                        Dialog::Edit(Editor {
-                            command: CommandLine(&profile.command).to_string(),
-                            ..Editor::default()
-                        }),
-                    );
-                }
-                if saved && button(ui, Icon::Trash, tr("Remove")) {
-                    self.show(ui, Dialog::Remove(profile.clone()));
-                }
-                super::visibility(ui, t, hidden, &profile.name)
-            })
+        let actions = ProfileRow::Shell { profile, saved }.show(ui, t, Some(hidden));
+        if actions.start {
+            self.launch = Some((profile.clone(), false));
+        }
+        if actions.edit {
+            self.show(ui, Dialog::Edit(Editor::edit(profile)));
+        }
+        if actions.copy {
+            self.show(
+                ui,
+                Dialog::Edit(Editor {
+                    command: CommandLine(&profile.command).to_string(),
+                    ..Editor::default()
+                }),
+            );
+        }
+        if actions.remove {
+            self.show(ui, Dialog::Remove(profile.clone()));
+        }
+        actions.visibility_changed
     }
 
     pub(super) fn dialog(
@@ -511,13 +431,8 @@ impl Profiles {
             return false;
         };
         let t = settings.skin.tokens();
-        let theme = Theme {
-            surface: t.well,
-            border: t.line_strong,
-            ..ui.theme()
-        };
         let mut changed = false;
-        ui.with_theme(theme, |ui| match dialog {
+        super::modal(ui, &t, |ui| match dialog {
             Dialog::Edit(editor) => {
                 let title = if editor.original.is_some() {
                     tr("Edit profile")
@@ -556,18 +471,27 @@ impl Profiles {
                             .autofocus()
                             .placeholder(tr("Profile name"));
                     });
-                    crate::ui::palette::Palette::link_fields(ui, &t, &mut draft.link);
+                    serial_editor::link_fields(ui, &t, &mut draft.link);
                     kit::hairline(ui, &t);
-                    crate::ui::palette::Palette::raw_fields(ui, &t, draft, &settings.serials);
+                    serial_editor::raw_fields(ui, &t, draft, &settings.serials);
                     if !editor.error.is_empty() {
                         ui.text(&editor.error).w_fill().text_color(t.bad);
                     }
                     ui.row().w_fill().gap(8.).children(|ui| {
                         ui.spacer();
-                        if kit::button(ui, &t, tr("Cancel"), ButtonKind::Ghost, 80., None, false) {
+                        let (cancel, save) = kit::confirm_actions(
+                            ui,
+                            &t,
+                            tr("Cancel"),
+                            tr("Save"),
+                            ButtonKind::Primary,
+                            80.,
+                            false,
+                        );
+                        if cancel {
                             ui.close_dialog(MODAL);
                         }
-                        kit::button(ui, &t, tr("Save"), ButtonKind::Primary, 80., None, false)
+                        save
                     })
                 });
                 if save == Some(true) {

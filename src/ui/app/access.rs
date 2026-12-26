@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::{remote, shared::Connection, ui::dashboard::Open};
+use crate::{remote, shared::Connection};
 
 impl TerraTerm {
     /// Prefer the live tab, even when it is in another native window. An
@@ -26,14 +26,11 @@ impl TerraTerm {
         let viewer = if let (Some(target), remote::Launch::Attach { name, pid }) =
             (&open.target, &open.launch)
         {
+            let identity = Identity::remote(target, name, *pid);
             self.windows
                 .iter()
                 .flat_map(|w| &w.tabs)
-                .find(|tab| {
-                    tab.pane.shared().is_some_and(|c| {
-                        c.read_only() && c.session() == Some((Some(target), name.as_str(), *pid))
-                    })
-                })
+                .find(|tab| identity.viewer(tab))
                 .map(|tab| tab.pane.id())
         } else {
             None
