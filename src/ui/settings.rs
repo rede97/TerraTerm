@@ -17,16 +17,33 @@ use super::{
 };
 use crate::{
     i18n::{Lang, tr},
-    profiles::Profile,
-    serial::{Flow, Mode, Parity},
+    profiles::{Profile, SshHost},
     settings::{Alignment, ImeMode, MAX_PADDING, Settings, UI_FONT_SIZES},
 };
-use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
+use cpui::{Bitmap, IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
 use fontpicker::{FontPicker, Outcome};
 use std::sync::LazyLock;
 
 const REPOSITORY_URL: &str = env!("CARGO_PKG_REPOSITORY");
 const ABOUT_BUTTON_W: f32 = 148.;
+
+pub(super) fn visibility(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    hidden: &mut std::collections::BTreeSet<String>,
+    name: &str,
+) -> bool {
+    let mut shown = !hidden.contains(name);
+    if !kit::switch(ui, t, &mut shown, name) {
+        return false;
+    }
+    if shown {
+        hidden.remove(name);
+    } else {
+        hidden.insert(name.to_owned());
+    }
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Panel {
@@ -87,13 +104,7 @@ enum Setting {
     Alignment,
     PartialHistory,
     DefaultProfile,
-    Port,
-    Baud,
-    Mode,
-    Bits,
-    Parity,
-    Stops,
-    Flow,
+    SerialProfile,
 }
 
 fn segments<V: PartialEq, const N: usize>(
@@ -120,7 +131,7 @@ fn segments<V: PartialEq, const N: usize>(
 }
 
 impl Setting {
-    const ALL: [Setting; 20] = [
+    const ALL: [Setting; 14] = [
         Setting::Language,
         Setting::Restore,
         Setting::InlineTabConfirm,
@@ -134,13 +145,7 @@ impl Setting {
         Setting::Alignment,
         Setting::PartialHistory,
         Setting::DefaultProfile,
-        Setting::Port,
-        Setting::Baud,
-        Setting::Mode,
-        Setting::Bits,
-        Setting::Parity,
-        Setting::Stops,
-        Setting::Flow,
+        Setting::SerialProfile,
     ];
 
     fn panel(self) -> Panel {
@@ -156,13 +161,7 @@ impl Setting {
             | Self::Alignment
             | Self::PartialHistory => Panel::Appearance,
             Self::DefaultProfile => Panel::Profile,
-            Self::Port
-            | Self::Baud
-            | Self::Mode
-            | Self::Bits
-            | Self::Parity
-            | Self::Stops
-            | Self::Flow => Panel::Serial,
+            Self::SerialProfile => Panel::Serial,
         }
     }
 
@@ -175,13 +174,7 @@ impl Setting {
             Self::Fonts | Self::Size => tr("Terminal font"),
             Self::Padding | Self::Alignment | Self::PartialHistory => tr("Terminal layout"),
             Self::DefaultProfile => tr("Default terminal"),
-            Self::Port
-            | Self::Baud
-            | Self::Mode
-            | Self::Bits
-            | Self::Parity
-            | Self::Stops
-            | Self::Flow => tr("Default parameters"),
+            Self::SerialProfile => tr("Quick connect"),
         }
     }
 
@@ -200,13 +193,7 @@ impl Setting {
             Self::Alignment => tr("Terminal alignment"),
             Self::PartialHistory => tr("Fill top gap"),
             Self::DefaultProfile => tr("Default terminal for new tabs"),
-            Self::Port => tr("Device"),
-            Self::Baud => tr("Baud rate"),
-            Self::Mode => tr("Mode"),
-            Self::Bits => tr("Data bits"),
-            Self::Parity => tr("Parity"),
-            Self::Stops => tr("Stop bits"),
-            Self::Flow => tr("Flow control"),
+            Self::SerialProfile => tr("Default serial profile"),
         }
     }
 
@@ -229,8 +216,7 @@ impl Setting {
                 tr("When bottom-aligned, fill the gap above the first row with scrollback.")
             }
             Self::DefaultProfile => tr("Used by the + button and the command palette."),
-            Self::Port => tr("The port a new serial terminal starts with."),
-            Self::Baud | Self::Mode | Self::Bits | Self::Parity | Self::Stops | Self::Flow => "",
+            Self::SerialProfile => tr("Used when you click a detected COM port in the new tab menu."),
         })
         .filter(|text| !text.is_empty())
     }
@@ -258,13 +244,7 @@ impl Setting {
             Self::Alignment => "terminal-alignment",
             Self::PartialHistory => "terminal-partial-history",
             Self::DefaultProfile => "default-profile",
-            Self::Port => "port",
-            Self::Baud => "baud",
-            Self::Mode => "mode",
-            Self::Bits => "bits",
-            Self::Parity => "parity",
-            Self::Stops => "stops",
-            Self::Flow => "flow",
+            Self::SerialProfile => "serial-profile",
         }
     }
 }
@@ -272,6 +252,7 @@ impl Setting {
 pub enum Event {
     None,
     Apply(Settings),
+    ReloadSsh(Option<Settings>),
     Close,
 }
 
@@ -284,6 +265,7 @@ pub struct Page {
     picker: Option<FontPicker>,
     colors: colors::Gallery,
     profiles: profiles::Profiles,
+    ssh: super::ssh::Profiles,
 }
 
 impl Page {
@@ -297,14 +279,18 @@ impl Page {
             picker: None,
             colors: colors::Gallery::default(),
             profiles: profiles::Profiles::default(),
+            ssh: super::ssh::Profiles::default(),
         }
     }
 
-    pub fn new_profile(&mut self, ui: &mut Ui<'_>) {
-        if self.picker.is_none() && !self.colors.open() && !self.profiles.open() {
+    pub fn show_profiles(&mut self, ui: &mut Ui<'_>, create: bool) {
+        if self.picker.is_none() && !self.colors.open() && !self.profiles.open() && !self.ssh.open()
+        {
             self.panel = Panel::Profile;
             self.query.clear();
-            self.profiles.new_profile(ui);
+            if create {
+                self.profiles.new_profile(ui);
+            }
         }
     }
 
@@ -335,13 +321,7 @@ impl Page {
                 d.terminal_layout.partial_history != s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile != s.default_profile,
-            Setting::Port => d.serial.port != s.serial.port,
-            Setting::Baud => d.serial.baud != s.serial.baud,
-            Setting::Mode => d.serial.mode != s.serial.mode,
-            Setting::Bits => d.serial.bits != s.serial.bits,
-            Setting::Parity => d.serial.parity != s.serial.parity,
-            Setting::Stops => d.serial.stops != s.serial.stops,
-            Setting::Flow => d.serial.flow != s.serial.flow,
+            Setting::SerialProfile => d.serial_profile != s.serial_profile,
         }
     }
 
@@ -364,13 +344,7 @@ impl Page {
                 d.terminal_layout.partial_history = s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile.clone_from(&s.default_profile),
-            Setting::Port => d.serial.port.clone_from(&s.serial.port),
-            Setting::Baud => d.serial.baud = s.serial.baud,
-            Setting::Mode => d.serial.mode = s.serial.mode,
-            Setting::Bits => d.serial.bits = s.serial.bits,
-            Setting::Parity => d.serial.parity = s.serial.parity,
-            Setting::Stops => d.serial.stops = s.serial.stops,
-            Setting::Flow => d.serial.flow = s.serial.flow,
+            Setting::SerialProfile => d.serial_profile = Default::default(),
         }
     }
 
@@ -433,7 +407,7 @@ impl Page {
             });
     }
 
-    fn group(ui: &mut Ui<'_>, t: &Tokens, title: &str, rows: impl FnOnce(&mut Ui<'_>)) {
+    pub(super) fn group(ui: &mut Ui<'_>, t: &Tokens, title: &str, rows: impl FnOnce(&mut Ui<'_>)) {
         ui.column().w_fill().gap(7.).children(|ui| {
             if !title.is_empty() {
                 ui.text(title)
@@ -607,15 +581,26 @@ impl Page {
             }
             Setting::Size => kit::stepper(ui, t, &mut d.size, 8..=36, key),
             Setting::DefaultProfile => {
-                let mut options = Vec::with_capacity(local.len().max(1));
-                options.push(("", tr("System cmd")));
-                options.extend(
-                    local
-                        .iter()
-                        .skip(1)
-                        .map(|p| (p.name.as_str(), p.name.as_str())),
-                );
-                let mut selected = d.default_profile.as_str();
+                let options: Vec<_> = d
+                    .disabled
+                    .shells(local)
+                    .map(|p| {
+                        if local.first() == Some(p) {
+                            ("", tr("System cmd"))
+                        } else {
+                            (p.name.as_str(), p.name.as_str())
+                        }
+                    })
+                    .collect();
+                if options.is_empty() {
+                    ui.text(tr("Enable a shell below")).text_color(t.warn);
+                    return false;
+                }
+                let mut selected = if options.iter().any(|(id, _)| *id == d.default_profile) {
+                    d.default_profile.as_str()
+                } else {
+                    options[0].0
+                };
                 let changed = kit::editors(ui, |ui| {
                     ui.combobox(&mut selected, &options)
                         .placeholder(tr("Choose a profile again"))
@@ -627,55 +612,19 @@ impl Page {
                 }
                 changed
             }
-            Setting::Port => kit::editors(ui, |ui| {
-                ui.text_input(&mut d.serial.port)
-                    .placeholder("COM1")
-                    .w(width)
-                    .changed()
-            }),
-            Setting::Baud => kit::editors(ui, |ui| {
-                ui.number_input(&mut d.serial.baud, 1..=u32::MAX)
-                    .no_steppers()
-                    .w(width)
-                    .changed()
-            }),
-            Setting::Mode => kit::select(
-                ui,
-                &mut d.serial.mode,
-                &[
-                    (Mode::Terminal, "Terminal"),
-                    (Mode::Log, tr("Log · security log")),
-                    (Mode::At, tr("AT · commands")),
-                ],
-                width,
-            ),
-            Setting::Bits => kit::select(
-                ui,
-                &mut d.serial.bits,
-                &[(5, "5"), (6, "6"), (7, "7"), (8, "8")],
-                width,
-            ),
-            Setting::Parity => kit::select(
-                ui,
-                &mut d.serial.parity,
-                &[
-                    (Parity::None, tr("None")),
-                    (Parity::Odd, tr("Odd")),
-                    (Parity::Even, tr("Even")),
-                ],
-                width,
-            ),
-            Setting::Stops => kit::select(ui, &mut d.serial.stops, &[(1, "1"), (2, "2")], width),
-            Setting::Flow => kit::select(
-                ui,
-                &mut d.serial.flow,
-                &[
-                    (Flow::None, tr("None")),
-                    (Flow::Hardware, "RTS / CTS"),
-                    (Flow::Software, "XON / XOFF"),
-                ],
-                width,
-            ),
+            Setting::SerialProfile => {
+                let mut index = d.serials.index(&d.serial_profile).unwrap_or(usize::MAX);
+                let changed = kit::editors(ui, |ui| {
+                    ui.combobox(&mut index, &d.serials.0)
+                        .placeholder(tr("Choose a profile again"))
+                        .w(width)
+                        .changed()
+                });
+                if changed {
+                    d.serial_profile = d.serials.0[index].1.choice.clone();
+                }
+                changed
+            }
         }
     }
 
@@ -809,14 +758,19 @@ impl Page {
             .into_iter()
             .any(matches);
         if show_about {
+            static LOGO: LazyLock<Bitmap> = LazyLock::new(|| {
+                Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/about.png")))
+                    .expect("embedded TerraTerm icon")
+            });
             ui.column().w_fill().gap(12.).children(|ui| {
                 kit::group_title(ui, about, t.muted);
                 ui.row()
                     .w_fill()
-                    .items_start()
+                    .items_center()
                     .gap(16.)
                     .pb(10.)
                     .children(|ui| {
+                        ui.image(&LOGO).alt("TerraTerm").size(44., 44.);
                         ui.column().w_fill().gap(2.).children(|ui| {
                             ui.text(format_args!("TerraTerm {}", crate::VERSION))
                                 .text_size(FS_BODY)
@@ -974,7 +928,7 @@ impl Page {
         edited
     }
 
-    fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str) {
+    pub(super) fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str) {
         ui.column().w_fill().p(SETTINGS_INSET).children(|ui| {
             ui.text(text)
                 .w_fill()
@@ -983,31 +937,16 @@ impl Page {
         });
     }
 
-    fn detail(ui: &mut Ui<'_>, t: &Tokens, index: usize, name: &str, value: &str) {
-        if index > 0 {
-            kit::hairline(ui, t);
-        }
-        ui.row()
-            .w_fill()
-            .min_h(SETTINGS_ROW)
-            .px(SETTINGS_INSET)
-            .py(9.)
-            .gap(16.)
-            .items_center()
-            .children(|ui| {
-                ui.text(name).w_fill().text_size(FS_BODY).text_color(t.text);
-                ui.text(value).text_size(FS_CTRL).text_color(t.muted);
-            });
-    }
-
     pub fn ui(
         &mut self,
         ui: &mut Ui<'_>,
         skin: Skin,
         local: &[Profile],
-        hosts: &[String],
-        ports: &[String],
+        hosts: &[SshHost],
+        ssh_path: &std::path::Path,
+        ssh_error: Option<&str>,
     ) -> Event {
+        let mut reload = false;
         let t = skin.tokens();
         let mut changed = self.shortcuts.input(ui, &mut self.draft.keybindings);
         let language = self.draft.language;
@@ -1061,27 +1000,22 @@ impl Page {
                                 }
                                 match panel {
                                     Panel::Profile => {
-                                        self.profiles.section(ui, &t, &self.draft, local)
+                                        changed |=
+                                            self.profiles.section(ui, &t, &mut self.draft, local);
                                     }
-                                    Panel::Ssh => Self::group(ui, &t, tr("Hosts"), |ui| {
-                                        if hosts.is_empty() {
-                                            Self::note(
-                                                ui,
-                                                &t,
-                                                tr("~/.ssh/config has no Host entries."),
-                                            );
-                                        }
-                                        for (i, host) in hosts.iter().enumerate() {
-                                            Self::detail(ui, &t, i, host, "~/.ssh/config");
-                                        }
-                                    }),
-                                    Panel::Serial if !ports.is_empty() => {
-                                        ui.text(
-                                            tr("Detected: {}").replace("{}", &ports.join(", ")),
-                                        )
-                                        .w_fill()
-                                        .text_size(FS_CTRL)
-                                        .text_color(t.muted);
+                                    Panel::Ssh => {
+                                        reload = self.ssh.section(
+                                            ui,
+                                            &t,
+                                            ssh_path,
+                                            hosts,
+                                            ssh_error,
+                                            &mut self.draft.disabled,
+                                            &mut changed,
+                                        );
+                                    }
+                                    Panel::Serial => {
+                                        self.profiles.serial(ui, &t, &self.draft);
                                     }
                                     _ => {}
                                 }
@@ -1108,12 +1042,21 @@ impl Page {
         } else if self.colors.open() {
             changed |= self.colors.dialog(ui, &mut self.draft);
         } else if self.profiles.open() {
-            changed |= self.profiles.dialog(ui, &mut self.draft, local);
+            if self.profiles.dialog(ui, &mut self.draft, local) {
+                self.draft.serials = crate::serial::Catalog::new(&self.draft.profiles);
+                changed = true;
+            }
+        } else if self.ssh.open() {
+            reload |= self
+                .ssh
+                .dialog(ui, &t, ssh_path, &mut self.draft.disabled, &mut changed);
         } else if ui.key_pressed(Key::Escape) {
             // Unlike take_key, this leaves Escape with an open select or combobox.
             return Event::Close;
         }
-        if changed {
+        if reload {
+            Event::ReloadSsh(changed.then(|| self.draft.clone()))
+        } else if changed {
             Event::Apply(self.draft.clone())
         } else {
             Event::None

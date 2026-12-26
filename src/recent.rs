@@ -26,6 +26,7 @@ pub struct Entry {
     pub directory: PathBuf,
     pub profile: String,
     pub command: String,
+    pub serial: Option<crate::serial::Settings>,
 }
 
 pub enum Change {
@@ -55,9 +56,19 @@ pub fn profile_name<'a>(profiles: &'a [Profile], command: &'a [String]) -> &'a s
 
 impl Entry {
     fn new(launch: LaunchInfo, profiles: &[Profile]) -> Self {
+        if let Some(s) = crate::serial::from_command(&launch.command) {
+            return Self {
+                id: launch.id,
+                directory: PathBuf::from(&s.port),
+                profile: crate::serial::profile(&s),
+                command: crate::serial::title(&s),
+                serial: Some(s),
+            };
+        }
         let profile = profile_name(profiles, &launch.command).replace(char::is_control, " ");
         Self {
             id: launch.id,
+            serial: None,
             directory: launch.cwd,
             profile,
             command: CommandLine(&launch.command)
@@ -123,6 +134,31 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_history_projects_the_port_not_the_host_directory() {
+        let s = crate::serial::Settings {
+            port: "COM17".into(),
+            mode: crate::serial::Mode::AT,
+            baud: 9600,
+            flow: crate::serial::Flow::Hardware,
+            ..Default::default()
+        };
+        let launch = LaunchInfo {
+            id: "legacy".into(),
+            cwd: "D:/old".into(),
+            command: vec![
+                "terraterm-serial.exe".into(),
+                serde_json::to_string(&s).unwrap(),
+            ],
+            history: 0,
+            last_used_ms: 1,
+        };
+        let row = Entry::new(launch, &[]);
+        assert_eq!(row.directory, Path::new("COM17"));
+        assert_eq!(row.profile, "AT · 9600 · 8N1 · RTS/CTS");
+        assert_eq!(row.serial, Some(s));
+    }
 
     #[test]
     fn renamed_profiles_match_only_the_original_argument_vector() {

@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use crate::ssh::Host;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::net::Ipv6Addr;
@@ -14,7 +15,7 @@ fn identifier(s: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-pub fn ssh(destination: &str) -> io::Result<Profile> {
+fn parse(destination: &str) -> io::Result<(Option<&str>, &str, Option<u16>)> {
     let bad = || invalid("Expected [user@]host[:port] or ssh://[user@]host[:port]");
     if destination.contains(char::is_control) {
         return Err(bad());
@@ -55,15 +56,50 @@ pub fn ssh(destination: &str) -> io::Result<Profile> {
         }
         (host, port)
     };
+    let port = port
+        .map(|port| {
+            port.parse::<u16>()
+                .ok()
+                .filter(|&n| n != 0 && !port.starts_with('+'))
+                .ok_or_else(|| invalid("SSH port must be between 1 and 65535"))
+        })
+        .transpose()?;
+    Ok((user, host, port))
+}
+
+pub fn embedded_host(destination: &str, hosts: &[SshHost]) -> io::Result<Host> {
+    if let Some(saved) = hosts
+        .iter()
+        .find(|h| !h.imported && h.spec.alias.eq_ignore_ascii_case(destination.trim()))
+    {
+        return Ok(saved.spec.clone());
+    }
+    let (user, name, port) = parse(destination)?;
+    let mut host = hosts
+        .iter()
+        .find(|h| h.spec.alias.eq_ignore_ascii_case(name))
+        .map(|h| h.spec.clone())
+        .unwrap_or_else(|| Host {
+            alias: name.into(),
+            hostname: name.into(),
+            ..Host::default()
+        });
+    if let Some(user) = user {
+        host.user = user.into();
+    }
+    if let Some(port) = port {
+        host.port = port;
+    }
+    host.validate()?;
+    Ok(host)
+}
+
+pub fn ssh(destination: &str) -> io::Result<Profile> {
+    let (user, host, port) = parse(destination)?;
     let exe = system_directory()?.join(r"OpenSSH\ssh.exe");
     let mut command = Vec::with_capacity(if port.is_some() { 5 } else { 3 });
     command.push(exe.to_string_lossy().into_owned());
-    if let Some(port) = port {
-        let number = port
-            .parse::<u16>()
-            .ok()
-            .filter(|&n| n != 0 && !port.starts_with('+'))
-            .ok_or_else(|| invalid("SSH port must be between 1 and 65535"))?;
+    if let Some(number) = port {
         command.extend(["-p".into(), number.to_string()]);
     }
     command.push("--".into());
@@ -72,21 +108,69 @@ pub fn ssh(destination: &str) -> io::Result<Profile> {
         None => host.into(),
     });
     Ok(Profile {
-        name: s.into(),
+        name: destination.trim().into(),
         command,
         cwd: None,
     })
 }
 
-// Only inspect Host and Include. All option evaluation, authentication, and
-// conditional Match processing belong to OpenSSH, never to profile discovery.
-fn directive(line: &str) -> Option<(bool, Vec<&str>)> {
+#[derive(Debug, PartialEq)]
+pub struct SshHost {
+    pub spec: Host,
+    pub endpoint: String,
+    pub imported: bool,
+}
+
+impl SshHost {
+    pub fn new(spec: Host, imported: bool) -> Self {
+        Self {
+            endpoint: spec.endpoint(),
+            spec,
+            imported,
+        }
+    }
+
+    pub fn openssh(&self) -> io::Result<Profile> {
+        // Only native OpenSSH can evaluate conditional options, proxies and agents.
+        if self.imported {
+            ssh(&self.spec.alias)
+        } else {
+            self.spec.openssh()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Directive {
+    Host,
+    Include,
+    Match,
+    HostName,
+    User,
+    Port,
+    IdentityFile,
+}
+
+fn directive(line: &str) -> Option<(Directive, Vec<&str>)> {
     let line = line.trim_start();
     let (key, rest) = line.split_at(line.find([' ', '\t', '='])?);
-    let is_host = key.eq_ignore_ascii_case("Host");
-    if !is_host && !key.eq_ignore_ascii_case("Include") {
+    let kind = if key.eq_ignore_ascii_case("Host") {
+        Directive::Host
+    } else if key.eq_ignore_ascii_case("Include") {
+        Directive::Include
+    } else if key.eq_ignore_ascii_case("Match") {
+        Directive::Match
+    } else if key.eq_ignore_ascii_case("HostName") {
+        Directive::HostName
+    } else if key.eq_ignore_ascii_case("User") {
+        Directive::User
+    } else if key.eq_ignore_ascii_case("Port") {
+        Directive::Port
+    } else if key.eq_ignore_ascii_case("IdentityFile") {
+        Directive::IdentityFile
+    } else {
         return None;
-    }
+    };
     let rest = rest.trim_start();
     let mut rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
     let mut words = Vec::new();
@@ -98,7 +182,7 @@ fn directive(line: &str) -> Option<(bool, Vec<&str>)> {
         words.push(word);
         rest = tail.trim_start();
     }
-    Some((is_host, words))
+    Some((kind, words))
 }
 
 // OpenSSH's common '*' and '?' patterns, without filesystem traversal.
@@ -177,15 +261,82 @@ fn include_path(home: &Path, spec: &str) -> Option<PathBuf> {
 }
 
 #[derive(Default)]
+struct Endpoint<'a> {
+    user: Option<&'a str>,
+    hostname: Option<&'a str>,
+    port: Option<u16>,
+    identity: Option<&'a str>,
+}
+
+impl<'a> Endpoint<'a> {
+    fn apply(&mut self, kind: Directive, value: &'a str) {
+        // OpenSSH uses the first value obtained for each option.
+        match kind {
+            Directive::User if self.user.is_none() => self.user = Some(value),
+            Directive::IdentityFile if self.identity.is_none() => self.identity = Some(value),
+            Directive::HostName if self.hostname.is_none() => self.hostname = Some(value),
+            Directive::Port if self.port.is_none() => {
+                self.port = value.parse().ok().filter(|&port| port != 0);
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve(&self, alias: String, local_user: &str) -> Host {
+        let host = self.hostname.unwrap_or(&alias);
+        let hostname = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .replace("%h", &alias);
+        Host {
+            alias,
+            hostname,
+            user: self.user.unwrap_or(local_user).into(),
+            port: self.port.unwrap_or(22),
+            identity_file: self
+                .identity
+                .filter(|v| !v.eq_ignore_ascii_case("none"))
+                .unwrap_or_default()
+                .into(),
+            forwards: Vec::new(),
+        }
+    }
+}
+
+struct Scope {
+    parent: Option<usize>,
+    patterns: Vec<String>,
+}
+
+impl Scope {
+    fn accepts(&self, alias: &str) -> bool {
+        let mut included = false;
+        for pattern in &self.patterns {
+            if let Some(excluded) = pattern.strip_prefix('!') {
+                if matches(excluded, alias) {
+                    return false;
+                }
+            } else if !included {
+                included = matches(pattern, alias);
+            }
+        }
+        included
+    }
+}
+
+#[derive(Default)]
 struct Catalog {
     hosts: Vec<String>,
-    seen: HashSet<String>,
-    visited: HashSet<PathBuf>,
+    index: HashMap<String, usize>,
+    scopes: Vec<Scope>,
+    options: Vec<(Option<usize>, Directive, String)>,
+    // Different Host blocks can include the same fragment with different scope.
+    visited: HashSet<(PathBuf, Option<usize>)>,
     bytes: usize,
 }
 
 impl Catalog {
-    fn include(&mut self, home: &Path, spec: &str, depth: usize) {
+    fn include(&mut self, home: &Path, spec: &str, depth: usize, parent_scope: Option<usize>) {
         if depth > 16 || self.visited.len() >= 256 {
             return;
         }
@@ -209,7 +360,7 @@ impl Catalog {
             return;
         };
         if !pattern.contains(['*', '?']) {
-            self.read(home, path, depth);
+            self.read(home, path, depth, parent_scope);
             return;
         }
         let Ok(entries) = fs::read_dir(parent) else {
@@ -222,16 +373,16 @@ impl Catalog {
             .collect();
         files.sort();
         for file in files {
-            self.read(home, file, depth);
+            self.read(home, file, depth, parent_scope);
         }
     }
 
-    fn read(&mut self, home: &Path, path: PathBuf, depth: usize) {
+    fn read(&mut self, home: &Path, path: PathBuf, depth: usize, parent: Option<usize>) {
         const LIMIT: usize = 4 * 1024 * 1024;
         if self.bytes >= LIMIT || self.visited.len() >= 256 || !regular(&path, false) {
             return;
         }
-        if !self.visited.insert(path.clone()) {
+        if !self.visited.insert((path.clone(), parent)) {
             return;
         }
         let Ok(file) = fs::File::open(path) else {
@@ -249,22 +400,93 @@ impl Catalog {
         if self.bytes > LIMIT {
             return;
         }
+        let mut scope = parent;
+        let mut conditional = false;
         for line in text.trim_start_matches('\u{feff}').lines() {
-            let Some((host, words)) = directive(line) else {
+            let Some((kind, words)) = directive(line) else {
                 continue;
             };
-            if host {
-                for alias in literal_hosts(&words) {
-                    if self.seen.insert(alias.to_lowercase()) {
-                        self.hosts.push(alias.into());
+            match kind {
+                Directive::Host => {
+                    conditional = false;
+                    for alias in literal_hosts(&words) {
+                        if self.accepts(parent, alias)
+                            && let std::collections::hash_map::Entry::Vacant(entry) =
+                                self.index.entry(alias.to_lowercase())
+                        {
+                            entry.insert(self.hosts.len());
+                            self.hosts.push(alias.into());
+                        }
+                    }
+                    scope = Some(self.scopes.len());
+                    self.scopes.push(Scope {
+                        parent,
+                        patterns: words.into_iter().map(str::to_lowercase).collect(),
+                    });
+                }
+                Directive::Match => {
+                    // Don't execute Match exec, run ssh -G, or make DNS queries.
+                    // Only an unconditional Match all restores global defaults.
+                    conditional =
+                        !matches!(words.as_slice(), [word] if word.eq_ignore_ascii_case("all"));
+                    scope = parent;
+                }
+                _ if conditional => {}
+                Directive::Include => {
+                    for spec in words {
+                        self.include(home, spec, depth + 1, scope);
                     }
                 }
-            } else {
-                for spec in words {
-                    self.include(home, spec, depth + 1);
+                _ => {
+                    if let [value] = words.as_slice()
+                        && !value.is_empty()
+                        && !value.contains(char::is_control)
+                    {
+                        self.options.push((scope, kind, (*value).into()));
+                    }
                 }
             }
         }
+    }
+
+    fn accepts(&self, mut scope: Option<usize>, alias: &str) -> bool {
+        while let Some(i) = scope {
+            let rule = &self.scopes[i];
+            if !rule.accepts(alias) {
+                return false;
+            }
+            scope = rule.parent;
+        }
+        true
+    }
+
+    fn finish(self, local_user: &str) -> Vec<SshHost> {
+        let mut endpoints: Vec<_> = self.hosts.iter().map(|_| Endpoint::default()).collect();
+        for &(scope, kind, ref value) in &self.options {
+            // A typical config has one literal Host per block. Avoid scanning
+            // every alias for each of those blocks; only globs need a scan.
+            if let Some(i) = scope
+                && let [pattern] = self.scopes[i].patterns.as_slice()
+                && !pattern.contains(['*', '?', '!'])
+            {
+                if let Some(&idx) = self.index.get(pattern)
+                    && self.accepts(self.scopes[i].parent, pattern)
+                {
+                    endpoints[idx].apply(kind, value);
+                }
+            } else {
+                for (alias, &idx) in &self.index {
+                    if self.accepts(scope, alias) {
+                        endpoints[idx].apply(kind, value);
+                    }
+                }
+            }
+        }
+        self.hosts
+            .into_iter()
+            .zip(endpoints)
+            .map(|(alias, opts)| SshHost::new(opts.resolve(alias, local_user), true))
+            .collect()
     }
 }
 
@@ -276,12 +498,12 @@ fn regular(path: &Path, directory: bool) -> bool {
     })
 }
 
-pub fn ssh_hosts() -> Vec<String> {
+pub fn ssh_hosts() -> Vec<SshHost> {
     let mut catalog = Catalog::default();
     if let Some(home) = directory_var("USERPROFILE") {
-        catalog.include(&home, "config", 0);
+        catalog.include(&home, "config", 0, None);
     }
-    catalog.hosts
+    catalog.finish(&std::env::var("USERNAME").unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -335,13 +557,82 @@ mod tests {
     fn enumerates_only_concrete_non_excluded_aliases() {
         let (host, words) =
             directive("  HoSt = lab \"office\" *.corp !la? prod* backup -v # note").unwrap();
-        assert!(host);
+        assert_eq!(host, Directive::Host);
         assert_eq!(
             literal_hosts(&words).collect::<Vec<_>>(),
             ["office", "backup"]
         );
-        assert!(directive("HostName production").is_none());
+        assert_eq!(
+            directive("HostName production").unwrap().0,
+            Directive::HostName
+        );
         assert!(directive("# Host ignored").is_none());
+    }
+
+    #[test]
+    fn endpoints_follow_aliases_includes_and_first_matching_options() {
+        let home =
+            std::env::temp_dir().join(format!("terraterm-ssh-catalog-{}", std::process::id()));
+        let config = home.join(".ssh");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&config).unwrap();
+        fs::write(
+            config.join("config"),
+            "\
+Host lab* !lab2
+    User alice
+Host lab lab2
+    Include shared.conf
+    Port 2022
+Host lab
+    HostName=192.0.2.7
+    User ignored
+Host LAB2
+    HostName 2001:db8::1
+Match exec \"must not run\"
+    User ignored
+Host extra
+    HostName %h.example.org
+Host mirror
+    Include shared.conf
+Host direct
+Match all
+    Port 22
+",
+        )
+        .unwrap();
+        fs::write(
+            config.join("shared.conf"),
+            "Port 2222\nHost lab2\n User bob\n",
+        )
+        .unwrap();
+        let mut catalog = Catalog::default();
+        catalog.include(&home, "config", 0, None);
+        let hosts = catalog.finish("local");
+        fs::remove_dir_all(home).unwrap();
+        let rows: Vec<_> = hosts
+            .iter()
+            .map(|h| (h.spec.alias.as_str(), h.endpoint.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("lab", "alice@192.0.2.7:2222"),
+                ("lab2", "bob@[2001:db8::1]:2222"),
+                ("extra", "local@extra.example.org:22"),
+                ("mirror", "local@mirror:2222"),
+                ("direct", "local@direct:22"),
+            ]
+        );
+        assert_eq!(hosts[0].openssh().unwrap().command[1..], ["--", "lab"]);
+        assert_eq!(
+            embedded_host("lab", &hosts).unwrap().endpoint(),
+            "alice@192.0.2.7:2222"
+        );
+        assert_eq!(
+            embedded_host("nina@lab:2200", &hosts).unwrap().endpoint(),
+            "nina@192.0.2.7:2200"
+        );
     }
 
     #[test]

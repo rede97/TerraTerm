@@ -192,6 +192,7 @@ mod tests {
     fn entry(directory: &str, profile: &str) -> Entry {
         Entry {
             id: profile.to_owned(),
+            serial: None,
             directory: directory.into(),
             profile: profile.into(),
             command: profile.into(),

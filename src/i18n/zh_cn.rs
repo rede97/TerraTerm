@@ -65,7 +65,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Close (Esc)" => "关闭 (Esc)",
 
         // ---- New terminal flyout. ----
-        "Local" => "本地",
+        "Local Shell" => "本地 Shell",
+        "Local OpenSSH" => "本地 OpenSSH",
+        "Local Serial" => "本地串口",
 
         "Serial" => "串口",
         "Open folder…" => "打开文件夹…",
@@ -84,7 +86,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Open with profile" => "选择终端配置",
         "Folder not found" => "找不到文件夹",
         "Profile not found" => "找不到终端配置",
-        "Quick connect…" => "临时连接…",
+        "Connect by address…" => "输入地址连接…",
         "No serial ports found" => "未检测到串口",
 
         // ---- Command palette. ----
@@ -100,9 +102,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "ReConsole sessions" => "ReConsole 会话",
         "New local terminal" => "新建本地终端",
         "New profile…" => "新建配置…",
-        "Quick SSH connection" => "临时 SSH 连接",
-        "New SSH terminal" => "新建 SSH 终端",
-        "New serial terminal" => "新建串口终端",
+        "Connect with local OpenSSH" => "使用本地 OpenSSH 连接",
+        "New local serial terminal" => "新建本地串口终端",
         "Session details" => "会话详情",
         "Detach the current tab" => "分离当前标签",
         "Find in the terminal" => "查找终端内容",
@@ -137,8 +138,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Arguments are written to the local registry; do not put passwords or tokens in them." => {
             "参数将写入本机注册记录，请勿填写密码或令牌。"
         }
-        "Windows OpenSSH handles host key verification and login." => {
-            "由 Windows OpenSSH 处理主机密钥验证和登录。"
+        "ReConsole runs OpenSSH on this PC. The remote host only needs an SSH server." => {
+            "ReConsole 在本机托管 OpenSSH 客户端，远程主机只需提供 SSH 服务。"
         }
         "The session was disconnected" => "会话已断开",
         "Device" => "设备",
@@ -150,11 +151,122 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "None" => "无",
         "Odd" => "奇",
         "Even" => "偶",
-        "Log · security log" => "Log · 安全日志",
-        "AT · commands" => "AT · 指令",
-        "After Ctrl+A press R to reconnect, B to change the baud rate, N to switch the AT line ending, Q to quit" => {
-            "Ctrl+A 后按 R 重连、B 切速率、N 切换 AT 行尾、Q 退出"
+        "Serial profile" => "串口配置",
+        "Classic profiles" => "经典配置",
+        "Input / Enter" => "输入 / 回车",
+        "Direct" => "直通",
+        "Local echo" => "本地回显",
+        "Line editing" => "逐行编辑",
+        "Output newline" => "输出换行",
+        "Keep unchanged" => "原样保留",
+        "Bare LF → CRLF" => "单独的 LF → CRLF",
+        "Every CR → CRLF" => "每个 CR → CRLF",
+        "Force CRLF" => "统一为 CRLF",
+        "Force LF" => "统一为 LF",
+        "Force CR" => "统一为 CR",
+        "Remove CR and LF" => "移除 CR 和 LF",
+        "Display" => "显示方式",
+        "VT terminal" => "VT 终端",
+        "Plain text" => "纯文本",
+        "Plain text ignores terminal controls. Newline conversion applies only to output." => {
+            "纯文本不执行终端控制序列。输出换行只影响接收的数据。"
         }
+        "Switch off a profile to hide it from the new tab menu and palette on this client." => {
+            "关闭开关后，该配置将从本机的新建标签菜单和命令面板中隐藏。"
+        }
+        "Enable a shell below" => "请在下方启用 Shell",
+        "Enable a shell in Settings" => "请在设置中启用 Shell",
+        "Shared Shell profiles · ReConsole" => "共享 Shell 配置 · ReConsole",
+        "Shared serial profiles · ReConsole" => "共享串口配置 · ReConsole",
+        "New serial profile" => "新建串口配置",
+        "Edit serial profile" => "编辑串口配置",
+        "No flow control" => "无流控",
+        "Configure port…" => "配置串口…",
+        "Serial link settings" => "串口参数",
+        "Term · VT handles input, Enter and display for Linux and U-Boot." => {
+            "Term · VT 接管输入、回车和显示，适合 Linux、U-Boot 等交互式控制台。"
+        }
+        "Log · Device output with bare LF normalized to CRLF." => {
+            "Log · 打印设备日志，单独的 LF 换行自动补成 CRLF。"
+        }
+        "AT · Local line editing and echo. Enter sends CRLF." => {
+            "AT · 本地编辑和回显命令，回车发送 CRLF。"
+        }
+        "Temporary · forwarding" => "临时 · 可调整转发",
+        "Temporary · russh" => "临时 · russh",
+        "Built-in SSH · temporary" => "内建 SSH · 临时会话",
+        "Temporary russh · click the number for port forwarding" => {
+            "临时 russh 会话 · 点击数字管理端口转发"
+        }
+        "Built-in SSH is temporary and cannot detach." => {
+            "内建 SSH 仅在当前窗口运行，不能常驻或分离。"
+        }
+        "Disconnecting closes all forwards." => "断开后将关闭所有端口转发。",
+        "Built-in SSH connections and their forwards will close. Only ReConsole sessions can stay in the background." => {
+            "内建 SSH 和端口转发将断开。只有 ReConsole 托管的会话能留在后台。"
+        }
+        "End unmarked ReConsole sessions or keep them running?" => {
+            "要终止未标记的托管会话，还是让它们继续运行？"
+        }
+        "Keep hosted sessions" => "保留托管会话",
+        "Disconnect…" => "断开连接…",
+        "Disconnect" => "断开连接",
+        "Done" => "完成",
+        "Port forwarding" => "端口转发",
+        "Connecting…" => "正在连接…",
+        "Updating port forwarding…" => "正在更新转发规则…",
+        "Confirm removal" => "确认移除",
+        "Direction" => "切换方向",
+        "No active forwards. Enter a listener and a target above." => {
+            "暂无转发。输入监听端口:目标地址:目标端口，也可简写为 8080:80。"
+        }
+        "Use listen-port:host:target-port or listen-port:target-port." => {
+            "请输入 监听端口:目标地址:目标端口，或 监听端口:目标端口。"
+        }
+        "Local (-L)" => "本地 (-L)",
+        "Remote (-R)" => "远程 (-R)",
+        "Listen address" => "监听地址",
+        "Target" => "目标",
+        "Target host" => "目标主机",
+        "Add" => "添加",
+        "Verify the host key fingerprint before trusting this server." => {
+            "首次连接。请核对服务器的主机密钥指纹，确认无误后再信任。"
+        }
+        "Trust and save" => "信任并保存",
+        "Key passphrase" => "私钥口令",
+        "Password" => "密码",
+        "New SSH host" => "新增 SSH 主机",
+        "Edit ssh.json" => "编辑 ssh.json",
+        "Your hosts and forwards are saved in ssh.json. OpenSSH config is read-only. Shift + connect uses temporary russh." => {
+            "主机和转发规则保存在 ssh.json，不修改 OpenSSH 配置。按住 Shift 连接时使用临时 russh 会话。"
+        }
+        "OpenSSH · read only" => "OpenSSH · 只读",
+        "No saved hosts" => "尚未保存主机",
+        "Remove SSH host?" => "移除 SSH 主机？",
+        "Edit SSH host" => "编辑 SSH 主机",
+        "Alias" => "别名",
+        "Host name" => "主机地址",
+        "User" => "用户",
+        "Port" => "端口",
+        "Identity file" => "私钥文件",
+        "Optional · ~/.ssh/id_ed25519" => "可选 · ~/.ssh/id_ed25519",
+        "Use a loopback listen address, valid target and ports 1–65535." => {
+            "请使用回环监听地址和有效的目标主机，端口范围为 1–65535。"
+        }
+        "Enter an alias, hostname, user and port 1–65535." => {
+            "请填写别名、主机地址、用户和有效端口（1–65535）。"
+        }
+        "This listening port is already assigned." => "该监听端口已被使用。",
+        "Use an absolute local key path or ~/.ssh/key." => {
+            "请填写本机私钥的绝对路径或 ~/.ssh/key。"
+        }
+        "SSH aliases must be unique." => "SSH 别名不能重复。",
+        "SSH host key changed or cannot be verified. Connection refused." => {
+            "SSH 主机密钥已变更或无法验证，已拒绝连接。"
+        }
+        "SSH authentication failed." => "SSH 认证失败。",
+        "SSH server rejected the terminal request." => "SSH 服务器拒绝了终端请求。",
+        "Forward is no longer active." => "该转发规则已失效。",
         "Refresh" => "刷新",
         "Connect" => "连接",
         "Just once" => "仅本次",
@@ -250,7 +362,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Top" => "向上对齐",
         "Bottom" => "向下对齐",
         "Default terminal" => "默认终端",
-        "Default parameters" => "默认参数",
+        "Quick connect" => "快速连接",
+        "Default serial profile" => "默认串口配置",
         "Input method" => "输入法",
         "Language" => "语言",
         "Search settings" => "搜索设置",
@@ -289,7 +402,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Terminal text and font preview, in pixels." => "调整终端内容和字体预览的字号（像素）。",
         "Default terminal for new tabs" => "新建标签的默认终端",
         "Used by the + button and the command palette." => "+ 按钮与命令面板使用。",
-        "The port a new serial terminal starts with." => "新建串口终端时预填的端口。",
+        "Used when you click a detected COM port in the new tab menu." => {
+            "点击新建标签菜单中检测到的 COM 端口时，使用此配置直接连接。"
+        }
         "Data bits" => "数据位",
         "Parity" => "校验",
         "Stop bits" => "停止位",
@@ -328,9 +443,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Windows does not support 5 data bits with 2 stop bits" => {
             "Windows 不支持 5 个数据位与 2 个停止位的组合"
         }
-        "Missing serial helper" => "找不到串口辅助程序",
-        "Invalid helper path" => "辅助程序路径无效",
-        "Invalid TerraTerm serial registration" => "TerraTerm 串口会话注册信息无效",
 
         // ---- Sessions and the workspace. ----
         "Cannot reach ReConsole" => "无法连接 ReConsole",
@@ -349,6 +461,20 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Switch to the previous tab" => "切回上一个标签",
         "Switch to the least recently used tab" => "切换到最久未使用的标签",
         "Unbound" => "未绑定",
+        "Terminal · Middle click" => "终端 · 鼠标中键",
+        "Terminal · Right click" => "终端 · 鼠标右键",
+        "Terminal · Shift + Middle click" => "终端 · Shift + 鼠标中键",
+        "Terminal · Shift + Right click" => "终端 · Shift + 鼠标右键",
+        "Terminal · Ctrl + Middle click" => "终端 · Ctrl + 鼠标中键",
+        "Terminal · Ctrl + Right click" => "终端 · Ctrl + 鼠标右键",
+        "Terminal · Alt + Middle click" => "终端 · Alt + 鼠标中键",
+        "Terminal · Alt + Right click" => "终端 · Alt + 鼠标右键",
+        "Disabled" => "关闭",
+        "Copy selection or paste" => "有选区复制，否则粘贴",
+        "Copy selection" => "复制选中内容",
+        "Paste clipboard" => "粘贴剪贴板内容",
+        "Paste last selection (Linux)" => "粘贴上次选中内容（Linux）",
+        "Open context menu" => "打开右键菜单",
         "Abort · Click tab ×" => "终止 · 点击标签 ×",
         "Detach · Click tab ×" => "分离 · 点击标签 ×",
         "Matching commands:" => "匹配的命令：",

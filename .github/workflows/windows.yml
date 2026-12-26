@@ -82,7 +82,7 @@ jobs:
           $argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"")
           $setup = Start-Process ./target/dist/terraterm-setup-x64.exe -ArgumentList $argsList -Wait -PassThru
           if ($setup.ExitCode) { throw "Setup failed: $($setup.ExitCode)" }
-          foreach ($file in 'target/release/terraterm.exe','target/release/terraterm-serial.exe','../reconsole/hosts/target/release/OpenConsole.exe') {
+          foreach ($file in 'target/release/terraterm.exe','../reconsole/hosts/target/release/OpenConsole.exe') {
             $installed = Join-Path $dir (Split-Path $file -Leaf)
             if ((Get-FileHash $file).Hash -ne (Get-FileHash $installed).Hash) { throw "Mismatched $file" }
           }
@@ -117,5 +117,5 @@ jobs:
           sha256sum --check terraterm-setup-x64.exe.sha256
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "TerraTerm $TAG" --generate-notes \
-            --notes 'Windows x64: verify the SHA-256 checksum and run **terraterm-setup-x64.exe**. The per-user installer includes the serial helper and persistent OpenConsole.exe. No separate runtime installation is required. Click a tab number to keep a session running in the background. Ctrl+Shift+R opens sessions, Ctrl+Shift+H opens launch history.' \
+            --notes 'Windows x64: verify the SHA-256 checksum and run **terraterm-setup-x64.exe**. The per-user installer includes persistent OpenConsole.exe with serial support. Click a tab number to keep a session running in the background. Ctrl+Shift+R opens sessions, Ctrl+Shift+H opens launch history.' \
             terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256

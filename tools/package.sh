@@ -22,10 +22,8 @@ check_x64() {
 }
 check_x64 "$stage/OpenConsole.exe"
 cargo build --release --locked --bins --target-dir target
-for exe in terraterm.exe terraterm-serial.exe; do
-    check_x64 "target/release/$exe"
-    cp "target/release/$exe" "$stage/"
-done
+check_x64 target/release/terraterm.exe
+cp target/release/terraterm.exe "$stage/"
 cp LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE assets/fonts/OFL.txt "$stage/"
 if [[ ${3:-} == --installer ]]; then
     version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
@@ -42,7 +40,7 @@ if [[ ${3:-} == --installer ]]; then
     package=terraterm-setup-x64.exe
 else
     package=terraterm-windows-x64.zip
-    "$tar" -a -cf "$stage/$package" -C "$stage" terraterm.exe terraterm-serial.exe OpenConsole.exe LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
+    "$tar" -a -cf "$stage/$package" -C "$stage" terraterm.exe OpenConsole.exe LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
 fi
 mv "$stage/$package" target/dist/
 (cd target/dist && sha256sum "$package" | tee "$package.sha256")

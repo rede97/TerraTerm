@@ -6,7 +6,7 @@ use super::{
     SETTINGS_BUTTON_W, SETTINGS_CONTROL_H, SETTINGS_INSET, SETTINGS_PAD, SETTINGS_ROW, Tokens,
     WEIGHT_TITLE, kit, tr,
 };
-use crate::keymap::{ClickKey, Command, Keymap, TabClick};
+use crate::keymap::{ClickKey, Command, Keymap, MouseCommand, TabClick, TerminalClick};
 use cpui::{Key, KeyCode, Mods, Shortcut, Style, Ui};
 
 const RESET_SIZE: f32 = 24.;
@@ -59,15 +59,18 @@ fn binding(map: &Keymap, command: Command) -> &str {
 enum Row {
     Key(Command),
     Click(TabClick),
+    Mouse(TerminalClick),
 }
 
 impl Row {
-    fn all() -> [Self; Command::ALL.len() + TabClick::ALL.len()] {
+    fn all() -> [Self; Command::ALL.len() + TabClick::ALL.len() + TerminalClick::ALL.len()] {
         std::array::from_fn(|i| {
             if i < Command::ALL.len() {
                 Self::Key(Command::ALL[i])
-            } else {
+            } else if i < Command::ALL.len() + TabClick::ALL.len() {
                 Self::Click(TabClick::ALL[i - Command::ALL.len()])
+            } else {
+                Self::Mouse(TerminalClick::ALL[i - Command::ALL.len() - TabClick::ALL.len()])
             }
         })
     }
@@ -76,6 +79,7 @@ impl Row {
         match self {
             Self::Key(cmd) => cmd.label(),
             Self::Click(action) => action.label(),
+            Self::Mouse(click) => click.label(),
         }
     }
 }
@@ -93,6 +97,7 @@ fn matches(map: &Keymap, row: Row, query: &str) -> bool {
             || contains(match row {
                 Row::Key(cmd) => binding(map, cmd),
                 Row::Click(action) => map.click_key(action).label(),
+                Row::Mouse(click) => map.mouse_action(click).label(),
             })
     })
 }
@@ -284,9 +289,12 @@ impl Editor {
                     .truncate()
                     .text_size(FS_CTRL)
                     .text_color(if conflict.is_some() { t.bad } else { t.muted });
-                let modified = TabClick::ALL
+                let modified = TerminalClick::ALL
                     .into_iter()
-                    .any(|a| map.click_key(a) != a.default_key())
+                    .any(|click| map.mouse_action(click) != click.default_action())
+                    || TabClick::ALL
+                        .into_iter()
+                        .any(|a| map.click_key(a) != a.default_key())
                     || Command::ALL
                         .into_iter()
                         .any(|cmd| map.get(cmd) != cmd.default_key());
@@ -366,6 +374,21 @@ impl Editor {
                     .text_size(FS_BODY)
                     .text_color(t.text);
                 let command = match row {
+                    Row::Mouse(click) => {
+                        let current = map.mouse_action(click);
+                        let mut value = current;
+                        use MouseCommand::*;
+                        let options = [Off, PasteSelection, Paste, CopyOrPaste, Copy, Menu]
+                            .map(|action| (action, action.label()));
+                        let len = options.len() - usize::from(!click.allows_menu());
+                        let changed = kit::select(ui, &mut value, &options[..len], 216.);
+                        if reset_button(ui, t, current != click.default_action()) {
+                            value = click.default_action();
+                        } else if !changed {
+                            return false;
+                        }
+                        return map.set_mouse(click, value);
+                    }
                     Row::Click(action) => {
                         let mut key = map.click_key(action);
                         let changed = kit::select(ui, &mut key, &ClickKey::options(), 154.);

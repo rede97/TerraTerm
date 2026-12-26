@@ -2,6 +2,7 @@
 //! TTerm command palette (`src/ui/kit/palette.css`) and its dialogs
 //! (`src/ui/kit/confirm.css`), drawn as opaque CPUI overlays.
 pub(super) mod flyout;
+mod forwards;
 
 use super::{
     SPLIT_PANES, Tab,
@@ -11,11 +12,11 @@ use super::{
 };
 use crate::{
     i18n::tr,
-    keymap::{Command, Keymap},
+    keymap::Command,
     profiles::{self, Profile},
     recent::{Entry, folder_name, profile_name},
-    serial::{self, Flow, Mode, Parity},
-    settings::Settings,
+    serial::{self, Enter, Flow, Input, Newline, Parity},
+    settings::{Bookmark, Settings},
     workspace::StopTarget,
 };
 use cpui::{IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Theme, Ui};
@@ -46,6 +47,7 @@ pub enum Page {
     Local,
     Ssh,
     QuickSsh,
+    Forwards,
     Serial,
     Details,
     Terminate,
@@ -60,9 +62,10 @@ impl Page {
             Self::Sessions => tr("ReConsole sessions"),
             Self::Recent => tr("Recent launches"),
             Self::Local => tr("New local terminal"),
-            Self::Ssh => "SSH · OpenSSH",
-            Self::QuickSsh => tr("Quick SSH connection"),
-            Self::Serial => tr("New serial terminal"),
+            Self::Ssh => tr("Local OpenSSH"),
+            Self::QuickSsh => tr("Connect with local OpenSSH"),
+            Self::Forwards => tr("Port forwarding"),
+            Self::Serial => tr("New local serial terminal"),
             Self::Details => tr("Session details"),
             Self::Terminate => tr("Close tab?"),
             Self::CloseWindow => tr("Close window?"),
@@ -115,13 +118,20 @@ pub enum Action {
     Detach(String),
     Join(String),
     Start(Profile),
-    StartSsh(Profile),
+    StartSsh(usize),
+    OpenSsh(Profile),
+    Embedded(Box<crate::ssh::Host>),
+    Forwards(String),
+    Forward(String, crate::ssh::Forward, bool),
     Find,
     Fullscreen,
     Zen,
     NewProfile,
     OpenFolder(Option<Profile>),
-    ConnectSerial(Profile),
+    SerialPort(String),
+    SerialRecipe(serial::Settings),
+    SerialEdit(String),
+    ConnectSerial,
     Stop(StopTarget),
     Window,
     Close,
@@ -136,6 +146,7 @@ pub fn is_picker(command: Command) -> bool {
             | Command::Tabs
             | Command::Choose
             | Command::Ssh
+            | Command::Forwards
     )
 }
 
@@ -168,6 +179,7 @@ pub fn shortcut(command: Command, recent: &[String]) -> Option<Action> {
         Command::Zen => Zen,
         Command::Ssh => Show(Page::Ssh),
         Command::QuickSsh => Show(Page::QuickSsh),
+        Command::Forwards => Forwards(String::new()),
         Command::Serial => Show(Page::Serial),
         Command::Details => Details(String::new()),
         // The focused pane owns selection, clipboard and the find field.
@@ -228,6 +240,15 @@ impl Item {
     }
 
     fn launch(entry: &Entry) -> Self {
+        if let Some(link) = &entry.serial {
+            return Self::new(
+                &link.port,
+                &entry.profile,
+                Some(Icon::Usb),
+                Some(Action::Replay(entry.id.clone())),
+            )
+            .group(tr("Launch history"));
+        }
         let mut item = Self::new(
             format!("{} - {}", folder_name(&entry.directory), entry.profile),
             entry.directory.to_string_lossy(),
@@ -262,9 +283,15 @@ pub struct Palette {
     target: String,
     pub ports: Vec<String>,
     pub serial: serial::Settings,
+    serial_choice: serial::Choice,
+    pub live_serial: Option<Bookmark>,
+    pub embedded: bool,
+    pub ssh_error: Option<String>,
+    forwards: forwards::State,
+    has_embedded: bool,
     pub local: Arc<[Profile]>,
     pub entries: Arc<[Entry]>,
-    pub hosts: Vec<String>,
+    pub hosts: Vec<profiles::SshHost>,
     pub sessions: Vec<SessionInfo>,
     error: String,
 }
@@ -276,6 +303,8 @@ impl Palette {
 
     fn begin(&mut self, page: Page) {
         self.page = Some(page);
+        self.embedded = false;
+        self.live_serial = None;
         self.parent = None;
         self.folder = None;
         self.confirm_clear = false;
@@ -288,9 +317,20 @@ impl Palette {
     pub fn show(&mut self, page: Page, tabs: &[Tab], settings: &Settings) {
         self.begin(page);
         if page == Page::Serial {
-            self.serial = settings.serial.clone();
+            self.serial_choice.clone_from(&settings.serial_profile);
+            self.serial = settings
+                .serials
+                .for_device(&self.serial_choice, String::new())
+                .unwrap_or_else(|_| serial::Settings {
+                    port: String::new(),
+                    ..Default::default()
+                });
         }
-        self.populate(tabs, &settings.keybindings);
+        if page == Page::Forwards {
+            self.forwards = Default::default();
+        }
+        self.has_embedded = page == Page::CloseWindow && tabs.iter().any(Tab::embedded);
+        self.populate(tabs, settings);
     }
 
     pub fn show_folder(&mut self, folder: PathBuf, tabs: &[Tab], settings: &Settings) {
@@ -301,7 +341,7 @@ impl Palette {
         self.begin(Page::Local);
         self.parent = parent;
         self.folder = Some(folder);
-        self.populate(tabs, &settings.keybindings);
+        self.populate(tabs, settings);
     }
 
     pub fn can_switch(&self) -> bool {
@@ -323,8 +363,9 @@ impl Palette {
         self.ports = ports;
     }
 
-    pub fn populate(&mut self, tabs: &[Tab], keys: &Keymap) {
+    pub fn populate(&mut self, tabs: &[Tab], settings: &Settings) {
         use Action::*;
+        let keys = &settings.keybindings;
         self.confirm_stop = None;
         self.items.clear();
         match self.page {
@@ -389,6 +430,18 @@ impl Palette {
                 ] {
                     add(command.label(), icon, group, action, keys.label(command));
                 }
+                if tabs
+                    .iter()
+                    .any(|tab| tab.mark.name == self.target && tab.embedded())
+                {
+                    add(
+                        Command::Forwards.label(),
+                        Icon::ArrowLeftRight,
+                        session,
+                        Forwards(self.target.clone()),
+                        keys.label(Command::Forwards),
+                    );
+                }
                 add(tr("New profile…"), Icon::Plus, session, NewProfile, "");
                 if SPLIT_PANES {
                     add(
@@ -414,7 +467,9 @@ impl Palette {
                     self.items.push(
                         Item::new(
                             tab.label(),
-                            if tab.resident {
+                            if tab.embedded() {
+                                tr("Temporary · russh")
+                            } else if tab.resident {
                                 tr("Persistent session")
                             } else {
                                 tr("Unmarked session")
@@ -428,7 +483,7 @@ impl Palette {
                 }
             }
             Some(Page::Local) => {
-                for p in self.local.iter() {
+                for p in settings.disabled.shells(&self.local) {
                     let Some(exe) = p.command.first() else {
                         continue;
                     };
@@ -444,13 +499,21 @@ impl Palette {
                     ));
                 }
                 if self.folder.is_some() {
+                    if self.items.is_empty() {
+                        self.items.push(Item::new(
+                            tr("Enable a shell in Settings"),
+                            "",
+                            Some(Icon::FileShell),
+                            Some(Settings),
+                        ));
+                    }
                     return;
                 }
                 for (label, icon, action) in [
                     (tr("New profile…"), Icon::Plus, NewProfile),
                     (tr("Open folder…"), Icon::FolderOpen, OpenFolder(None)),
                     ("SSH", Icon::Globe, Show(Page::Ssh)),
-                    (tr("Serial"), Icon::Usb, Show(Page::Serial)),
+                    (tr("Local Serial"), Icon::Usb, Show(Page::Serial)),
                 ] {
                     self.items
                         .push(Item::new(label, "", Some(icon), Some(action)));
@@ -458,23 +521,32 @@ impl Palette {
             }
             Some(Page::Ssh) => {
                 self.items.push(Item::new(
-                    tr("Quick connect…"),
-                    "user@host:port",
+                    tr("Connect by address…"),
+                    "",
                     Some(Icon::Plus),
                     Some(Show(Page::QuickSsh)),
                 ));
-                for host in &self.hosts {
-                    if let Ok(profile) = profiles::ssh(host) {
-                        self.items.push(Item::new(
-                            host,
-                            "~/.ssh/config",
-                            Some(Icon::Globe),
-                            Some(StartSsh(profile)),
-                        ));
-                    }
+                for (index, host) in settings.disabled.hosts(&self.hosts) {
+                    self.items.push(Item::new(
+                        &host.spec.alias,
+                        &host.endpoint,
+                        Some(Icon::Globe),
+                        Some(StartSsh(index)),
+                    ));
                 }
             }
             Some(Page::Sessions) => {
+                for tab in tabs.iter().filter(|tab| tab.embedded()) {
+                    let mut item = Item::new(
+                        tab.label(),
+                        tr("Temporary · russh"),
+                        Some(Icon::Globe),
+                        Some(Select(tab.mark.name.clone())),
+                    )
+                    .group(tr("Running sessions"));
+                    item.host_pid = Some(tab.mark.pid);
+                    self.items.push(item);
+                }
                 for s in &self.sessions {
                     let (hint, action) = match s.status {
                         Status::Attached if tabs.iter().any(|t| t.mark.name == s.name) => {
@@ -485,7 +557,14 @@ impl Palette {
                         Status::Exited | Status::Unavailable => continue,
                     };
                     let profile = profile_name(&self.local, &s.command);
-                    let (label, detail) = if s.auto_remove
+                    let (label, detail) = if let Some(link) = serial::from_command(&s.command) {
+                        let current = tabs
+                            .iter()
+                            .find(|tab| tab.mark.name == s.name)
+                            .and_then(|tab| tab.serial.as_ref())
+                            .unwrap_or(&link);
+                        (serial::title(current), hint.to_owned())
+                    } else if s.auto_remove
                         && let Some(dir) = &s.cwd
                     {
                         let pid = s
@@ -558,7 +637,12 @@ impl Palette {
                         if let Some(badge) = &item.badge {
                             kit::badge(ui, t, badge, picked);
                         }
-                        let label = ui.text(&item.label).w_fill().truncate().text_size(FS_BODY);
+                        let ssh = matches!(item.action, Some(Action::StartSsh(_)));
+                        let label = ui
+                            .text(&item.label)
+                            .w(if ssh { Sizing::Fit } else { Sizing::FILL })
+                            .truncate()
+                            .text_size(FS_BODY);
                         let label = if item.mono {
                             label.font(CHROME_MONO)
                         } else {
@@ -585,7 +669,16 @@ impl Palette {
                             ui.text(&item.meta)
                                 .font(CHROME_MONO)
                                 .text_size(FS_CAPTION)
-                                .w(Sizing::Percent(0.5))
+                                .w(if ssh {
+                                    Sizing::FILL
+                                } else {
+                                    Sizing::Percent(0.5)
+                                })
+                                .text_align(if ssh {
+                                    cpui::Align::End
+                                } else {
+                                    cpui::Align::Start
+                                })
                                 .truncate()
                                 .text_color(if picked { white(0.72) } else { t.muted });
                         }
@@ -807,6 +900,9 @@ impl Palette {
                     ui.row().w_fill().pr(4.).items_center().children(|ui| {
                         let armed = picked && self.confirm_stop.is_some();
                         let hit = Self::row(ui, t, item, picked, armed);
+                        if page == Page::Ssh && !item.meta.is_empty() {
+                            ui.tooltip(&hit, format_args!("{}\n{}", item.label, item.meta));
+                        }
                         if picked && scroll {
                             ui.scroll_into_view(&hit);
                         }
@@ -820,11 +916,19 @@ impl Palette {
                                 ui,
                                 t,
                                 Icon::ChevronRight,
-                                tr("Open with profile…"),
+                                if entry.serial.is_some() {
+                                    tr("Configure port…")
+                                } else {
+                                    tr("Open with profile…")
+                                },
                                 "Tab",
                             ) || (picked && (tab || ctrl && enter))
                             {
-                                action = Some(Action::OpenWith(entry.directory.clone()));
+                                action = Some(if let Some(link) = &entry.serial {
+                                    Action::SerialRecipe(link.clone())
+                                } else {
+                                    Action::OpenWith(entry.directory.clone())
+                                });
                             }
                             if kit::chrome_button(
                                 ui,
@@ -881,7 +985,13 @@ impl Palette {
                         .text_color(t.muted);
                     hint(ui, "Enter", Some(Icon::ReturnKey), tr("Open"));
                     if history {
-                        hint(ui, "Tab", None, "Shell");
+                        let serial = self
+                            .visible
+                            .get(self.selected)
+                            .and_then(|&i| i.checked_sub(history_start))
+                            .and_then(|i| self.entries.get(i))
+                            .is_some_and(|entry| entry.serial.is_some());
+                        hint(ui, "Tab", None, if serial { tr("Serial") } else { "Shell" });
                         hint(ui, "Del", None, tr("Remove"));
                     } else if selected
                         .is_some_and(|item| item.host_pid.is_some() && item.action.is_some())
@@ -893,6 +1003,16 @@ impl Palette {
                     hint(ui, "Esc", Some(Icon::Close), tr("Cancel"));
                 }
                 ui.spacer();
+                if page == Page::Ssh {
+                    let shift = ui.input().shift;
+                    ui.text(if shift {
+                        tr("Temporary · russh")
+                    } else {
+                        "Shift · russh"
+                    })
+                    .text_size(FS_LABEL)
+                    .text_color(if shift { t.accent } else { t.muted });
+                }
                 if page.has_history() {
                     refresh |= kit::chrome_button(ui, t, Icon::Refresh, tr("Refresh"), "F5");
                     if !self.entries.is_empty() {
@@ -922,9 +1042,13 @@ impl Palette {
         action
     }
 
-    fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens) {
+    fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens, catalog: &serial::Catalog) {
         let s = &mut self.serial;
         field(ui, t, tr("Device"), |ui| {
+            if self.live_serial.is_some() {
+                ui.text(&s.port).text_color(t.text);
+                return;
+            }
             kit::editors(ui, |ui| {
                 ui.text_input(&mut s.port).w_fill().placeholder("COM1");
                 if !self.ports.is_empty() {
@@ -939,18 +1063,25 @@ impl Palette {
                 }
             })
         });
-        field(ui, t, tr("Mode"), |ui| {
-            kit::select(
-                ui,
-                &mut s.mode,
-                &[
-                    (Mode::Terminal, "Terminal"),
-                    (Mode::Log, tr("Log · security log")),
-                    (Mode::At, tr("AT · commands")),
-                ],
-                Sizing::FILL,
-            );
+        field(ui, t, tr("Serial profile"), |ui| {
+            let mut index = catalog
+                .matching(s, &self.serial_choice)
+                .unwrap_or(usize::MAX);
+            if kit::editors(ui, |ui| {
+                ui.combobox(&mut index, &catalog.0)
+                    .placeholder(tr("Custom"))
+                    .w_fill()
+                    .changed()
+            }) {
+                let preset = &catalog.0[index].1;
+                self.serial_choice.clone_from(&preset.choice);
+                *s = preset.on(std::mem::take(&mut s.port));
+            }
         });
+        Self::serial_fields(ui, t, s);
+    }
+
+    pub(super) fn serial_fields(ui: &mut Ui<'_>, t: &Tokens, s: &mut serial::Settings) {
         field(ui, t, tr("Baud rate"), |ui| {
             kit::editors(ui, |ui| {
                 ui.number_input(&mut s.baud, 1..=u32::MAX).no_steppers();
@@ -987,7 +1118,56 @@ impl Palette {
                 Sizing::FILL,
             );
         });
-        ui.text(tr("After Ctrl+A press R to reconnect, B to change the baud rate, N to switch the AT line ending, Q to quit"))
+        field(ui, t, tr("Display"), |ui| {
+            let mut vt = s.mode.vt;
+            if kit::select(
+                ui,
+                &mut vt,
+                &[(true, tr("VT terminal")), (false, tr("Plain text"))],
+                Sizing::FILL,
+            ) {
+                s.mode = if vt {
+                    serial::Mode::TERM
+                } else {
+                    serial::Mode::LOG
+                };
+            }
+        });
+        if !s.mode.vt {
+            field(ui, t, tr("Input / Enter"), |ui| {
+                kit::select(
+                    ui,
+                    &mut s.mode.input,
+                    &[
+                        (Input::Direct, tr("Direct")),
+                        (Input::Echo, tr("Local echo")),
+                        (Input::Line, tr("Line editing")),
+                    ],
+                    Sizing::FILL,
+                );
+                kit::select(
+                    ui,
+                    &mut s.mode.enter,
+                    &[(Enter::Cr, "CR"), (Enter::Lf, "LF"), (Enter::CrLf, "CRLF")],
+                    90.,
+                );
+            });
+            field(ui, t, tr("Output newline"), |ui| {
+                let options = [
+                    Newline::Keep,
+                    Newline::CrInLf,
+                    Newline::LfInCr,
+                    Newline::CrLf,
+                    Newline::Lf,
+                    Newline::Cr,
+                    Newline::Strip,
+                ]
+                .map(|n| (n, serial::newline(n)));
+                kit::select(ui, &mut s.mode.newline, &options, Sizing::FILL);
+            });
+        }
+        ui.text(serial::description(s.mode))
+            .w_fill()
             .text_size(FS_CAPTION)
             .text_color(t.muted);
     }
@@ -998,6 +1178,7 @@ impl Palette {
         t: &Tokens,
         page: Page,
         current: Option<&Tab>,
+        catalog: &serial::Catalog,
     ) -> io::Result<Option<Action>> {
         let mut action = None;
         let (mut primary, mut secondary, mut danger, mut cancel) = (false, false, false, false);
@@ -1008,7 +1189,9 @@ impl Palette {
             .gap(12.)
             .children(|ui| match page {
                 Page::QuickSsh => {
-                    ui.text(tr("Windows OpenSSH handles host key verification and login."))
+                    kit::select(ui,&mut self.embedded,&[(false,tr("Local OpenSSH")),(true,tr("Temporary · russh"))],Sizing::FILL);
+                    ui.text(if self.embedded {tr("Built-in SSH is temporary and cannot detach.")} else {tr("ReConsole runs OpenSSH on this PC. The remote host only needs an SSH server.")})
+                        .w_fill()
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                     primary = kit::editors(ui, |ui| {
@@ -1019,7 +1202,12 @@ impl Palette {
                             .submitted()
                     });
                 }
-                Page::Serial => self.serial(ui, t),
+                Page::Serial => {
+                    let available=ui.window_size().1-168.;
+                    if available<375.*ui.theme().text_scale.max(1.) {
+                        ui.scroll().w_fill().h(available).children(|ui|ui.column().w_fill().gap(10.).pr(8.).children(|ui|self.serial(ui,t,catalog)));
+                    }else{self.serial(ui,t,catalog);}
+                }
                 Page::Details | Page::Terminate => {
                     let Some(tab) = current else {
                         ui.text(tr("The session was disconnected")).text_color(t.muted);
@@ -1032,6 +1220,15 @@ impl Palette {
                         .font_weight(WEIGHT_TITLE)
                         .truncate()
                         .text_color(t.text);
+                    if let Some(client) = tab.pane.ssh() {
+                        ui.text(&client.endpoint).w_fill().truncate().mono().text_color(t.muted);
+                        ui.text(tr("Built-in SSH is temporary and cannot detach.")).w_fill().text_size(FS_LABEL).text_color(t.warn);
+                        if page==Page::Details && kit::button(ui,t,tr("Port forwarding"),ButtonKind::Link,0.,Some(Icon::ArrowLeftRight),false){
+                            action=Some(Action::Forwards(mark.name.clone()));
+                        }
+                        if page==Page::Terminate {ui.text(tr("Disconnecting closes all forwards.")).text_color(t.muted);}
+                        return;
+                    }
                     ui.text(format_args!("{}   /   PID {}", mark.name, mark.pid))
                         .font(CHROME_MONO)
                         .text_size(FS_LABEL)
@@ -1053,7 +1250,10 @@ impl Palette {
                     }
                 }
                 Page::CloseWindow => {
-                    ui.text(tr("Persistent sessions will keep running. End unmarked sessions or keep them all in the background?"))
+                    if self.has_embedded {
+                        ui.text(tr("Built-in SSH connections and their forwards will close. Only ReConsole sessions can stay in the background.")).w_fill().text_size(FS_BODY).text_color(t.warn);
+                    }
+                    ui.text(if self.has_embedded {tr("End unmarked ReConsole sessions or keep them running?")}else{tr("Persistent sessions will keep running. End unmarked sessions or keep them all in the background?")})
                         .w_fill()
                         .text_size(FS_BODY)
                         .line_height(20.)
@@ -1079,7 +1279,11 @@ impl Palette {
                 primary = kit::button(
                     ui,
                     t,
-                    tr("Connect the port"),
+                    if self.live_serial.is_some() {
+                        tr("Apply")
+                    } else {
+                        tr("Connect the port")
+                    },
                     ButtonKind::Primary,
                     88.,
                     None,
@@ -1089,8 +1293,46 @@ impl Palette {
             Page::Details | Page::Terminate if current.is_none() => {
                 cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
             }
+            Page::Details if current.is_some_and(Tab::embedded) => {
+                secondary = kit::button(
+                    ui,
+                    t,
+                    tr("Disconnect…"),
+                    ButtonKind::Danger,
+                    0.,
+                    None,
+                    false,
+                );
+                cancel = kit::button(ui, t, tr("Done"), ButtonKind::Primary, 80., None, false);
+            }
+            Page::Terminate if current.is_some_and(Tab::embedded) => {
+                cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 80., None, false);
+                danger = kit::button(
+                    ui,
+                    t,
+                    tr("Disconnect"),
+                    ButtonKind::DangerFill,
+                    90.,
+                    None,
+                    false,
+                );
+            }
             Page::Details => {
-                if kit::button(
+                if let Some(tab) = current
+                    && tab.serial.is_some()
+                {
+                    if kit::button(
+                        ui,
+                        t,
+                        tr("Configure port…"),
+                        ButtonKind::Link,
+                        0.,
+                        Some(Icon::Usb),
+                        false,
+                    ) {
+                        action = Some(Action::SerialEdit(tab.mark.name.clone()));
+                    }
+                } else if kit::button(
                     ui,
                     t,
                     tr("Copy name"),
@@ -1112,7 +1354,9 @@ impl Palette {
                 primary = kit::button(
                     ui,
                     t,
-                    if window {
+                    if window && self.has_embedded {
+                        tr("Keep hosted sessions")
+                    } else if window {
                         tr("Detach all")
                     } else {
                         tr("Detach")
@@ -1140,15 +1384,22 @@ impl Palette {
         });
         match page {
             Page::QuickSsh if primary => {
-                action = Some(Action::StartSsh(profiles::ssh(&self.query)?));
+                action = Some(if self.embedded {
+                    Action::Embedded(Box::new(profiles::embedded_host(&self.query, &self.hosts)?))
+                } else if let Some(host) = self
+                    .hosts
+                    .iter()
+                    .find(|h| !h.imported && h.spec.alias.eq_ignore_ascii_case(self.query.trim()))
+                {
+                    Action::OpenSsh(host.openssh()?)
+                } else {
+                    Action::OpenSsh(profiles::ssh(&self.query)?)
+                });
             }
             Page::Serial if primary => {
-                let command = serial::command(&self.serial)?;
-                action = Some(Action::ConnectSerial(Profile {
-                    name: format!("{} · {:?}", self.serial.port, self.serial.mode),
-                    command,
-                    cwd: None,
-                }));
+                self.serial.port.make_ascii_uppercase();
+                self.serial.validate()?;
+                action = Some(Action::ConnectSerial);
             }
             Page::Details if secondary => action = Some(Action::Show(Page::Terminate)),
             Page::Details | Page::Terminate if primary => {
@@ -1188,7 +1439,7 @@ impl Palette {
                     .zip(tabs)
                     .any(|(item, tab)| item.label != tab.label()))
         {
-            self.populate(tabs, &settings.keybindings);
+            self.populate(tabs, settings);
         }
         let t = settings.skin.tokens();
         let (w, _) = ui.window_size();
@@ -1200,14 +1451,17 @@ impl Palette {
         };
         let mut action = None;
         let mut dismiss = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
-        if dismiss && self.confirm_stop.take().is_some() {
+        if dismiss && page == Page::Forwards && self.forwards.cancel_remove() {
+            dismiss = false;
+            self.focus_search = true;
+        } else if dismiss && self.confirm_stop.take().is_some() {
             dismiss = false;
             self.focus_search = true;
         } else if dismiss && let Some((parent, query, selected)) = self.parent.take() {
             self.begin(parent);
             self.query = query;
             self.selected = selected;
-            self.populate(tabs, &settings.keybindings);
+            self.populate(tabs, settings);
             ui.request_repaint();
             return None;
         } else if dismiss && self.confirm_clear {
@@ -1246,15 +1500,30 @@ impl Palette {
             .shadow(20., 8., t.shadow)
             .children(|ui| {
                 if dialog {
-                    kit::dialog_header(ui, &t, page.title(), None);
+                    let title = match page {
+                        Page::QuickSsh if self.embedded => tr("Built-in SSH · temporary"),
+                        Page::Serial if self.live_serial.is_some() => tr("Serial link settings"),
+                        _ => page.title(),
+                    };
+                    kit::dialog_header(ui, &t, title, None);
                     let target = tabs.iter().find(|tab| tab.mark.name == self.target);
-                    match self.dialog(ui, &t, page, target) {
+                    match self.dialog(ui, &t, page, target, &settings.serials) {
                         Ok(Some(a)) => action = Some(a),
                         Ok(None) => {}
                         Err(e) => {
                             self.error = e.to_string();
                             ui.request_repaint();
                         }
+                    }
+                } else if page == Page::Forwards {
+                    if let Some(client) = tabs
+                        .iter()
+                        .find(|tab| tab.mark.name == self.target)
+                        .and_then(|tab| tab.pane.ssh())
+                    {
+                        action = ui.key(page, |ui| self.forward_list(ui, &t, client));
+                    } else {
+                        dismiss = true;
                     }
                 } else {
                     action = ui.key(page, |ui| self.list(ui, &t, page, tabs));
@@ -1302,8 +1571,53 @@ mod tests {
     }
 
     #[test]
+    fn hidden_shells_and_ssh_sources_keep_their_identity_after_filtering() {
+        let mut settings = Settings::default();
+        let mut palette = Palette::default();
+        palette.local = [
+            profiles::custom("cmd", "cmd.exe").unwrap(),
+            profiles::custom("tools", "cmd.exe /d").unwrap(),
+        ]
+        .into();
+        settings.disabled.shells.insert("cmd".into());
+        let host = crate::ssh::Host {
+            alias: "router".into(),
+            hostname: "example.net".into(),
+            ..Default::default()
+        };
+        palette.hosts = vec![
+            profiles::SshHost::new(host.clone(), false),
+            profiles::SshHost::new(host, true),
+        ];
+        settings.disabled.ssh.insert("router".into());
+        let mut loaded: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(loaded.default_shell(&palette.local).unwrap().name, "tools");
+        palette.show_folder("D:/work".into(), &[], &loaded);
+        assert_eq!(palette.items.len(), 1);
+        assert_eq!(palette.items[0].label, "tools");
+        loaded.disabled.shells.insert("tools".into());
+        assert!(loaded.default_shell(&palette.local).is_none());
+        palette.show(Page::Ssh, &[], &loaded);
+        assert_eq!(palette.items.len(), 2);
+        assert!(matches!(palette.items[1].action, Some(Action::StartSsh(1))));
+        loaded.disabled.ssh.clear();
+        loaded.disabled.openssh.insert("router".into());
+        palette.populate(&[], &loaded);
+        assert_eq!(palette.items.len(), 2);
+        assert!(matches!(palette.items[1].action, Some(Action::StartSsh(0))));
+        loaded.disabled.ssh.insert("router".into());
+        palette.populate(&[], &loaded);
+        assert_eq!(palette.items.len(), 1);
+        assert!(matches!(
+            palette.items[0].action,
+            Some(Action::Show(Page::QuickSsh))
+        ));
+    }
+
+    #[test]
     fn only_running_hosts_and_replayable_history_are_listed() {
-        let keys = Keymap::default();
+        let settings = Settings::default();
         let mut palette = Palette::default();
         for (name, status) in [
             ("closed", Status::Exited),
@@ -1324,12 +1638,13 @@ mod tests {
         }
         palette.entries = Arc::from([Entry {
             id: "saved".into(),
+            serial: None,
             directory: "work".into(),
             profile: "cmd".into(),
             command: "cmd /d".into(),
         }]);
         palette.begin(Page::Sessions);
-        palette.populate(&[], &keys);
+        palette.populate(&[], &settings);
         assert_eq!(palette.items.len(), 3);
         assert_eq!(palette.items[0].label, "busy");
         assert!(palette.items[0].action.is_none());
@@ -1343,7 +1658,7 @@ mod tests {
         palette.navigate(false, true);
         assert_eq!(palette.selected, 1);
         palette.begin(Page::Recent);
-        palette.populate(&[], &keys);
+        palette.populate(&[], &settings);
         assert_eq!(palette.items.len(), 1);
         assert!(matches!(&palette.items[0].action, Some(Action::Replay(id)) if id == "saved"));
         assert!(palette.items[0].search.contains("cmd /d"));

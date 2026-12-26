@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The CPUI terminal pane, text selection, input, scrollback and taskbar code
 are adapted from ConView (e7dc9dd). This independent distribution does not
-require ConView. TTerm's terminal color schemes, Windows profile and interaction conventions
+require ConView. TTerm's terminal color schemes, Windows profiles, SSH and serial interaction conventions
 are used under the MIT license; see LICENSE-TTerm.
 TTerm source: https://github.com/rede97/tterm
 

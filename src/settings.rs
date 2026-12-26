@@ -2,13 +2,14 @@
 use crate::{
     i18n::Lang,
     keymap::Keymap,
-    profiles::Profile,
+    profiles::{Profile, SshHost},
     schemes::{self, Colors, Scheme},
     serial,
     ui::theme::{FS_BODY, Skin},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File},
     io::{self, ErrorKind, Write},
@@ -52,6 +53,31 @@ pub enum ImeMode {
     Native,
 }
 
+/// Visibility is a local UI preference, not a change to the shared catalog.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Disabled {
+    pub shells: BTreeSet<String>,
+    pub ssh: BTreeSet<String>,
+    pub openssh: BTreeSet<String>,
+}
+
+impl Disabled {
+    pub fn shells<'a>(&'a self, all: &'a [Profile]) -> impl Iterator<Item = &'a Profile> + Clone {
+        all.iter().filter(|p| !self.shells.contains(&p.name))
+    }
+
+    pub fn hosts<'a>(
+        &'a self,
+        all: &'a [SshHost],
+    ) -> impl Iterator<Item = (usize, &'a SshHost)> + Clone {
+        all.iter().enumerate().filter(|(_, h)| {
+            let hidden = if h.imported { &self.openssh } else { &self.ssh };
+            !hidden.contains(&h.spec.alias)
+        })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -70,9 +96,16 @@ pub struct Settings {
     pub ime: ImeMode,
     pub restore: bool,
     pub inline_tab_confirm: bool,
+    // Read legacy custom shells once. The live snapshot belongs to ReConsole.
+    #[serde(skip_serializing)]
     pub profiles: Vec<Profile>,
     pub default_profile: String,
-    pub serial: serial::Settings,
+    pub disabled: Disabled,
+    pub serial_profile: serial::Choice,
+    #[serde(skip)]
+    pub serials: serial::Catalog,
+    #[serde(rename = "serial", skip_serializing)]
+    pub legacy_serial: Option<serial::Settings>,
     pub keybindings: Keymap,
 }
 
@@ -93,13 +126,29 @@ impl Default for Settings {
             inline_tab_confirm: false,
             profiles: Vec::new(),
             default_profile: String::new(),
-            serial: serial::Settings::default(),
+            disabled: Default::default(),
+            serial_profile: Default::default(),
+            serials: serial::Catalog::new(&[]),
+            legacy_serial: None,
             keybindings: Keymap::default(),
         }
     }
 }
 
 impl Settings {
+    pub fn default_shell<'a>(&self, local: &'a [Profile]) -> Option<&'a Profile> {
+        let enabled = |p: &&Profile| !self.disabled.shells.contains(&p.name);
+        local
+            .iter()
+            .find(|p| p.name == self.default_profile && enabled(p))
+            .or_else(|| local.iter().find(enabled))
+    }
+
+    pub fn replace_profiles(&mut self, profiles: Vec<Profile>) {
+        self.serials = serial::Catalog::new(&profiles);
+        self.profiles = profiles;
+    }
+
     pub fn colors(&self) -> Colors {
         schemes::resolve(&self.color_scheme, &self.custom_schemes, self.skin)
     }
@@ -190,6 +239,10 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 impl Store {
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn open(instance: &str, restore: bool) -> io::Result<Self> {
         let dir = PathBuf::from(
             env::var_os("LOCALAPPDATA")

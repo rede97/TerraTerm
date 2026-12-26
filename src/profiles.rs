@@ -13,9 +13,10 @@ use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 mod openssh;
+pub mod shared;
 mod wt;
 
-pub use openssh::{ssh, ssh_hosts};
+pub use openssh::{SshHost, embedded_host, ssh, ssh_hosts};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Profile {
@@ -29,7 +30,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, crate::i18n::tr(message))
 }
 
-fn system_directory() -> io::Result<PathBuf> {
+pub(crate) fn system_directory() -> io::Result<PathBuf> {
     let mut dir = [0u16; 260];
     // SAFETY: the size passed is the capacity in UTF-16 code units.
     let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
@@ -43,12 +44,12 @@ fn system_directory() -> io::Result<PathBuf> {
 }
 
 // Don't probe UNC shares or device namespaces while enumerating profiles.
-fn local_path(path: &Path) -> bool {
+pub(crate) fn local_path(path: &Path) -> bool {
     path.is_absolute()
         && matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
 }
 
-fn directory_var(key: &str) -> Option<PathBuf> {
+pub(crate) fn directory_var(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .map(PathBuf::from)
         .filter(|p| local_path(p))
@@ -239,6 +240,9 @@ pub fn local(custom: &[Profile]) -> Vec<Profile> {
     profiles.push(shell("Command Prompt", system.join("cmd.exe")));
     let mut names = HashSet::new();
     for p in custom {
+        if crate::serial::from_command(&p.command).is_some() {
+            continue;
+        }
         let name = p.name.trim();
         if !name.is_empty()
             && !name.contains(char::is_control)

@@ -7,6 +7,7 @@ mod kit;
 mod palette;
 pub(crate) mod pane;
 mod settings;
+mod ssh;
 pub(crate) mod theme;
 
 use crate::settings::Bookmark;
@@ -19,10 +20,15 @@ struct Tab {
     mark: Bookmark,
     pane: Pane,
     resident: bool,
+    serial: Option<crate::serial::Settings>,
     unread: bool,
 }
 
 impl Tab {
+    fn embedded(&self) -> bool {
+        self.pane.ssh().is_some()
+    }
+
     fn label(&self) -> &str {
         self.pane.title().unwrap_or(&self.mark.label)
     }

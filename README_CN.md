@@ -11,12 +11,12 @@
 TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 绘制，终端进程由 [ReConsole](https://github.com/rede97/ReConsole) 独立托管。你可以在一个标签跑构建，在另一个标签看日志，关掉窗口后再连回原来的进程。
 
 - **本地终端**：发现已安装的 PowerShell、WSL、Git Bash 等 Shell，读取 Windows Terminal 配置，也可以把自定义命令与任意工作目录组合使用。
-- **远程与设备**：通过 Windows OpenSSH 连接 `~/.ssh/config` 中的主机，或直接输入地址。串口支持终端、日志和 AT 指令模式。
+- **远程与设备**：使用本机 OpenSSH 或内建 russh 连接主机。串口支持 Term、Log 和 AT 模式。
 - **界面与输入**：提供中英文界面、Cursor Mono 和 VS Code Dark 两套主题，支持字体回退顺序、实时预览和中文输入法候选窗定位。
 
 ## 快速开始
 
-下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装程序仅为当前用户安装，已包含串口助手和持久版 `OpenConsole.exe`，无需另装 ReConsole 或 `conpty.dll`。
+下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装程序仅为当前用户安装，已包含持久版 `OpenConsole.exe`，无需另装 ReConsole 或 `conpty.dll`。
 
 升级或卸载前请先结束仍在运行的会话，包括已分离的后台会话。卸载会保留设置和会话数据。
 
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**。从 `%LOCALAPPDATA%\Programs\TerraTerm` 复制 `OpenConsole.exe` 和 `LICENSE-Microsoft-Terminal` 到 `target\debug\`，与 `terraterm.exe`、`terraterm-serial.exe` 同目录。也可参照 [Windows 工作流](.github/workflows/windows.yml) 从源码构建持久宿主。不要使用 Windows 系统自带的同名文件，也不要替换系统文件。
+当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK 和宿主。Cargo **不会构建终端宿主**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe`，将它与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。串口由该宿主直接管理。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -39,9 +39,23 @@ Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**�
 
 </details>
 
-首次启动默认打开命令提示符。点顶栏 `+` 新建默认终端，点旁边的下拉箭头选择其他 Shell、SSH 或串口。按 `Ctrl+,` 可以修改默认终端。
+首次启动默认打开命令提示符。点顶栏 `+` 新建默认终端，点旁边的下拉箭头选择本地 Shell、本地 OpenSSH 或本地串口。三类终端都由本机 ReConsole 托管，远端只需提供 SSH 服务。主机别名旁显示本地 SSH 配置中的 `用户@地址:端口`，连接时仍将别名交给 OpenSSH 解析。按 `Ctrl+,` 可以修改默认终端。
+
+## SSH 与串口
+
+在**设置 → SSH** 中管理自己的主机、私钥路径和端口转发，或直接编辑 `%LOCALAPPDATA%\TerraTerm\ssh.json` 后刷新。只读的 OpenSSH 主机可以复制为自己的配置。TerraTerm 不改写 `~/.ssh/config`，也不保存密码。默认由本机 OpenSSH 连接；按住 **Shift** 选择主机改用内建 russh。首次连接请核对主机指纹。内建连接不能常驻或分离。需要 ProxyJump 等高级配置时请用 OpenSSH。
+
+在 russh 标签中按 `Ctrl+Shift+L`、点击搜索左侧的双向箭头或点击标签数字打开转发面板。`Tab` 切换本地与远程。输入 `8080:127.0.0.1:80`（可简写为 `8080:80`），按 `Enter` 添加。留空时用 ↑ / ↓ 选择规则，连按两次 `Del` 移除，`Esc` 取消。修改仅对当前连接生效。
+
+在**设置 → 串口**选择默认配置，点击新建标签菜单中列出的 COM 口即可连接。默认配置不绑定设备。「配置串口…」可以手动输入设备或临时改参数，不会改写默认选择。
+
+**Term** 适用于 Linux、U-Boot 和全屏程序。VT 终端接管输入、回车和输出，串口层不额外回显或改写换行，由 OpenConsole 解析 VT 并维护屏幕。只有选择「纯文本」才可自定义输入、回车和输出换行。**Log** 把单独的 LF 补为 CRLF；**AT** 逐行编辑并回显，回车发送 CRLF。两种显示方式都可调整波特率、帧格式和流控。右键标签选择「配置串口…」可在线调整。重连恢复运行中的屏幕；启动历史只复用初始参数，不重放设备数据。
 
 ## 工作目录和终端配置
+
+自定义 Shell 和串口配置保存在 ReConsole。同一主机、用户和命名空间下的客户端共用这些模板。首次启动会迁移本地 Shell 配置；同名异内容时加编号，不覆盖。每次启动都是独立会话。自动发现的终端、默认选择和 SSH 列表不共享。
+
+在「设置 → 配置」或「设置 → SSH」关闭某一项的开关，可从本客户端的下拉菜单和命令面板隐藏它。重新启用即可恢复，不删除模板、历史或会话。默认 Shell 被禁用时，`+` 使用第一个启用项；全部禁用时打开配置页。
 
 在新建标签的下拉菜单中点「新建配置…」，或进入「设置 → 配置」，两处使用同一个编辑器。只需填写名称和命令，例如名称和命令都填 `omp`。工作目录在启动时选择，不保存在自定义配置中。也可以先复制自动发现的配置再编辑。
 
@@ -53,11 +67,11 @@ Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**�
 
 选择历史记录会在原目录用原命令**新开实例**。点 `>` 或按 `Tab` 在同一目录换用其他 Shell，`Esc` 返回原列表。点 `×` 或按 `Del` 移除一条记录，按 `Ctrl+Shift+Delete` 后按 `Enter` 确认清空。`F5` 刷新列表。移除历史不会停止进程。旧版 TerraTerm 自动命名的注册在确认退出后才回收。
 
-相同初始目录和完整命令参数只保留一项。编辑配置不会改写历史命令。启动历史与常驻状态相互独立：`-- PROGRAM`、未保存配置的试运行、SSH 和串口连接不更新此列表。Windows 任务栏跳转列表使用 `--recent ID`，不传递命令行。旧版 TerraTerm 历史文件保留原样，不自动导入。
+历史按完整命令参数和初始目录，或串口参数和 COM 设备去重，不以配置名区分。重命名、修改或删除模板不影响已有历史。串口历史按 `Tab` 可调整参数再启动。`-- PROGRAM`、未保存配置的试运行和 SSH 不写入历史。Windows 任务栏跳转列表使用 `--recent ID`，不传递命令行。
 
 ## 会话与标签
 
-所有新终端都使用 ReConsole，默认未标记。点击**标签数字**设为常驻，方框会变成左上带白色太阳的灰蓝色地球。再点一次取消常驻。切换状态不会重启进程或改变启动历史。
+除内建 russh 外，新终端由 ReConsole 托管，默认未标记。点击**标签数字**设为常驻，方框会变成左上带白色太阳的灰蓝色地球。再点一次取消常驻。切换状态不会重启进程或改变启动历史。
 
 在命令提示符里执行 `set TERRA_DEMO=hello`，点数字设为常驻，关闭**窗口**，再打开 TerraTerm，执行 `echo %TERRA_DEMO%`。如果看到 `hello`，就连回了刚才的进程。
 
@@ -96,6 +110,8 @@ Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**�
 
 在「设置 → 快捷键」中搜索命令，点击对应的按键后录入新组合，按 `Enter` 保存或 `Esc` 取消。按 `Backspace` 或 `Delete` 清空绑定。保存后立即生效。
 
+在终端内，**右键**有选区时复制并取消选中，无选区时粘贴系统剪贴板；`Shift + 右键` 打开菜单。**中键默认关闭**。在「设置 → 快捷键」搜索「鼠标」，可为中键、右键及各自搭配 `Shift`、`Ctrl` 或 `Alt` 的操作分别选择行为。选择「粘贴上次选中内容（Linux）」后，同一窗口中的标签共享最近一次选中的文本，不会覆盖系统剪贴板。Vim、tmux 等程序启用鼠标上报时，普通点击交给程序，按住 `Shift` 可使用本地操作。
+
 | 默认快捷键 | 操作 |
 | --- | --- |
 | `Ctrl+Shift+P` | 打开命令面板 |
@@ -105,6 +121,7 @@ Cargo 会下载固定版本的 ReConsole SDK，但**不会构建终端宿主**�
 | `Ctrl+Shift+R` | 运行中的会话和启动历史 |
 | `Ctrl+Shift+H` | 最近启动 |
 | `Ctrl+Shift+F` | 查找终端内容 |
+| `Ctrl+Shift+L` | 当前内建 russh 连接的端口转发 |
 | `Ctrl+W` / `Ctrl+]` | 选择终止或分离 / 直接分离 |
 | `Ctrl+,` | 打开独立设置窗口 |
 | `F11` / `Shift+F11` | 全屏 / 禅模式 |

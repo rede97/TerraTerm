@@ -79,14 +79,6 @@ impl Hit {
     }
 }
 
-fn click_key(input: &cpui::Input) -> ClickKey {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
-    // CPUI exposes Ctrl and Shift on pointer events, but Alt only on key events.
-    // SAFETY: read the UI thread's key state for this input frame.
-    let alt = unsafe { GetKeyState(i32::from(VK_MENU)) < 0 };
-    ClickKey::new(input.command, alt, input.shift)
-}
-
 struct CloseTip<'a>(&'a Keymap);
 
 impl std::fmt::Display for CloseTip<'_> {
@@ -197,6 +189,9 @@ impl Chrome {
     ) -> Option<Action> {
         self.confirming = None;
         let mark = &tabs[i].mark;
+        if tabs[i].embedded() && choice != Some(TabClick::Abort) {
+            return Some(Action::CloseTab(mark.name.clone()));
+        }
         match choice {
             Some(TabClick::Abort) => Some(Action::Stop(StopTarget::Tab(mark.clone()))),
             Some(TabClick::Detach) => Some(Action::Detach(mark.name.clone())),
@@ -266,11 +261,13 @@ impl Chrome {
                     Hit::Badge(_) | Hit::Close(_) | Hit::Choice(..) => {
                         self.button_press = Some((
                             target,
-                            target.choice(
-                                click_key(input),
-                                &settings.keybindings,
-                                tabs[i].resident,
-                            ),
+                            target
+                                .choice(
+                                    ClickKey::current(input),
+                                    &settings.keybindings,
+                                    tabs[i].resident,
+                                )
+                                .filter(|c| !tabs[i].embedded() || *c != TabClick::Detach),
                         ));
                     }
                     Hit::Body(_) => {
@@ -315,7 +312,24 @@ impl Chrome {
         if let Some((pressed, choice)) = self.button_press {
             return if pressed == target { choice } else { None };
         }
-        let choice = target.choice(click_key(ui.input()), keys, tabs[target.index()].resident);
+        let choice = target.choice(
+            ClickKey::current(ui.input()),
+            keys,
+            tabs[target.index()].resident,
+        );
+        if tabs[target.index()].embedded() && !self.captured() {
+            if matches!(target, Hit::Badge(_) | Hit::Body(_)) {
+                ui.tooltip(
+                    surface,
+                    tr("Temporary russh · click the number for port forwarding"),
+                );
+                return None;
+            }
+            if choice != Some(TabClick::Abort) {
+                ui.tooltip(surface, tr("Disconnect…"));
+                return None;
+            }
+        }
         if !self.captured() {
             match (target, choice) {
                 (_, Some(TabClick::Abort)) => ui.tooltip(surface, tr("Abort · End the process")),
@@ -366,7 +380,14 @@ impl Chrome {
     ) -> Option<Action> {
         let skin = settings.skin;
         let t = skin.tokens();
-        let space = strip_space(ui.window_size().0);
+        let space = strip_space(
+            ui.window_size().0
+                - if tabs[active].embedded() {
+                    COMPACT_W
+                } else {
+                    0.
+                },
+        );
         let gap = if skin == Skin::Cursor { TAB_GAP } else { 0. };
         // TTerm uses equal boxes: scale the label budget, never measure individual titles.
         let preferred = TAB_CHROME + (TAB_W_MAX - TAB_CHROME) * ui.theme().text_scale.max(1.);
@@ -399,7 +420,9 @@ impl Chrome {
                     .and_then(|hit| self.preview(ui, &surface, tabs, &settings.keybindings, hit));
                 let abort_held = enabled
                     && !self.captured()
-                    && settings.keybindings.tab_click(click_key(ui.input()))
+                    && settings
+                        .keybindings
+                        .tab_click(ClickKey::current(ui.input()))
                         == Some(TabClick::Abort);
                 let lifting = moving && !self.strip.outside();
                 // Paint the carried block last. Sliding neighbours never displace
@@ -664,6 +687,17 @@ impl Chrome {
                 }
             }
             ui.row().w_fill().h(BAR_H).children(|_| {});
+            if active.is_some_and(|i| tabs[i].embedded())
+                && kit::chrome_button(
+                    ui,
+                    t,
+                    Icon::ArrowLeftRight,
+                    Command::Forwards.label(),
+                    keys.label(Command::Forwards),
+                )
+            {
+                action = Some(Action::Forwards(String::new()));
+            }
             if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
                 action = Some(Action::Find);
             }

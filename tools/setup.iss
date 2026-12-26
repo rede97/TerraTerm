@@ -28,11 +28,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#Payload}\terraterm.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Payload}\terraterm-serial.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\LICENSE*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\terraterm-serial.exe"
 
 [Icons]
 Name: "{userprograms}\TerraTerm"; Filename: "{app}\terraterm.exe"; WorkingDir: "{%USERPROFILE}"; AppUserModelID: "ReConsole.TerraTerm"

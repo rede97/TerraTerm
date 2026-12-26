@@ -82,10 +82,12 @@ pub enum Job {
     Replay(String, Size),
     Join(String, Option<Bookmark>, Size),
     Sessions,
-    Local(Vec<Profile>),
+    Local,
     History(Change),
-    Ssh,
+    Ssh(PathBuf),
     Ports,
+    Serial(serial::Settings, usize, Size),
+    ConfigureSerial(Bookmark, serial::Settings),
     Terminate(StopTarget),
 }
 
@@ -95,12 +97,14 @@ pub enum Event {
         view: View,
         size: Size,
         resident: bool,
+        serial: Option<serial::Settings>,
         refresh_recent: bool,
     },
     Recent(Arc<[Entry]>),
     Sessions(Vec<SessionInfo>),
-    Local(Arc<[Profile]>),
-    Ssh(Vec<String>),
+    Local(Vec<Profile>, Arc<[Profile]>),
+    Ssh(Vec<profiles::SshHost>, Option<String>),
+    SerialChanged(Bookmark, serial::Settings),
     Ports(Vec<String>),
     Stopping(StopTarget),
 }
@@ -133,11 +137,28 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
     let (session, restored, label, size) = match job {
         Job::History(edit) => return history.update(runtime, edit).map(Event::Recent),
         Job::Sessions => return runtime.sessions().map(Event::Sessions),
-        Job::Local(custom) => {
+        Job::Local => {
+            let custom = profiles::shared::load(runtime)?;
             history.local = profiles::local(&custom).into();
-            return Ok(Event::Local(history.local.clone()));
+            return Ok(Event::Local(custom, history.local.clone()));
         }
-        Job::Ssh => return Ok(Event::Ssh(profiles::ssh_hosts())),
+        Job::Ssh(path) => {
+            let (hosts, error) = crate::ssh::catalog(&path);
+            return Ok(Event::Ssh(hosts, error));
+        }
+        Job::Serial(settings, budget, size) => {
+            refresh_recent = true;
+            (runtime.launch_serial(&settings, budget)?, None, None, size)
+        }
+        Job::ConfigureSerial(mark, settings) => {
+            let session = runtime.get(&mark.name)?;
+            let info = session.info()?;
+            if info.status != Status::Attached || info.host.is_none_or(|h| h.pid != mark.pid) {
+                return Err(io::Error::other(tr("The session was disconnected")));
+            }
+            session.configure_serial(&settings)?;
+            return Ok(Event::SerialChanged(mark, session.serial_settings()?));
+        }
         Job::Ports => return serial::ports().map(Event::Ports),
         Job::Terminate(target) => {
             let session = runtime.get(target.name())?;
@@ -195,16 +216,29 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             tr("The session identity changed")
         )));
     }
-    let label = restored.map(|m| m.label).or(label).unwrap_or_else(|| {
-        if info.auto_remove
-            && let Some(dir) = &info.cwd
-        {
-            let profile = recent::profile_name(&history.local, &info.command);
-            format!("{} - {profile}", recent::folder_name(dir))
-        } else {
-            info.name.clone()
-        }
-    });
+    let serial = match serial::from_command(&info.command) {
+        Some(s) if resident => match session.serial_settings() {
+            Ok(current) => Some(current),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Some(s),
+            Err(e) => return Err(e),
+        },
+        other => other,
+    };
+    let label = serial
+        .as_ref()
+        .map(serial::title)
+        .or_else(|| restored.map(|m| m.label))
+        .or(label)
+        .unwrap_or_else(|| {
+            if info.auto_remove
+                && let Some(dir) = &info.cwd
+            {
+                let profile = recent::profile_name(&history.local, &info.command);
+                format!("{} - {profile}", recent::folder_name(dir))
+            } else {
+                info.name.clone()
+            }
+        });
     let mark = Bookmark {
         name: info.name,
         label,
@@ -216,6 +250,7 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
         view,
         size,
         resident,
+        serial,
         refresh_recent,
     })
 }

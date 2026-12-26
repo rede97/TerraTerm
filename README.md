@@ -11,12 +11,12 @@
 TerraTerm brings local shells, SSH connections, and serial consoles into one workspace. Run a build in one tab, watch the logs in another, and reconnect to the same processes when you return. The interface uses Rust and [CPUI](https://github.com/DEEIX-AI/cpui). [ReConsole](https://github.com/rede97/ReConsole) hosts the terminal sessions independently of the window.
 
 - **Local shells:** Discover installed shells such as PowerShell, WSL, and Git Bash. Import Windows Terminal profiles or pair a custom command with any working folder.
-- **SSH and serial:** Use Windows OpenSSH to connect to a host from `~/.ssh/config` or enter an address directly. Serial connections support terminal, log, and AT command modes.
+- **SSH and serial:** Choose Windows OpenSSH or built-in russh. Serial connections support Term, Log and AT modes.
 - **Appearance and input:** Switch between English and Simplified Chinese, choose Cursor Mono or VS Code Dark, preview your font fallback order, and adjust the position of the Chinese IME candidate window.
 
 ## Quick start
 
-Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. The per-user installer includes the serial helper and persistent `OpenConsole.exe`. No separate ReConsole installation or `conpty.dll` is required.
+Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. The per-user installer includes persistent `OpenConsole.exe`. No separate ReConsole installation or `conpty.dll` is required.
 
 Finish running sessions, including detached ones, before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
 
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-Cargo fetches the pinned ReConsole SDK but **does not build the terminal host**. Copy `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` from `%LOCALAPPDATA%\Programs\TerraTerm` into `target\debug\`, alongside `terraterm.exe` and `terraterm-serial.exe`. To build the persistent host yourself, follow the [Windows workflow](.github/workflows/windows.yml). Never substitute the system executable of the same name or replace Windows files.
+This development build needs the matching ReConsole checkout at `../console_test`. Cargo **does not build the terminal host**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. The host handles serial devices directly. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -41,9 +41,23 @@ Start TerraTerm:
 
 </details>
 
-TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow next to it to choose a shell, SSH host, or serial port. Press `Ctrl+,` to change the default terminal.
+TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow to choose **Local Shell**, **Local OpenSSH** or **Local Serial**. ReConsole hosts all three on this PC. The remote machine only needs an SSH server. Each SSH alias shows `user@address:port` from the local configuration; OpenSSH still resolves the original alias when connecting. Press `Ctrl+,` to change the default terminal.
+
+## SSH and serial
+
+Use **Settings → SSH** to manage hosts, identity files and port forwards, or edit `%LOCALAPPDATA%\TerraTerm\ssh.json` and refresh. Copy an imported alias to make an editable profile. TerraTerm never writes `~/.ssh/config` or saves passwords. OpenSSH is the default. Hold **Shift** when selecting a host to use built-in russh instead. Verify its host key fingerprint on first connection. These connections cannot persist or detach. Use OpenSSH for advanced options such as ProxyJump.
+
+In a russh tab, press `Ctrl+Shift+L`, click the arrows left of Find, or click the tab number. Use `Tab` to switch between local and remote forwarding. Enter `8080:127.0.0.1:80` (or `8080:80`) and press `Enter` to add a rule. With the input empty, select with ↑ / ↓ and press `Del` twice to remove a rule. `Esc` cancels. Changes last until disconnect.
+
+Choose a default profile in **Settings → Serial**. Click a detected COM port in the new tab menu to connect with that profile. **Configure port…** lets you enter a device or adjust parameters without changing the default.
+
+**Term** lets the VT terminal handle input, Enter and output without extra echo or newline conversion. OpenConsole interprets VT sequences and keeps the screen for reattachment. Only plain text profiles offer input, Enter and output newline options. **Log** normalizes bare LF to CRLF. **AT** locally edits and echoes commands, sending CRLF on Enter. Both display types support baud rate, framing and flow control. Right-click a serial tab to reconfigure it live. Launch history reuses the original parameters, not recorded device traffic.
 
 ## Folders and profiles
+
+ReConsole shares custom shell and serial profiles across clients using the same host, user and namespace. Existing custom shells migrate on first use; conflicting entries get numbered names rather than overwriting an existing template. Every launch creates a separate session. Discovery, defaults and SSH profiles stay local to TerraTerm.
+
+Switch off individual entries in **Settings → Profiles** or **Settings → SSH** to hide them from this client's launcher and palette. Switch them back on to restore them. Templates, sessions and history are unaffected. When the default shell is hidden, `+` uses the first enabled shell or opens Profiles if none are enabled.
 
 Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**. Both use the same editor. Save a name and command, for example `omp` and `omp`. The folder is chosen at launch, not stored in the profile. You can also copy a discovered profile before editing it.
 
@@ -55,11 +69,11 @@ Select a running session from this window or a detached session. Press `Del` to 
 
 Open a history row to start a **new** instance with its original command and directory. Use `>` or `Tab` to choose another shell in that directory, and `Esc` to return. Click `×` or press `Del` to forget a launch, or `Ctrl+Shift+Delete` then `Enter` to clear history. `F5` refreshes the list. Removing history never stops a process. Old TerraTerm-generated registrations are reclaimed only after confirmed exit.
 
-ReConsole merges identical directory and argument combinations. Editing a profile does not change an earlier command. History is independent of persistence: direct `-- PROGRAM` launches, unsaved profile previews, SSH and serial connections do not update this list. Windows Jump List shortcuts use `--recent ID`, not command lines. Older TerraTerm history files are left untouched and are not imported automatically.
+ReConsole merges launches with identical arguments and initial directory, or serial parameters and device. Renaming, editing or deleting a template does not affect previous launches. Press `Tab` on a serial entry to adjust it before reconnecting. Direct `-- PROGRAM` launches, unsaved previews and SSH do not update history. Windows Jump List shortcuts use `--recent ID`, not command lines.
 
 ## Sessions and tabs
 
-Every new terminal starts as an unmarked ReConsole session. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
+Except for built-in russh, new terminals start as unmarked ReConsole sessions. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
 
 Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **window**, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
 
@@ -98,6 +112,8 @@ The last line in the preview tests Nerd Font icons. If you see missing glyphs, i
 
 Open **Settings → Shortcuts** to search commands and change a binding. Click its key, press a new combination, then press `Enter` to save or `Esc` to cancel. Use `Backspace` or `Delete` to clear a binding. Changes take effect immediately.
 
+In the terminal, **right-click** copies and clears the selection, or pastes the system clipboard if nothing is selected. `Shift + right-click` opens the context menu. **Middle-click is off by default.** Search for “click” in **Settings → Shortcuts** to configure each button alone or with `Shift`, `Ctrl` or `Alt`. **Paste last selection (Linux)** shares the last selected text across tabs in this window without changing the clipboard. When an application like Vim or tmux requests mouse events, plain clicks go to the application; hold `Shift` for local actions.
+
 | Default shortcut | Action |
 | --- | --- |
 | `Ctrl+Shift+P` | Open the command palette |
@@ -107,6 +123,7 @@ Open **Settings → Shortcuts** to search commands and change a binding. Click i
 | `Ctrl+Shift+R` | Running sessions and launch history |
 | `Ctrl+Shift+H` | Recent launches |
 | `Ctrl+Shift+F` | Find text in the terminal |
+| `Ctrl+Shift+L` | Port forwarding for the current russh connection |
 | `Ctrl+W` / `Ctrl+]` | Choose whether to end or detach / detach immediately |
 | `Ctrl+,` | Open the settings window |
 | `F11` / `Shift+F11` | Toggle full screen / Zen mode |

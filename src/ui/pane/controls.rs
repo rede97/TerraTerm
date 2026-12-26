@@ -1,7 +1,7 @@
 use super::{composition::Composition, find::Find, input, render::Layout};
 use crate::{
     i18n::tr,
-    keymap::{Command, Keymap},
+    keymap::{ClickKey, Command, Keymap, MouseCommand},
     settings::{ImeMode, Settings},
     terminal::Screen,
     text::{self, Point, Span},
@@ -23,6 +23,7 @@ pub struct Controls {
     wheel: Wheel,
     drag: Option<Drag>,
     middle_drag: bool,
+    middle_action: Option<MouseCommand>,
     next_scroll: Option<Instant>,
     last: Option<(u16, u16)>,
 }
@@ -213,8 +214,21 @@ impl Bar {
 enum Action {
     Copy,
     Paste,
+    PasteSelection,
     All,
     Find,
+}
+
+impl Action {
+    fn mouse(command: MouseCommand, selected: bool) -> Option<Self> {
+        match command {
+            MouseCommand::CopyOrPaste if selected => Some(Self::Copy),
+            MouseCommand::Copy => Some(Self::Copy),
+            MouseCommand::CopyOrPaste | MouseCommand::Paste => Some(Self::Paste),
+            MouseCommand::PasteSelection => Some(Self::PasteSelection),
+            MouseCommand::Menu | MouseCommand::Off => None,
+        }
+    }
 }
 
 fn menu(ui: &mut Ui<'_>, area: &Response, selected: bool, keys: &Keymap) -> Option<Option<Action>> {
@@ -292,6 +306,7 @@ impl Controls {
         self.ime.clear();
         self.drag = None;
         self.middle_drag = false;
+        self.middle_action = None;
         self.next_scroll = None;
         self.last = None;
         self.wheel = Wheel::default();
@@ -530,6 +545,7 @@ impl Controls {
         screen: &mut Screen,
         settings: &Settings,
         out: &mut Vec<u8>,
+        primary_selection: &mut String,
     ) {
         let ime_mode = settings.ime;
         if self.epoch != screen.epoch
@@ -562,9 +578,31 @@ impl Controls {
             }
             return;
         }
-        let local = !vt::wants_mouse(mode) || ui.input().shift || screen.offset != 0;
-        let chosen = if local || !ui.input().secondary {
-            menu(ui, area, self.selection.is_some(), &settings.keybindings)
+        let input = ui.input();
+        let local = !composing && (!vt::wants_mouse(mode) || input.shift || screen.offset != 0);
+        let selected = self.selection.is_some();
+        let keys = &settings.keybindings;
+        // Latch ownership on press, not release. A Shift change during a TUI
+        // mouse drag must not turn its release into a local paste.
+        if input.middle_pressed {
+            self.middle_action = local.then(|| keys.terminal_click(true, ClickKey::current(input)));
+        }
+        let right = if area.secondary_clicked() && local {
+            keys.terminal_click(false, ClickKey::current(input))
+        } else {
+            MouseCommand::Off
+        };
+        let mouse = if area.middle_clicked() && !composing && !self.middle_drag {
+            self.middle_action
+                .and_then(|command| Action::mouse(command, selected))
+        } else {
+            Action::mouse(right, selected)
+        };
+        if input.middle_released || !input.middle_down {
+            self.middle_action = None;
+        }
+        let chosen = if !area.secondary_clicked() || right == MouseCommand::Menu {
+            menu(ui, area, selected, keys)
         } else {
             None
         };
@@ -577,14 +615,18 @@ impl Controls {
         if !area.focused() && !ui.input().pressed {
             ui.focus(area);
         }
+        let mut remember = false;
         if chosen.is_none() {
+            remember = (ui.input().released && matches!(self.drag, Some(Drag::Text(_))))
+                || area.clicks() >= 2;
             self.pointer(ui, area, layout, screen, out);
         }
         let before = out.len();
-        let action = chosen.flatten().or(action);
+        let action = chosen.flatten().or(mouse).or(action);
         match action {
             Some(Action::Find) => self.open_find(screen),
             Some(Action::All) => {
+                remember = true;
                 let range = screen.loaded();
                 if range.is_empty() {
                     return;
@@ -615,6 +657,11 @@ impl Controls {
             Some(Action::Paste) => {
                 if let Some(s) = ui.clipboard_text() {
                     input::paste(&s, mode.has(Modes::BRACKETED_PASTE), out);
+                }
+            }
+            Some(Action::PasteSelection) => {
+                if !primary_selection.is_empty() {
+                    input::paste(primary_selection, mode.has(Modes::BRACKETED_PASTE), out);
                 }
             }
             None => {
@@ -686,6 +733,14 @@ impl Controls {
                 );
                 input::collect(ui, area, mode, screen.keyboard, out);
             }
+        }
+        // Snapshot only the completed selection. Scrolling, clearing the
+        // highlight or switching tabs must not replace it or the clipboard.
+        if remember
+            && let Some(span) = self.selection
+            && keys.uses_selection()
+        {
+            *primary_selection = text::selected(screen, span);
         }
         if out.len() > before {
             self.select(screen, None);

@@ -532,12 +532,21 @@ struct ReaderState {
     wake_pending: AtomicBool,
 }
 
-pub struct Terminal {
+struct Hosted {
     stream: Arc<View>,
     reader: Arc<ReaderState>,
     output: mpsc::Receiver<io::Result<(Buffer, usize)>>,
     recycle: mpsc::SyncSender<Buffer>,
     decoder: OutputDecoder,
+}
+
+enum Transport {
+    Hosted(Hosted),
+    Ssh(Box<crate::ssh::Connection>),
+}
+
+pub struct Terminal {
+    transport: Transport,
     pages: Option<Pages>,
     pub screen: Screen,
     pub activity: Activity,
@@ -546,7 +555,7 @@ pub struct Terminal {
     pub title: String,
 }
 
-impl Drop for Terminal {
+impl Drop for Hosted {
     fn drop(&mut self) {
         // Dropping recycle/output also unblocks a reader waiting on a buffer.
         self.reader.stop.store(true, Ordering::Relaxed);
@@ -598,24 +607,55 @@ impl Terminal {
                 drop(send);
                 waker.wake();
             })?;
-        Ok(Self {
-            screen: Screen::with_history(size, pages.is_some()),
-            decoder,
+        Ok(Self::new(
+            Transport::Hosted(Hosted {
+                stream,
+                reader: state,
+                output,
+                recycle,
+                decoder,
+            }),
+            size,
             pages,
-            stream,
-            reader: state,
-            output,
-            recycle,
+        ))
+    }
+
+    pub fn embedded(connection: crate::ssh::Connection, size: Size) -> Self {
+        Self::new(Transport::Ssh(Box::new(connection)), size, None)
+    }
+
+    fn new(transport: Transport, size: Size, pages: Option<Pages>) -> Self {
+        Self {
+            screen: Screen::with_history(size, pages.is_some()),
+            transport,
+            pages,
             activity: activity::IDLE,
             notify: false,
             title: String::new(),
-        })
+        }
+    }
+
+    pub fn ssh(&self) -> Option<&crate::ssh::Connection> {
+        match &self.transport {
+            Transport::Ssh(client) => Some(client),
+            _ => None,
+        }
+    }
+
+    pub fn ssh_mut(&mut self) -> Option<&mut crate::ssh::Connection> {
+        match &mut self.transport {
+            Transport::Ssh(client) => Some(client),
+            _ => None,
+        }
     }
 
     pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
         #[cfg(feature = "perf-counters")]
         let start = Instant::now();
-        let result = self.stream.input(bytes);
+        let result = match &self.transport {
+            Transport::Hosted(host) => host.stream.input(bytes),
+            Transport::Ssh(client) => client.input(bytes),
+        };
         #[cfg(feature = "perf-counters")]
         crate::perf::input(bytes.len(), start.elapsed());
         result
@@ -623,7 +663,10 @@ impl Terminal {
 
     pub fn resize(&mut self, size: Size, old: Size) -> io::Result<()> {
         if !self.screen.closed && (size.cols != old.cols || size.rows != old.rows) {
-            self.stream.resize(size.cols, size.rows)?;
+            match &self.transport {
+                Transport::Hosted(host) => host.stream.resize(size.cols, size.rows)?,
+                Transport::Ssh(client) => client.resize(size.cols, size.rows)?,
+            }
         }
         self.screen.resize(size);
         Ok(())
@@ -638,45 +681,53 @@ impl Terminal {
         let (started, mut bytes, mut commits) = (Instant::now(), 0, 0);
         // Rearm before receiving: a concurrent enqueue either belongs to this
         // bounded batch or leaves a wake for the next, even when minimized.
-        self.reader.wake_pending.swap(false, Ordering::AcqRel);
         let mut received = 0;
-        for _ in 0..BUFFERS {
-            match self.output.try_recv() {
-                Ok(result) => {
-                    let (buf, n) = result?;
-                    #[cfg(feature = "perf-counters")]
-                    {
-                        bytes += n;
-                    }
-                    let mut result = Ok(());
-                    self.decoder.feed(&buf[..n], |record| {
-                        if result.is_err() {
-                            return;
-                        }
-                        match record {
-                            Output::Bytes(data) => screen.feed(data),
-                            Output::Commit(mark) => {
-                                #[cfg(feature = "perf-counters")]
-                                {
-                                    commits += 1;
+        match &mut self.transport {
+            Transport::Ssh(client) => {
+                (received, screen.closed) = client.drain(|data| screen.feed(data))?;
+            }
+            Transport::Hosted(host) => {
+                host.reader.wake_pending.swap(false, Ordering::AcqRel);
+                for _ in 0..BUFFERS {
+                    match host.output.try_recv() {
+                        Ok(result) => {
+                            let (buf, n) = result?;
+                            #[cfg(feature = "perf-counters")]
+                            {
+                                bytes += n;
+                            }
+                            let mut result = Ok(());
+                            host.decoder.feed(&buf[..n], |record| {
+                                if result.is_err() {
+                                    return;
                                 }
-                                result = screen.commit(mark);
-                            }
-                            Output::Activity(state, initial) => {
-                                self.notify |= activity::alert(state, self.activity, initial);
-                                self.activity = state;
-                            }
+                                match record {
+                                    Output::Bytes(data) => screen.feed(data),
+                                    Output::Commit(mark) => {
+                                        #[cfg(feature = "perf-counters")]
+                                        {
+                                            commits += 1;
+                                        }
+                                        result = screen.commit(mark);
+                                    }
+                                    Output::Activity(state, initial) => {
+                                        self.notify |=
+                                            activity::alert(state, self.activity, initial);
+                                        self.activity = state;
+                                    }
+                                }
+                            })?;
+                            result?;
+                            let _ = host.recycle.send(buf);
+                            received += 1;
                         }
-                    })?;
-                    result?;
-                    let _ = self.recycle.send(buf);
-                    received += 1;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.decoder.finish()?;
-                    screen.closed = true;
-                    break;
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            host.decoder.finish()?;
+                            screen.closed = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -710,7 +761,10 @@ impl Terminal {
         // palette can itself enqueue a light/dark notification (mode 2031).
         let responses = screen.term.take_responses();
         if !responses.is_empty() && !screen.closed {
-            self.stream.input(&responses)?;
+            match &self.transport {
+                Transport::Hosted(host) => host.stream.input(&responses)?,
+                Transport::Ssh(client) => client.input(&responses)?,
+            }
         }
         #[cfg(feature = "perf-counters")]
         if received != 0 {
@@ -795,6 +849,7 @@ mod tests {
             settings: Settings,
             controls: Controls,
             sent: Vec<u8>,
+            primary: String,
         }
         impl App for Client {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -815,8 +870,15 @@ mod tests {
                     .keys(input::KEYS)
                     .ime()
                     .response();
-                self.controls
-                    .update(ui, &area, layout, screen, &self.settings, &mut self.sent);
+                self.controls.update(
+                    ui,
+                    &area,
+                    layout,
+                    screen,
+                    &self.settings,
+                    &mut self.sent,
+                    &mut self.primary,
+                );
             }
         }
         let mut client = Client {
@@ -824,6 +886,7 @@ mod tests {
             settings: Settings::default(),
             controls: Controls::default(),
             sent: Vec::new(),
+            primary: String::new(),
         };
         let mut target = Offscreen::new(640., 340., 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
@@ -893,6 +956,8 @@ mod tests {
             screen: Screen,
             settings: Settings,
             sent: Vec<u8>,
+            primary: String,
+            clipboard: Option<&'static str>,
         }
         impl App for Client {
             fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -917,6 +982,9 @@ mod tests {
                         .keys(input::KEYS)
                         .ime()
                         .response();
+                    if let Some(text) = self.clipboard.take() {
+                        ui.copy_text(text);
+                    }
                     self.controls.update(
                         ui,
                         &area,
@@ -924,6 +992,7 @@ mod tests {
                         &mut self.screen,
                         &self.settings,
                         &mut self.sent,
+                        &mut self.primary,
                     );
                 });
             }
@@ -934,6 +1003,8 @@ mod tests {
             screen: Screen::new(size(4)),
             settings: Settings::default(),
             sent: Vec::new(),
+            primary: String::new(),
+            clipboard: None,
         };
         let mut target = Offscreen::new(640., 340., 1.).unwrap();
         let mut ctx = Context::new(Theme::dark());
@@ -972,6 +1043,67 @@ mod tests {
         ctx.input.scroll = -h;
         ctx.frame(&mut target, &mut client);
         assert_eq!(client.sent, b"\x1b[<64;1;1M");
+        // Local bindings cannot steal a mouse-aware application's events.
+        use crate::keymap::{MouseCommand, TerminalClick};
+        client
+            .settings
+            .keybindings
+            .set_mouse(TerminalClick::Middle, MouseCommand::PasteSelection);
+        client.primary.push_str("not for the application");
+        client.sent.clear();
+        ctx.input.secondary = true;
+        ctx.frame(&mut target, &mut client);
+        ctx.input.middle_pressed = true;
+        ctx.input.middle_down = true;
+        ctx.frame(&mut target, &mut client);
+        ctx.input.middle_released = true;
+        ctx.input.middle_down = false;
+        ctx.frame(&mut target, &mut client);
+        assert_eq!(
+            client.sent,
+            b"\x1b[<2;1;1M\x1b[<2;1;1m\x1b[<1;1;1M\x1b[<1;1;1m"
+        );
+        client.sent.clear();
+        client.screen.feed(b"\x1b[?1000l\x1b[?2004h");
+        client.screen.publish();
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut target, &mut client);
+        ctx.input.pointer = Some((x + 3. * w, y + 1.));
+        ctx.input.released = true;
+        ctx.input.down = false;
+        assert!(ctx.frame(&mut target, &mut client).clipboard.is_none());
+        assert_eq!(client.primary, "hea");
+        ctx.input.secondary = true;
+        let copy = ctx.frame(&mut target, &mut client);
+        assert_eq!(copy.clipboard.as_deref(), Some("hea"));
+        assert!(client.controls.selection.is_none());
+        assert!(client.sent.is_empty());
+        ctx.input.middle_pressed = true;
+        ctx.input.middle_down = true;
+        ctx.frame(&mut target, &mut client);
+        ctx.input.middle_released = true;
+        ctx.input.middle_down = false;
+        ctx.frame(&mut target, &mut client);
+        assert_eq!(client.sent, b"\x1b[200~hea\x1b[201~");
+        client.sent.clear();
+        client.clipboard = Some("paste\r\nsafe");
+        ctx.input.secondary = true;
+        ctx.frame(&mut target, &mut client);
+        assert_eq!(client.sent, b"\x1b[200~paste\nsafe\x1b[201~");
+        assert_eq!(client.primary, "hea");
+        client.sent.clear();
+        client
+            .settings
+            .keybindings
+            .set_mouse(TerminalClick::Middle, MouseCommand::Off);
+        ctx.input.middle_pressed = true;
+        ctx.input.middle_down = true;
+        ctx.frame(&mut target, &mut client);
+        ctx.input.middle_released = true;
+        ctx.input.middle_down = false;
+        ctx.frame(&mut target, &mut client);
+        assert!(client.sent.is_empty());
     }
 
     #[test]

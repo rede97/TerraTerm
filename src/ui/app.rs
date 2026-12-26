@@ -17,7 +17,9 @@ use crate::{
     i18n::{self, tr},
     profiles::{self, Profile},
     recent::{self, Change, History},
-    settings::{Layout, SavedGroup, Settings, Store},
+    settings::{Bookmark, Layout, SavedGroup, Settings, Store},
+    ssh,
+    terminal::Terminal,
     workspace::{Event, Job, Launch, LaunchHistory, Options, StopTarget, Worker},
 };
 use cpui::{App, AppControl, Frame, Key, Rect, Ui, Window};
@@ -32,16 +34,23 @@ enum Mode {
     Full,
 }
 
+enum ProfilePanel {
+    Manage,
+    Create,
+}
+
 fn settings_window() -> Window {
     Window::named("settings")
 }
 
 /// The terminal workspace and settings window share a single model.
 pub struct TerraTerm {
+    runtime: Runtime,
     instance: String,
     store: Store,
+    ssh_path: PathBuf,
     settings: Settings,
-    initial: Option<(Runtime, Launch, Option<PathBuf>)>,
+    initial: Option<(Launch, Option<PathBuf>)>,
     worker: Option<Worker>,
     tabs: Vec<Tab>,
     groups: Groups,
@@ -49,12 +58,14 @@ pub struct TerraTerm {
     chrome: chrome::Chrome,
     active: String,
     recent: Vec<String>,
+    // Linux-style primary selection, shared only by this window's terminals.
+    primary_selection: String,
     mode: Mode,
     maximized: bool,
     palette: Palette,
     flyout: Flyout,
     page: Option<SettingsPage>,
-    new_profile: bool,
+    profile_panel: Option<ProfilePanel>,
     profile_launch: Option<(Profile, bool)>,
     picker: Option<Picker>,
     close_pending: bool,
@@ -70,17 +81,24 @@ impl TerraTerm {
         let runtime =
             Runtime::open_with_legacy_instances(&instance, crate::workspace::legacy::generated)?;
         let store = Store::open(&instance, matches!(options.launch, Launch::Restore))?;
-        let settings = store.settings()?;
+        let mut settings = store.settings()?;
         i18n::set(settings.language);
+        if !settings.profiles.is_empty() || settings.legacy_serial.is_some() {
+            profiles::shared::migrate(&runtime, &mut settings)?;
+            store.configure(&settings)?;
+        }
+        settings.replace_profiles(profiles::shared::load(&runtime)?);
         Ok(Self {
+            runtime,
             instance,
+            ssh_path: store.directory().join("ssh.json"),
             store,
             page: None,
-            new_profile: false,
+            profile_panel: None,
             profile_launch: None,
             picker: None,
             settings,
-            initial: Some((runtime, options.launch, options.cwd)),
+            initial: Some((options.launch, options.cwd)),
             worker: None,
             tabs: Vec::new(),
             groups: Groups::default(),
@@ -88,6 +106,7 @@ impl TerraTerm {
             chrome: chrome::Chrome::default(),
             active: String::new(),
             recent: Vec::new(),
+            primary_selection: String::new(),
             mode: Mode::Window,
             maximized: false,
             palette: Palette::default(),
@@ -132,34 +151,48 @@ impl TerraTerm {
         ))
     }
 
-    fn local_profile(&mut self, specified: Option<&str>) -> io::Result<Profile> {
+    fn start_shell(
+        &mut self,
+        ui: &mut Ui<'_>,
+        specified: Option<&str>,
+        cwd: Option<PathBuf>,
+        size: Size,
+    ) -> io::Result<()> {
         if self.palette.local.is_empty() {
             self.palette.local = profiles::local(&self.settings.profiles).into();
         }
-        let name = specified.unwrap_or(&self.settings.default_profile);
-        if name.is_empty() {
-            return Ok(self.palette.local[0].clone());
+        // Explicit --profile is independent of menu visibility, as is replay.
+        let mut p = if let Some(name) = specified {
+            self.palette
+                .local
+                .iter()
+                .find(|p| p.name == name)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("{}: {name}", tr("Profile not found")),
+                    )
+                })?
+        } else if let Some(p) = self.settings.default_shell(&self.palette.local) {
+            p
+        } else {
+            self.profile_panel = Some(ProfilePanel::Manage);
+            return self.action(ui, Action::Settings, size);
         }
-        self.palette
-            .local
-            .iter()
-            .find(|p| p.name == name)
-            .cloned()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("{}: {name}", tr("Profile not found")),
-                )
-            })
+        .clone();
+        if cwd.is_some() {
+            p.cwd = cwd;
+        }
+        self.start(p, LaunchHistory::Record, size)
     }
 
-    fn initialize(&mut self, ui: &Ui<'_>, size: Size) -> io::Result<()> {
-        let Some((runtime, launch, cwd)) = self.initial.take() else {
+    fn initialize(&mut self, ui: &mut Ui<'_>, size: Size) -> io::Result<()> {
+        let Some((launch, cwd)) = self.initial.take() else {
             return Ok(());
         };
         self.palette.local = profiles::local(&self.settings.profiles).into();
         self.worker = Some(Worker::new(
-            runtime,
+            self.runtime.clone(),
             ui.waker(),
             History::new(self.instance.clone(), self.palette.local.clone()),
         )?);
@@ -192,11 +225,7 @@ impl TerraTerm {
                     Launch::Profile(name) => Some(name.as_str()),
                     _ => None,
                 };
-                let mut profile = self.local_profile(requested)?;
-                if cwd.is_some() {
-                    profile.cwd = cwd;
-                }
-                self.start(profile, LaunchHistory::Record, size)
+                self.start_shell(ui, requested, cwd, size)
             }
         }
     }
@@ -233,8 +262,7 @@ impl TerraTerm {
         let mut tab = self.tabs.remove(index);
         if self.palette.showing_sessions() {
             self.palette.sessions.retain(|s| s.name != tab.mark.name);
-            self.palette
-                .populate(&self.tabs, &self.settings.keybindings);
+            self.palette.populate(&self.tabs, &self.settings);
         }
         let _ = tab.pane.blur();
         self.recent.retain(|n| *n != tab.mark.name);
@@ -275,6 +303,52 @@ impl TerraTerm {
         Ok(())
     }
 
+    fn insert(
+        &mut self,
+        mark: Bookmark,
+        mut pane: Pane,
+        resident: bool,
+        serial: Option<crate::serial::Settings>,
+    ) {
+        pane.set_appearance(self.settings.skin, self.settings.colors());
+        let name = mark.name.clone();
+        self.chrome.reset();
+        let index = self.groups.insert(self.current());
+        self.tabs.insert(
+            index,
+            Tab {
+                mark,
+                pane,
+                resident,
+                serial,
+                unread: false,
+            },
+        );
+        self.select(&name);
+    }
+
+    fn embedded(&mut self, ui: &Ui<'_>, host: ssh::Host, size: Size) -> io::Result<()> {
+        let label = format!("{} · russh", host.alias);
+        let conn = ssh::Connection::open(
+            host,
+            self.store.directory().join("ssh_known_hosts"),
+            size.cols,
+            size.rows,
+            ui.waker(),
+        )?;
+        let pane = Pane::new(Terminal::embedded(conn, size), size);
+        // ':' is not a legal ReConsole session name. Never use an embedded
+        // tab ID to look up, restore or stop a host in the registry.
+        let mark = Bookmark {
+            name: format!("russh:{}", pane.id()),
+            label,
+            pid: 0,
+            session_id: None,
+        };
+        self.insert(mark, pane, false, None);
+        Ok(())
+    }
+
     fn receive(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
         while let Some(event) = self.worker.as_mut().and_then(|w| w.events.try_recv().ok()) {
             let worker = self.worker.as_mut().unwrap();
@@ -290,29 +364,35 @@ impl TerraTerm {
                     view,
                     size,
                     resident,
+                    serial,
                     refresh_recent,
                 }) => {
-                    let mut pane = Pane::new(view, size, ui.waker())?;
-                    pane.set_appearance(self.settings.skin, self.settings.colors());
+                    let pane = Pane::new(Terminal::open(view, size, ui.waker())?, size);
+                    self.insert(mark, pane, resident, serial);
                     if refresh_recent {
                         self.send(Job::History(Change::Refresh))?;
                     }
-                    let name = mark.name.clone();
-                    self.chrome.reset();
-                    let index = self.groups.insert(self.current());
-                    self.tabs.insert(
-                        index,
-                        Tab {
-                            mark,
-                            pane,
-                            resident,
-                            unread: false,
-                        },
-                    );
-                    self.select(&name);
                     true
                 }
-                Ok(Event::Local(local)) => {
+                Ok(Event::SerialChanged(mark, settings)) => {
+                    if let Some(tab) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.mark.name == mark.name && t.mark.pid == mark.pid)
+                    {
+                        tab.mark.label = crate::serial::title(&settings);
+                        tab.serial = Some(settings);
+                        self.dirty = true;
+                    }
+                    true
+                }
+                Ok(Event::Local(shared, local)) => {
+                    if self.settings.profiles != shared {
+                        self.settings.replace_profiles(shared);
+                        if let Some(page) = &mut self.page {
+                            page.sync(&self.settings);
+                        }
+                    }
                     self.palette.local = local;
                     true
                 }
@@ -328,7 +408,8 @@ impl TerraTerm {
                     self.palette.ports(ports);
                     false
                 }
-                Ok(Event::Ssh(hosts)) => {
+                Ok(Event::Ssh(hosts, error)) => {
+                    self.palette.ssh_error = error;
                     self.palette.hosts = hosts;
                     true
                 }
@@ -344,8 +425,7 @@ impl TerraTerm {
                 }
             };
             if refresh && self.palette.open() {
-                self.palette
-                    .populate(&self.tabs, &self.settings.keybindings);
+                self.palette.populate(&self.tabs, &self.settings);
             }
         }
         if self.worker.as_ref().is_some_and(|w| w.pending == 0)
@@ -428,7 +508,21 @@ impl TerraTerm {
     }
 
     fn configure(&mut self, ui: &mut Ui<'_>, settings: Settings) -> io::Result<()> {
+        let profiles_changed = settings.profiles != self.settings.profiles;
+        if profiles_changed
+            && let Err(e) =
+                profiles::shared::apply(&self.runtime, &self.settings.profiles, &settings.profiles)
+        {
+            if let Some(page) = &mut self.page {
+                page.sync(&self.settings);
+            }
+            self.send(Job::Local)?;
+            return Err(e);
+        }
         if let Err(e) = self.store.configure(&settings) {
+            if profiles_changed {
+                self.send(Job::Local)?;
+            }
             if let Some(page) = &mut self.page {
                 page.sync(&self.settings);
             }
@@ -451,9 +545,10 @@ impl TerraTerm {
         }
         if settings.language != self.settings.language
             || settings.keybindings != self.settings.keybindings
+            || settings.disabled != self.settings.disabled
         {
             if self.palette.open() {
-                self.palette.populate(&self.tabs, &settings.keybindings);
+                self.palette.populate(&self.tabs, &settings);
             }
             ui.waker().wake();
         }
@@ -475,8 +570,10 @@ impl TerraTerm {
             }
             ui.waker().wake();
         }
-        let profiles_changed = settings.profiles != self.settings.profiles;
         self.dirty |= settings.restore != self.settings.restore;
+        if !settings.keybindings.uses_selection() {
+            self.primary_selection = String::new();
+        }
         self.settings = settings;
         if ui.window() == Window::MAIN
             && let Some(page) = &mut self.page
@@ -485,7 +582,7 @@ impl TerraTerm {
         }
         if profiles_changed {
             self.palette.local = Default::default();
-            self.send(Job::Local(self.settings.profiles.clone()))?;
+            self.send(Job::Local)?;
             self.send(Job::History(Change::Refresh))?;
         }
         Ok(())
@@ -499,8 +596,8 @@ impl TerraTerm {
             chrome::taskbar::set_icon(ui);
             SettingsPage::new(&self.settings)
         });
-        if std::mem::take(&mut self.new_profile) {
-            page.new_profile(ui);
+        if let Some(panel) = self.profile_panel.take() {
+            page.show_profiles(ui, matches!(panel, ProfilePanel::Create));
         }
         let event = ui.column().fill().gap(0.).children(|ui| {
             chrome::settings_bar(ui, self.settings.skin);
@@ -509,12 +606,19 @@ impl TerraTerm {
                 self.settings.skin,
                 &self.palette.local,
                 &self.palette.hosts,
-                &self.palette.ports,
+                &self.ssh_path,
+                self.palette.ssh_error.as_deref(),
             )
         });
         let launch = page.take_launch();
         match event {
             SettingsEvent::None => {}
+            SettingsEvent::ReloadSsh(next) => {
+                self.send(Job::Ssh(self.ssh_path.clone()))?;
+                if let Some(settings) = next {
+                    self.configure(ui, settings)?;
+                }
+            }
             SettingsEvent::Close => ui.close_window(),
             SettingsEvent::Apply(settings) => self.configure(ui, settings)?,
         }
@@ -528,7 +632,10 @@ impl TerraTerm {
     fn action(&mut self, ui: &mut Ui<'_>, action: Action, size: Size) -> io::Result<()> {
         if !matches!(
             action,
-            Action::ForgetRecent(_) | Action::ClearRecent | Action::OpenWith(_)
+            Action::ForgetRecent(_)
+                | Action::ClearRecent
+                | Action::OpenWith(_)
+                | Action::Forward(..)
         ) && !(matches!(action, Action::Stop(_)) && self.palette.showing_sessions())
         {
             self.palette.close();
@@ -538,6 +645,7 @@ impl TerraTerm {
         match action {
             Action::Show(page) => {
                 match page {
+                    Page::Commands => self.palette.target(self.active.clone()),
                     Page::Sessions => {
                         self.palette.sessions.clear();
                         self.palette.entries = Default::default();
@@ -545,18 +653,25 @@ impl TerraTerm {
                         self.send(Job::History(Change::Refresh))?;
                     }
                     Page::Recent => self.send(Job::History(Change::Refresh))?,
-                    Page::Local => self.send(Job::Local(self.settings.profiles.clone()))?,
-                    Page::Ssh => self.send(Job::Ssh)?,
-                    Page::Serial => self.send(Job::Ports)?,
+                    Page::Local => self.send(Job::Local)?,
+                    Page::Ssh | Page::QuickSsh => self.send(Job::Ssh(self.ssh_path.clone()))?,
+                    Page::Serial => {
+                        self.send(Job::Local)?;
+                        self.send(Job::Ports)?;
+                    }
                     _ => {}
                 }
                 self.palette.show(page, &self.tabs, &self.settings);
+                if page == Page::QuickSsh {
+                    self.palette.embedded = ui.input().shift;
+                }
             }
             Action::OpenFolder(profile) => {
                 let initial = self
                     .palette
                     .entries
-                    .first()
+                    .iter()
+                    .find(|entry| entry.serial.is_none())
                     .map(|last| last.directory.clone())
                     .or_else(|| std::env::current_dir().ok());
                 self.picker = Some(Picker::open(ui, profile, initial)?);
@@ -568,18 +683,19 @@ impl TerraTerm {
             Action::ForgetRecent(id) => self.send(Job::History(Change::Forget(id)))?,
             Action::ClearRecent => self.send(Job::History(Change::Clear))?,
             Action::Flyout => {
-                self.send(Job::Local(self.settings.profiles.clone()))?;
-                self.send(Job::Ssh)?;
+                self.send(Job::Local)?;
+                self.send(Job::Ssh(self.ssh_path.clone()))?;
                 self.send(Job::Ports)?;
                 self.send(Job::History(Change::Refresh))?;
                 self.flyout.open = true;
             }
             Action::Settings | Action::NewProfile => {
-                self.new_profile = matches!(action, Action::NewProfile);
+                if matches!(action, Action::NewProfile) {
+                    self.profile_panel = Some(ProfilePanel::Create);
+                }
                 if self.page.is_none() {
-                    self.send(Job::Local(self.settings.profiles.clone()))?;
-                    self.send(Job::Ssh)?;
-                    self.send(Job::Ports)?;
+                    self.send(Job::Local)?;
+                    self.send(Job::Ssh(self.ssh_path.clone()))?;
                 }
                 // CPUI only allows top-level windows to minimize independently.
                 let height = ui.window_monitor().map_or(724., |monitor| {
@@ -595,15 +711,36 @@ impl TerraTerm {
                 );
             }
             Action::Start(profile) => self.start(profile, LaunchHistory::Record, size)?,
-            Action::StartSsh(profile) => self.start(profile, LaunchHistory::Skip, size)?,
-            Action::Default => {
-                let p = self.local_profile(None)?;
-                self.start(p, LaunchHistory::Record, size)?;
+            Action::StartSsh(index) => {
+                let host = &self.palette.hosts[index];
+                if ui.input().shift {
+                    self.embedded(ui, host.spec.clone(), size)?;
+                } else {
+                    self.start(host.openssh()?, LaunchHistory::Skip, size)?;
+                }
             }
+            Action::OpenSsh(profile) => self.start(profile, LaunchHistory::Skip, size)?,
+            Action::Embedded(host) => self.embedded(ui, *host, size)?,
+            Action::Forwards(name) => self.tab_dialog(name, Page::Forwards),
+            Action::Forward(name, rule, add) => {
+                if let Some(client) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.mark.name == name)
+                    .and_then(|t| t.pane.ssh_mut())
+                {
+                    client.change(rule, add)?;
+                }
+            }
+            Action::Default => self.start_shell(ui, None, None, size)?,
             Action::ToggleResident(index) => {
-                let tab = &mut self.tabs[index];
-                tab.resident = !tab.resident;
-                self.dirty = true;
+                if self.tabs[index].embedded() {
+                    self.tab_dialog(self.tabs[index].mark.name.clone(), Page::Forwards);
+                } else {
+                    let tab = &mut self.tabs[index];
+                    tab.resident = !tab.resident;
+                    self.dirty = true;
+                }
             }
             Action::Join(name) => self.send(Job::Join(name, None, size))?,
             Action::Select(name) => {
@@ -645,8 +782,12 @@ impl TerraTerm {
                 } else {
                     self.tabs.iter().position(|t| t.mark.name == name)
                 } {
-                    self.remove(i);
-                    ui.toast(tr("Detached · reconnect from Sessions"));
+                    if self.tabs[i].embedded() {
+                        ui.toast(tr("Built-in SSH is temporary and cannot detach."));
+                    } else {
+                        self.remove(i);
+                        ui.toast(tr("Detached · reconnect from Sessions"));
+                    }
                 }
             }
             Action::Find => {
@@ -656,11 +797,48 @@ impl TerraTerm {
             }
             Action::Fullscreen => self.mode(ui, Mode::Full),
             Action::Zen => self.mode(ui, Mode::Zen),
-            Action::ConnectSerial(profile) => {
-                let mut settings = self.settings.clone();
-                settings.serial = self.palette.serial.clone();
-                self.configure(ui, settings)?;
-                self.start(profile, LaunchHistory::Skip, size)?;
+            Action::SerialPort(port) => {
+                let link = self
+                    .settings
+                    .serials
+                    .for_device(&self.settings.serial_profile, port)?;
+                self.send(Job::Serial(
+                    link,
+                    (self.settings.history_mib as usize) << 20,
+                    size,
+                ))?;
+            }
+            Action::SerialRecipe(recipe) => {
+                self.send(Job::Ports)?;
+                self.palette.show(Page::Serial, &self.tabs, &self.settings);
+                self.palette.serial = recipe;
+            }
+            Action::SerialEdit(name) => {
+                if let Some(tab) = self.tabs.iter().find(|t| t.mark.name == name)
+                    && let Some(link) = &tab.serial
+                {
+                    self.palette.show(Page::Serial, &self.tabs, &self.settings);
+                    self.palette.serial = link.clone();
+                    self.palette.live_serial = Some(tab.mark.clone());
+                }
+            }
+            Action::ConnectSerial => {
+                if let Some(mark) = self.palette.live_serial.take() {
+                    self.send(Job::ConfigureSerial(mark, self.palette.serial.clone()))?;
+                } else {
+                    self.send(Job::Serial(
+                        self.palette.serial.clone(),
+                        (self.settings.history_mib as usize) << 20,
+                        size,
+                    ))?;
+                }
+            }
+            Action::Stop(StopTarget::Tab(mark))
+                if self.tabs.iter().any(|t| t.embedded() && t.mark == mark) =>
+            {
+                if let Some(i) = self.tabs.iter().position(|t| t.mark == mark) {
+                    self.remove(i);
+                }
             }
             Action::Stop(target) => self.send(Job::Terminate(target))?,
             Action::Window => {
@@ -671,15 +849,17 @@ impl TerraTerm {
             Action::Close => ui.request_close(),
             Action::DetachAll => {
                 for tab in &mut self.tabs {
-                    tab.resident = true;
+                    tab.resident = !tab.embedded();
                 }
                 self.dirty = true;
                 self.persist()?;
                 ui.close_window();
             }
             Action::EndUnmarked => {
-                for i in 0..self.tabs.len() {
-                    if !self.tabs[i].resident {
+                for i in (0..self.tabs.len()).rev() {
+                    if self.tabs[i].embedded() {
+                        self.remove(i);
+                    } else if !self.tabs[i].resident {
                         self.send(Job::Terminate(StopTarget::Tab(self.tabs[i].mark.clone())))?;
                     }
                 }
@@ -725,7 +905,7 @@ impl TerraTerm {
                         profile.cwd = Some(dir);
                         self.start(profile, LaunchHistory::Record, size)?;
                     } else {
-                        self.send(Job::Local(self.settings.profiles.clone()))?;
+                        self.send(Job::Local)?;
                         self.palette.show_folder(dir, &self.tabs, &self.settings);
                     }
                 }
@@ -758,7 +938,14 @@ impl TerraTerm {
             }
         }
         self.groups.cards(rect, &mut self.cards);
+        let authenticating = !self.palette.open()
+            && !self.flyout.open
+            && self
+                .current()
+                .and_then(|i| self.tabs[i].pane.ssh())
+                .is_some_and(|client| client.question.is_some());
         let locked = self.palette.open()
+            || authenticating
             || self.picker.is_some()
             || self.flyout.open
             || self.close_pending
@@ -785,11 +972,14 @@ impl TerraTerm {
             }
         }
         if !cancelled
+            && !authenticating
             && !self.chrome.captured()
             && self.picker.is_none()
             && !self.close_pending
             && self.restoring.is_none()
             && let Some(command) = self.settings.keybindings.pressed(ui.input())
+            && (command != crate::keymap::Command::Forwards
+                || self.current().is_some_and(|i| self.tabs[i].embedded()))
             && (!locked || self.palette.can_switch() && palette::is_picker(command))
         {
             action = palette::shortcut(command, &self.recent);
@@ -862,7 +1052,13 @@ impl TerraTerm {
                                 } else {
                                     pane::render::Layout::new(ui, card, &self.settings)
                                 };
-                                let result = tab.pane.ui(ui, grid, &self.settings, interactive);
+                                let result = tab.pane.ui(
+                                    ui,
+                                    grid,
+                                    &self.settings,
+                                    interactive,
+                                    &mut self.primary_selection,
+                                );
                                 if self.cards.len() > 1 && g == focused {
                                     ui.row()
                                         .absolute()
@@ -901,12 +1097,20 @@ impl TerraTerm {
         self.dirty |=
             self.chrome
                 .finish_drag(ui, &mut self.tabs, &mut self.groups, &self.cards, skin);
+        if authenticating
+            && let Some(i) = self.current()
+            && let Some(client) = self.tabs[i].pane.ssh_mut()
+            && super::ssh::prompt(ui, &t, client)
+        {
+            self.remove(i);
+            ui.request_repaint();
+        }
         let picked = self
             .palette
             .ui(ui, &self.tabs, &self.settings, &self.flyout, top);
         let flown = self.flyout.ui(
             ui,
-            self.settings.skin,
+            &self.settings,
             &self.palette.local,
             &self.palette.hosts,
             &self.palette.ports,

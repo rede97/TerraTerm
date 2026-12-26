@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! TTerm new-tab flyout (`.profile-menu`): the LOCAL / SSH / SERIAL columns.
+//! Mouse-oriented launcher for terminals hosted by the local ReConsole runtime.
 use super::{Action, Page};
 use crate::{
     i18n::tr,
@@ -7,10 +7,10 @@ use crate::{
     ui::{
         kit::{self, CLEAR},
         pane::render::CHROME_MONO,
-        theme::{BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, Skin, Tokens},
+        theme::{BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, Tokens},
     },
 };
-use cpui::{IconName as Icon, Key, Place, Rect, Response, Sizing, Style, Ui};
+use cpui::{Align, IconName as Icon, Key, Place, Rect, Response, Side, Sizing, Style, Ui};
 
 #[derive(Default)]
 pub struct Flyout {
@@ -41,31 +41,65 @@ fn item(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, detail: &str) -> R
                 ui.text(label)
                     .font(CHROME_MONO)
                     .text_size(FS_BODY)
-                    .w_fill()
+                    .w(if detail.is_empty() {
+                        Sizing::FILL
+                    } else {
+                        Sizing::Fit
+                    })
                     .truncate()
                     .text_color(if over { t.text } else { t.chrome_text });
                 if !detail.is_empty() {
                     ui.text(detail)
                         .font(CHROME_MONO)
                         .text_size(FS_CAPTION)
-                        .w(Sizing::Percent(0.5))
+                        .w_fill()
+                        .text_align(Align::End)
                         .truncate()
                         .text_color(if over { t.chrome_text } else { t.chrome_muted });
                 }
             });
     });
+    if !detail.is_empty() {
+        ui.tooltip(&hit, format_args!("{label}\n{detail}"));
+    }
     hit
 }
 
-fn column(ui: &mut Ui<'_>, t: &Tokens, title: &str, rows: usize, body: impl FnOnce(&mut Ui<'_>)) {
+fn column(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    title: &str,
+    hint: &str,
+    width: f32,
+    rows: usize,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
     let height = (rows as f32 * (ui.theme().row_height + 1.) + 26.)
         .min(360.)
         .min(ui.window_size().1 - 90.);
-    let width = ((ui.window_size().0 - 20.) / 3.).floor().min(248.);
     ui.column().w(width).children(|ui| {
-        ui.column().px(12.).pt(10.).pb(4.).children(|ui| {
-            kit::group_title(ui, title, t.chrome_muted);
-        });
+        ui.row()
+            .w_fill()
+            .items_center()
+            .px(12.)
+            .pt(10.)
+            .pb(4.)
+            .children(|ui| {
+                kit::group_title(ui, title, t.chrome_muted);
+                if !hint.is_empty() {
+                    let ink = if ui.input().shift {
+                        t.accent
+                    } else {
+                        t.chrome_text
+                    };
+                    ui.text(hint)
+                        .w_fill()
+                        .truncate()
+                        .text_align(Align::End)
+                        .text_size(FS_CAPTION)
+                        .text_color(ink);
+                }
+            });
         ui.scroll().w_fill().h(height).pb(4.).children(body);
     });
 }
@@ -87,15 +121,17 @@ impl Flyout {
     pub fn ui(
         &mut self,
         ui: &mut Ui<'_>,
-        skin: Skin,
+        settings: &crate::settings::Settings,
         local: &[Profile],
-        hosts: &[String],
+        hosts: &[profiles::SshHost],
         ports: &[String],
     ) -> Option<Action> {
         if !self.open {
             return None;
         }
-        let t = skin.tokens();
+        let t = settings.skin.tokens();
+        let local = settings.disabled.shells(local);
+        let hosts = settings.disabled.hosts(hosts);
         let mut action = None;
         let escape = ui.take_key(Key::Escape);
         let (_, away) = ui.overlay(Place::Fill).children_with_response(|_| {});
@@ -108,14 +144,27 @@ impl Flyout {
             self.open = false;
             return action;
         }
-        ui.overlay(Place::Below(self.anchor))
-            .bg(t.tab_bar)
-            .border(1., t.line)
-            .rounded(t.radius_sm)
-            .shadow(20., 8., t.shadow)
-            .children(|ui| {
-                ui.row().items_start().children(|ui| {
-                    column(ui, &t, tr("Local"), local.len() + 2, |ui| {
+        let width = ((ui.window_size().0 - 20.) / 3.).floor().min(296.);
+        let embedded = ui.input().shift;
+        ui.overlay(Place::Anchored {
+            anchor: self.anchor,
+            side: Side::Bottom,
+            align: Align::Center,
+        })
+        .bg(t.tab_bar)
+        .border(1., t.line)
+        .rounded(t.radius_sm)
+        .shadow(20., 8., t.shadow)
+        .children(|ui| {
+            ui.row().items_start().children(|ui| {
+                column(
+                    ui,
+                    &t,
+                    tr("Local Shell"),
+                    "",
+                    width,
+                    local.clone().count() + 2,
+                    |ui| {
                         if item(ui, &t, Icon::FolderOpen, tr("Open folder…"), "").clicked() {
                             action = Some(Action::OpenFolder(None));
                         }
@@ -140,25 +189,45 @@ impl Flyout {
                         if item(ui, &t, Icon::Plus, tr("New profile…"), "").clicked() {
                             action = Some(Action::NewProfile);
                         }
-                    });
-                    ui.column().w(1.).h_fill().bg(t.line).children(|_| {});
-                    column(ui, &t, "SSH", hosts.len() + 1, |ui| {
-                        for host in hosts {
-                            let Ok(profile) = profiles::ssh(host) else {
-                                continue;
-                            };
-                            if item(ui, &t, Icon::Globe, host, "~/.ssh/config").clicked() {
-                                action = Some(Action::StartSsh(profile));
-                            }
+                    },
+                );
+                ui.column().w(1.).h_fill().bg(t.line).children(|_| {});
+                let (title, hint) = if embedded {
+                    ("russh", tr("Temporary · forwarding"))
+                } else {
+                    (tr("Local OpenSSH"), "Shift · russh")
+                };
+                column(
+                    ui,
+                    &t,
+                    title,
+                    hint,
+                    width,
+                    hosts.clone().count() + 1,
+                    |ui| {
+                        for (index, host) in hosts {
+                            ui.key(index, |ui| {
+                                if item(ui, &t, Icon::Globe, &host.spec.alias, &host.endpoint)
+                                    .clicked()
+                                {
+                                    action = Some(Action::StartSsh(index));
+                                }
+                            });
                         }
-                        if item(ui, &t, Icon::Plus, tr("Quick connect…"), "user@host:port")
-                            .clicked()
-                        {
+                        if item(ui, &t, Icon::Plus, tr("Connect by address…"), "").clicked() {
                             action = Some(Action::Show(Page::QuickSsh));
                         }
-                    });
-                    ui.column().w(1.).h_fill().bg(t.line).children(|_| {});
-                    column(ui, &t, tr("Serial"), ports.len().max(1), |ui| {
+                    },
+                );
+                ui.column().w(1.).h_fill().bg(t.line).children(|_| {});
+                column(
+                    ui,
+                    &t,
+                    tr("Local Serial"),
+                    settings.serial_profile.name(),
+                    width,
+                    ports.len() + 1,
+                    |ui| {
                         if ports.is_empty() {
                             ui.column().px(12.).py(6.).children(|ui| {
                                 ui.text(tr("No serial ports found"))
@@ -169,12 +238,16 @@ impl Flyout {
                         }
                         for port in ports {
                             if item(ui, &t, Icon::Usb, port, "").clicked() {
-                                action = Some(Action::Show(Page::Serial));
+                                action = Some(Action::SerialPort(port.clone()));
                             }
                         }
-                    });
-                });
+                        if item(ui, &t, Icon::Plus, tr("Configure port…"), "").clicked() {
+                            action = Some(Action::Show(Page::Serial));
+                        }
+                    },
+                );
             });
+        });
         if action.is_some() {
             self.open = false;
         }

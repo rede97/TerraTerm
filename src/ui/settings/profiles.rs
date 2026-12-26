@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     profiles::{CommandLine, Profile, custom},
+    serial,
     settings::Settings,
     ui::{pane::render::CHROME_MONO, theme::FS_LABEL},
 };
@@ -21,6 +22,7 @@ pub(super) struct Profiles {
 
 enum Dialog {
     Edit(Editor),
+    Serial(Editor, serial::Settings),
     Remove(Profile),
 }
 
@@ -52,8 +54,15 @@ fn index(settings: &Settings, original: &Profile) -> io::Result<usize> {
 fn remove(settings: &mut Settings, original: &Profile) -> io::Result<()> {
     let pos = index(settings, original)?;
     settings.profiles.remove(pos);
-    if settings.default_profile == original.name.trim() {
-        settings.default_profile.clear();
+    if serial::from_command(&original.command).is_some() {
+        if matches!(&settings.serial_profile,serial::Choice::Shared(name) if name==&original.name) {
+            settings.serial_profile = Default::default();
+        }
+    } else {
+        settings.disabled.shells.remove(&original.name);
+        if settings.default_profile == original.name.trim() {
+            settings.default_profile.clear();
+        }
     }
     Ok(())
 }
@@ -80,6 +89,26 @@ impl Editor {
             *launch = Some((profile, true));
             return Ok(false);
         }
+        if action == Action::SaveAndStart {
+            let changed = self.save(settings, local, profile.clone())?;
+            *launch = Some((profile, false));
+            Ok(changed)
+        } else {
+            self.save(settings, local, profile)
+        }
+    }
+
+    fn save(
+        &self,
+        settings: &mut Settings,
+        local: &[Profile],
+        profile: Profile,
+    ) -> io::Result<bool> {
+        reconsole::Profile {
+            name: profile.name.clone(),
+            command: profile.command.clone(),
+        }
+        .validate()?;
         let pos = self
             .original
             .as_ref()
@@ -100,16 +129,24 @@ impl Editor {
                 "A profile with this name already exists.",
             )));
         }
-        if action == Action::SaveAndStart {
-            *launch = Some((profile.clone(), false));
-        }
         if let Some(pos) = pos {
             let old = &mut settings.profiles[pos];
             if *old == profile {
                 return Ok(false);
             }
-            if settings.default_profile == old.name.trim() {
-                settings.default_profile.clone_from(&profile.name);
+            if serial::from_command(&old.command).is_some() {
+                if let serial::Choice::Shared(name) = &mut settings.serial_profile
+                    && *name == old.name
+                {
+                    name.clone_from(&profile.name);
+                }
+            } else {
+                if settings.default_profile == old.name.trim() {
+                    settings.default_profile.clone_from(&profile.name);
+                }
+                if settings.disabled.shells.remove(&old.name) {
+                    settings.disabled.shells.insert(profile.name.clone());
+                }
             }
             *old = profile;
         } else {
@@ -220,10 +257,18 @@ impl Profiles {
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
-        settings: &Settings,
+        settings: &mut Settings,
         local: &[Profile],
-    ) {
-        Page::group(ui, t, tr("Custom profiles"), |ui| {
+    ) -> bool {
+        let mut changed = false;
+        let hidden = &mut settings.disabled.shells;
+        ui.text(tr(
+            "Switch off a profile to hide it from the new tab menu and palette on this client.",
+        ))
+        .w_fill()
+        .text_size(FS_LABEL)
+        .text_color(t.muted);
+        Page::group(ui, t, tr("Shared Shell profiles · ReConsole"), |ui| {
             ui.row().w_fill().px(SETTINGS_INSET).py(9.).children(|ui| {
                 if kit::button(
                     ui,
@@ -238,8 +283,11 @@ impl Profiles {
                 }
             });
             for (i, profile) in settings.profiles.iter().enumerate() {
+                if serial::from_command(&profile.command).is_some() {
+                    continue;
+                }
                 kit::hairline(ui, t);
-                ui.key(i, |ui| self.row(ui, t, profile, true));
+                changed |= ui.key(i, |ui| self.row(ui, t, profile, true, hidden));
             }
         });
         Page::group(ui, t, tr("Discovered profiles"), |ui| {
@@ -258,12 +306,121 @@ impl Profiles {
                 if i != 0 {
                     kit::hairline(ui, t);
                 }
-                ui.key(&profile.name, |ui| self.row(ui, t, profile, false));
+                changed |= ui.key(&profile.name, |ui| self.row(ui, t, profile, false, hidden));
             }
         });
+        changed
     }
 
-    fn row(&mut self, ui: &mut Ui<'_>, t: &Tokens, profile: &Profile, saved: bool) {
+    pub(super) fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens, settings: &Settings) {
+        for shared in [false, true] {
+            let title = if shared {
+                tr("Shared serial profiles · ReConsole")
+            } else {
+                tr("Classic profiles")
+            };
+            Page::group(ui, t, title, |ui| {
+                if shared {
+                    ui.row().w_fill().px(SETTINGS_INSET).py(9.).children(|ui| {
+                        if kit::button(
+                            ui,
+                            t,
+                            tr("New serial profile"),
+                            ButtonKind::Primary,
+                            0.,
+                            Some(Icon::Plus),
+                            false,
+                        ) {
+                            let index = settings
+                                .serials
+                                .index(&settings.serial_profile)
+                                .unwrap_or(0);
+                            self.show(
+                                ui,
+                                Dialog::Serial(
+                                    Editor::default(),
+                                    settings.serials.0[index].1.link.clone(),
+                                ),
+                            );
+                        }
+                    });
+                }
+                for (i, preset) in settings
+                    .serials
+                    .0
+                    .iter()
+                    .filter(|(_, p)| p.source.is_some() == shared)
+                {
+                    if *i != 0 {
+                        kit::hairline(ui, t);
+                    }
+                    ui.key(*i, |ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .px(SETTINGS_INSET)
+                            .py(9.)
+                            .gap(6.)
+                            .children(|ui| {
+                                ui.column().w_fill().gap(3.).children(|ui| {
+                                    ui.text(preset.choice.name())
+                                        .w_fill()
+                                        .truncate()
+                                        .font_weight(WEIGHT_TITLE)
+                                        .text_size(FS_BODY)
+                                        .text_color(t.text);
+                                    if shared {
+                                        ui.text(serial::profile(&preset.link))
+                                            .w_fill()
+                                            .text_size(FS_LABEL)
+                                            .text_color(t.muted);
+                                    } else {
+                                        ui.text(serial::description(preset.link.mode))
+                                            .w_fill()
+                                            .text_size(FS_LABEL)
+                                            .text_color(t.muted);
+                                    }
+                                });
+                                let button = |ui: &mut Ui<'_>, icon, tip| {
+                                    kit::square_button(ui, t, icon, SETTINGS_CONTROL_H, tip, false)
+                                };
+                                if let Some(index) = preset.source
+                                    && button(ui, Icon::Edit, tr("Edit"))
+                                {
+                                    let p = &settings.profiles[index];
+                                    let editor = Editor {
+                                        name: p.name.clone(),
+                                        original: Some(p.clone()),
+                                        ..Default::default()
+                                    };
+                                    self.show(ui, Dialog::Serial(editor, preset.link.clone()));
+                                }
+                                if button(ui, Icon::Copy, tr("Copy as custom profile")) {
+                                    self.show(
+                                        ui,
+                                        Dialog::Serial(Editor::default(), preset.link.clone()),
+                                    );
+                                }
+                                if let Some(index) = preset.source
+                                    && button(ui, Icon::Trash, tr("Remove"))
+                                {
+                                    self.show(ui, Dialog::Remove(settings.profiles[index].clone()));
+                                }
+                            })
+                    });
+                }
+            });
+        }
+    }
+
+    fn row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        profile: &Profile,
+        saved: bool,
+        hidden: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
         ui.row()
             .w_fill()
             .items_center()
@@ -305,7 +462,14 @@ impl Profiles {
                 let button = |ui: &mut Ui<'_>, icon, tip| {
                     kit::square_button(ui, t, icon, SETTINGS_CONTROL_H, tip, false)
                 };
-                if button(ui, Icon::Play, tr("Start")) {
+                if kit::square_button(
+                    ui,
+                    t,
+                    Icon::Play,
+                    SETTINGS_CONTROL_H,
+                    tr("Start"),
+                    hidden.contains(&profile.name),
+                ) {
                     self.launch = Some((profile.clone(), false));
                 }
                 if saved && button(ui, Icon::Edit, tr("Edit")) {
@@ -323,7 +487,8 @@ impl Profiles {
                 if saved && button(ui, Icon::Trash, tr("Remove")) {
                     self.show(ui, Dialog::Remove(profile.clone()));
                 }
-            });
+                super::visibility(ui, t, hidden, &profile.name)
+            })
     }
 
     pub(super) fn dialog(
@@ -368,6 +533,53 @@ impl Profiles {
                     }
                 }
             }
+            Dialog::Serial(editor, link) => {
+                let title = if editor.original.is_some() {
+                    tr("Edit serial profile")
+                } else {
+                    tr("New serial profile")
+                };
+                let save = ui.dialog(MODAL).title(title).children(|ui| {
+                    ui.text_input(&mut editor.name)
+                        .w_fill()
+                        .autofocus()
+                        .placeholder(tr("Profile name"));
+                    crate::ui::palette::Palette::serial_fields(ui, &t, link);
+                    if !editor.error.is_empty() {
+                        ui.text(&editor.error).w_fill().text_color(t.bad);
+                    }
+                    ui.row().w_fill().gap(8.).children(|ui| {
+                        ui.spacer();
+                        if kit::button(ui, &t, tr("Cancel"), ButtonKind::Ghost, 80., None, false) {
+                            ui.close_dialog(MODAL);
+                        }
+                        kit::button(ui, &t, tr("Save"), ButtonKind::Primary, 80., None, false)
+                    })
+                });
+                if save == Some(true) {
+                    let result = reconsole::serial::profile_command(link).and_then(|command| {
+                        editor.save(
+                            settings,
+                            local,
+                            Profile {
+                                name: editor.name.trim().into(),
+                                command,
+                                cwd: None,
+                            },
+                        )
+                    });
+                    match result {
+                        Ok(applied) => {
+                            changed = applied;
+                            ui.close_dialog(MODAL);
+                        }
+                        Err(e) => {
+                            editor.error = e.to_string();
+                            ui.request_repaint();
+                        }
+                    }
+                }
+            }
             Dialog::Remove(profile) => {
                 if ui
                     .alert_dialog(MODAL, tr("Remove profile?"))
@@ -396,6 +608,53 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_default_tracks_edits_without_capturing_a_device_or_shadowing_the_classic() {
+        let mut settings = Settings::default();
+        let link = serial::Settings {
+            port: "COM41".into(),
+            baud: 57600,
+            mode: serial::Mode {
+                newline: serial::Newline::CrLf,
+                enter: serial::Enter::Lf,
+                ..serial::Mode::LOG
+            },
+            ..Default::default()
+        };
+        let mut p = Profile {
+            name: "Term".into(),
+            command: reconsole::serial::profile_command(&link).unwrap(),
+            cwd: None,
+        };
+        settings.replace_profiles(vec![p.clone()]);
+        settings.serial_profile = serial::Choice::Shared("Term".into());
+        assert_eq!(
+            settings
+                .serials
+                .for_device(&settings.serial_profile, "COM9".into())
+                .unwrap(),
+            serial::Settings {
+                port: "COM9".into(),
+                ..link
+            }
+        );
+        let edit = Editor::edit(&p);
+        p.name = "Board".into();
+        edit.save(&mut settings, &[], p.clone()).unwrap();
+        assert_eq!(settings.serial_profile.name(), "Board");
+        remove(&mut settings, &p).unwrap();
+        assert_eq!(settings.serial_profile, serial::Choice::Term);
+        assert_eq!(
+            settings
+                .serials
+                .for_device(&settings.serial_profile, "COM7".into())
+                .unwrap()
+                .mode,
+            serial::Mode::TERM
+        );
+        assert!(!serde_json::to_string(&settings).unwrap().contains("COM41"));
+    }
 
     #[test]
     fn editing_keeps_order_and_default_and_never_overwrites_another_profile() {

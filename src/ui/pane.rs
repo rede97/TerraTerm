@@ -16,8 +16,8 @@ use crate::{
     terminal::{Screen, Terminal},
 };
 use controls::Controls;
-use cpui::{Frame, Rect, Response, Sizing, Ui, Waker};
-use reconsole::{Activity, View};
+use cpui::{Frame, Rect, Response, Sizing, Ui};
+use reconsole::Activity;
 use render::Layout;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,19 +75,27 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn new(view: View, size: Size, waker: Waker) -> io::Result<Self> {
+    pub fn new(terminal: Terminal, size: Size) -> Self {
         // The low bit distinguishes the background and foreground paint tags.
         static NEXT_ID: AtomicU32 = AtomicU32::new(2);
-        Ok(Self {
+        Self {
             id: NEXT_ID.fetch_add(2, Ordering::Relaxed),
-            terminal: Terminal::open(view, size, waker)?,
+            terminal,
             size,
             layout: None,
             focused: false,
             blink_hidden: false,
             controls: Controls::default(),
             input: Vec::new(),
-        })
+        }
+    }
+
+    pub fn ssh(&self) -> Option<&crate::ssh::Connection> {
+        self.terminal.ssh()
+    }
+
+    pub fn ssh_mut(&mut self) -> Option<&mut crate::ssh::Connection> {
+        self.terminal.ssh_mut()
     }
 
     // Drive this for every tab, even when no window is painting: a TUI may
@@ -164,6 +172,7 @@ impl Pane {
         layout: Layout,
         settings: &Settings,
         interactive: bool,
+        primary_selection: &mut String,
     ) -> io::Result<()> {
         if self.size != layout.size {
             self.terminal.resize(layout.size, self.size)?;
@@ -207,8 +216,15 @@ impl Pane {
         ui.key(("terminal", self.id), |ui| {
             let area = surface(ui, self.id, layout, screen, self.focused);
             if self.focused {
-                self.controls
-                    .update(ui, &area, layout, screen, settings, &mut self.input);
+                self.controls.update(
+                    ui,
+                    &area,
+                    layout,
+                    screen,
+                    settings,
+                    &mut self.input,
+                    primary_selection,
+                );
             }
         });
         if screen.revision != revision {
