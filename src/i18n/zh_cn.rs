@@ -4,6 +4,94 @@ pub(super) const NAME: &str = "简体中文";
 pub(super) fn translate(text: &'static str) -> &'static str {
     match text {
         // ---- Chrome. ----
+        "Could not move tabs" => "无法移动标签页",
+        "Toggle sidebar" => "切换侧边栏",
+        "Pin sidebar" => "固定侧边栏",
+        "Float over terminal" => "悬浮在终端上方",
+        "Collapse sidebar" => "收起侧边栏",
+        "Session source" => "会话来源",
+        "No running sessions" => "暂无运行中的会话",
+        "Some sessions use a different OpenConsole. Check TERRATERM_RECONSOLE_DIR." => {
+            "部分会话使用其他目录的 OpenConsole。请检查 TERRATERM_RECONSOLE_DIR。"
+        }
+        "Connect · Shift+click to view only" => "接入 · 按住 Shift 点击可只读查看",
+        "No recent launches" => "暂无启动历史",
+        "Start a new session" => "新建会话",
+        "Switch / view" => "切换 / 只读查看",
+        "In use · switch window or view only" => "使用中 · 切换到原窗口或只读查看",
+        "Close connection" => "关闭连接",
+        "Read only" => "只读",
+        "Remote control" => "远程交互",
+        "Closing this view never stops the host. Input is exclusive; ask the active client to detach first." => {
+            "关闭此视图不会终止会话。输入权独占，请先让当前客户端分离。"
+        }
+        "Connect when free" => "尝试接入",
+        "Read only · connect when free" => "正在只读查看 · 对方分离后点击接入",
+        "Add remote host" => "添加远程主机",
+        "Unpin host" => "移除主机",
+        "Reload SSH profiles" => "重新加载 SSH 配置",
+        "Choose a saved SSH host to view its ReConsole sessions and history." => {
+            "选择已保存的 SSH 主机，查看其 ReConsole 会话和启动历史。"
+        }
+        "SSH profile missing, changed or disabled" => "SSH 配置不存在、已变更或被禁用",
+        "This host and service are already pinned" => "已添加此主机和服务",
+        "History requires unrestricted management access" => "查看历史需要不限会话的管理权限",
+        "Loading…" => "正在加载…",
+        "Choose a saved host" => "选择已保存的主机",
+        "Cannot open this device key for this service" => "无法为此服务打开设备密钥",
+        "Save a host in Settings → SSH or ~/.ssh/config first." => {
+            "请先在设置 → SSH 或 ~/.ssh/config 中添加主机。"
+        }
+        "Service name" => "服务名",
+        "Device access" => "设备授权",
+        "Pair device" => "配对设备",
+        "Existing key" => "已有密钥",
+        "Device name" => "设备名",
+        "Device key" => "设备密钥",
+        "Pairing code" => "邀请码",
+        "8 digits" => "8 位数字",
+        "On the remote host, enable SSH access and run reconsole pair. Add --control for input or --manage for history." => {
+            "请在远端允许 SSH 访问并运行 reconsole pair。需要输入权加 --control；需要历史加 --manage。"
+        }
+        "Requires non-interactive OpenSSH and a verified host key." => {
+            "需能用 OpenSSH 免交互登录，并已验证主机密钥。"
+        }
+        "Invalid ReConsole service reply" => "ReConsole 服务响应无效",
+        "Invalid terminal size" => "终端尺寸无效",
+        "Invalid ReConsole session or launch ID" => "ReConsole 会话名或启动记录 ID 无效",
+        "The new session is not running" => "新会话未运行",
+        "Invalid ReConsole service name" => "ReConsole 服务名无效",
+        "Use a local path for the ReConsole device key" => "请使用本机设备密钥文件的绝对路径",
+        "Invalid OpenSSH alias" => "OpenSSH 别名无效",
+        "ReConsole bridge disconnected. Check OpenSSH authentication, known hosts and the remote service." => {
+            "ReConsole 连接已断开。请检查 OpenSSH 身份验证、主机密钥和远端服务。"
+        }
+        "ReConsole bridge timed out" => "ReConsole 连接超时",
+        "ReConsole device access denied. Check pairing, approval and permissions." => {
+            "ReConsole 拒绝访问，请检查设备配对、审批与权限。"
+        }
+        "The remote session exited" => "远程会话已退出",
+        "Update ReConsole on the remote host to use this operation" => {
+            "此操作需要更新远端 ReConsole"
+        }
+        "The remote ReConsole service rejected the request" => {
+            "远端 ReConsole 拒绝请求，请检查权限及会话是否被占用"
+        }
+        "ReConsole request is too large" => "ReConsole 请求过大",
+        "Cannot start Windows OpenSSH" => "无法启动 Windows OpenSSH",
+        "Cannot open the ReConsole device key. Check pairing and service name." => {
+            "无法打开 ReConsole 设备密钥，请检查配对和服务名。"
+        }
+        "Enter a valid ReConsole device name and pairing code" => {
+            "请输入有效的 ReConsole 设备名和邀请码"
+        }
+        "Cannot create the device key. Choose a new file in a local folder." => {
+            "无法创建设备密钥，请选择本机新文件。"
+        }
+        "Fingerprint:" => "指纹：",
+        "Verify the fingerprint and approve on the remote host:" => {
+            "核对指纹后，请在远端执行审批命令："
+        }
         "Choose a terminal" => "选择终端",
         "Minimize" => "最小化",
         "Maximize or restore" => "最大化或还原",

@@ -543,6 +543,7 @@ struct Hosted {
 enum Transport {
     Hosted(Hosted),
     Ssh(Box<crate::ssh::Connection>),
+    Shared(Box<crate::shared::Connection>),
 }
 
 pub struct Terminal {
@@ -620,6 +621,18 @@ impl Terminal {
         ))
     }
 
+    pub fn participant(connection: crate::shared::Connection, size: Size) -> Self {
+        Self::new(Transport::Shared(Box::new(connection)), size, None)
+    }
+
+    pub fn shared(&self) -> Option<&crate::shared::Connection> {
+        if let Transport::Shared(connection) = &self.transport {
+            Some(connection)
+        } else {
+            None
+        }
+    }
+
     pub fn embedded(connection: crate::ssh::Connection, size: Size) -> Self {
         Self::new(Transport::Ssh(Box::new(connection)), size, None)
     }
@@ -655,6 +668,7 @@ impl Terminal {
         let result = match &self.transport {
             Transport::Hosted(host) => host.stream.input(bytes),
             Transport::Ssh(client) => client.input(bytes),
+            Transport::Shared(client) => client.input(bytes),
         };
         #[cfg(feature = "perf-counters")]
         crate::perf::input(bytes.len(), start.elapsed());
@@ -666,6 +680,7 @@ impl Terminal {
             match &self.transport {
                 Transport::Hosted(host) => host.stream.resize(size.cols, size.rows)?,
                 Transport::Ssh(client) => client.resize(size.cols, size.rows)?,
+                Transport::Shared(client) => client.resize(size.cols, size.rows)?,
             }
         }
         self.screen.resize(size);
@@ -684,6 +699,9 @@ impl Terminal {
         let mut received = 0;
         match &mut self.transport {
             Transport::Ssh(client) => {
+                (received, screen.closed) = client.drain(|data| screen.feed(data))?;
+            }
+            Transport::Shared(client) => {
                 (received, screen.closed) = client.drain(|data| screen.feed(data))?;
             }
             Transport::Hosted(host) => {
@@ -764,6 +782,7 @@ impl Terminal {
             match &self.transport {
                 Transport::Hosted(host) => host.stream.input(&responses)?,
                 Transport::Ssh(client) => client.input(&responses)?,
+                Transport::Shared(client) => client.input(&responses)?,
             }
         }
         #[cfg(feature = "perf-counters")]

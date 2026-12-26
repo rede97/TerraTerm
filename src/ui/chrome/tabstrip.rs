@@ -1,11 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! All indices, including the insertion gap, refer to the order before the drop.
 use crate::ui::theme::{BAR_H, TAB_FADE};
+use cpui::{
+    Ui,
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+};
+use std::num::NonZeroIsize;
+use windows_sys::Win32::{
+    Foundation::POINT,
+    Graphics::Gdi::{ClientToScreen, ScreenToClient},
+    UI::{Input::KeyboardAndMouse::GetCapture, WindowsAndMessaging::GetCursorPos},
+};
 
 const THRESHOLD: f32 = 4.;
 const OUTSIDE: f32 = 8.;
 const EDGE: f32 = 32.;
 const EDGE_SPEED: f32 = 600.;
+
+pub(in crate::ui) fn handle(ui: &Ui<'_>) -> Option<NonZeroIsize> {
+    let RawWindowHandle::Win32(window) = ui.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    Some(window.hwnd)
+}
+
+/// Winit captures on button down and releases before delivering button up.
+/// CursorLeft may clear CPUI's pointer in between. Never take capture from
+/// another window or interpret loss of capture as a successful drop.
+pub(super) fn drag_point(ui: &Ui<'_>) -> Option<((f32, f32), POINT)> {
+    let hwnd = handle(ui)?.get() as _;
+    let input = ui.input();
+    if !input.down && !input.released {
+        return None;
+    }
+    let scale = ui.scale_factor();
+    // SAFETY: the source is the current live window; both points are local.
+    unsafe {
+        if input.touch {
+            let (x, y) = ui.pointer()?;
+            let mut screen = POINT {
+                x: (x * scale).round() as i32,
+                y: (y * scale).round() as i32,
+            };
+            return (ClientToScreen(hwnd, &mut screen) != 0).then_some(((x, y), screen));
+        }
+        if !input.released && GetCapture() != hwnd {
+            return None;
+        }
+        let mut screen = POINT::default();
+        if GetCursorPos(&mut screen) == 0 {
+            return None;
+        }
+        let mut client = screen;
+        (ScreenToClient(hwnd, &mut client) != 0)
+            .then_some(((client.x as f32 / scale, client.y as f32 / scale), screen))
+    }
+}
 
 struct Slot {
     left: f32,
@@ -19,6 +69,7 @@ struct Drag {
     grab: f32,
     x: f32,
     moving: bool,
+    collapse_on_click: bool,
     outside: bool,
     at: usize,
 }
@@ -174,34 +225,33 @@ impl Strip {
     ) -> Option<usize> {
         let left = self.slots.get(index)?.left - self.scroll;
         self.cancel();
-        if ctrl {
+        if shift {
+            let from = *self.anchor.get_or_insert(active);
+            if !ctrl {
+                self.selected.clear();
+            }
+            let range = from.min(index)..=from.max(index);
+            let start = self.selected.partition_point(|i| i < range.start());
+            let end = self.selected.partition_point(|i| i <= range.end());
+            self.selected.splice(start..end, range);
+        } else if ctrl {
             if !self.marked(active) {
                 self.single(active);
             }
             self.anchor = Some(index);
-            return match self.selected.binary_search(&index) {
-                Ok(_) if self.selected.len() == 1 => None,
+            match self.selected.binary_search(&index) {
+                Ok(_) if self.selected.len() == 1 => {}
                 Ok(pos) => {
                     self.selected.remove(pos);
-                    if index == active {
+                    return if index == active {
                         self.selected.last().copied()
                     } else {
                         None
-                    }
+                    };
                 }
-                Err(pos) => {
-                    self.selected.insert(pos, index);
-                    Some(index)
-                }
-            };
-        }
-        if shift {
-            let from = *self.anchor.get_or_insert(active);
-            self.selected.clear();
-            self.selected.extend(from.min(index)..=from.max(index));
-            return Some(index);
-        }
-        if !self.marked(index) || !self.marked(active) {
+                Err(pos) => self.selected.insert(pos, index),
+            }
+        } else if !self.marked(index) || !self.marked(active) {
             self.single(index);
         }
         self.drag = Some(Drag {
@@ -210,27 +260,40 @@ impl Strip {
             grab: x - left,
             x,
             moving: false,
+            collapse_on_click: !ctrl && !shift,
             outside: false,
             at: index,
         });
         Some(index)
     }
 
-    pub fn update(&mut self, x: f32, y: f32, dt: f32) {
+    pub fn update(&mut self, x: f32, y: f32, dt: f32, off_window: bool) {
         let Some(drag) = &mut self.drag else { return };
         if !drag.moving {
-            if self.slots.len() == 1
-                || (x - drag.start.0).abs().max((y - drag.start.1).abs()) < THRESHOLD
-            {
+            if (x - drag.start.0).abs().max((y - drag.start.1).abs()) < THRESHOLD {
                 return;
             }
             drag.moving = true;
         }
         drag.x = x;
-        drag.outside = y < -OUTSIDE || y > BAR_H + OUTSIDE;
-        if drag.outside {
-            return;
+        drag.outside = off_window || y < -OUTSIDE || y > BAR_H + OUTSIDE;
+        if !drag.outside {
+            self.edge_scroll(x, dt);
         }
+    }
+
+    /// Insertion gap and indicator in viewport coordinates. The same centers
+    /// are used for the hover preview and the final cross-window drop.
+    pub fn gap_at(&self, x: f32) -> (usize, f32) {
+        let cursor = x.clamp(0., self.width) + self.scroll;
+        let at = self
+            .slots
+            .partition_point(|s| s.left + s.width / 2. <= cursor);
+        let left = self.slots.get(at).map_or(self.extent, |s| s.left);
+        (at, (left - self.scroll).clamp(0., self.width))
+    }
+
+    pub fn edge_scroll(&mut self, x: f32, dt: f32) {
         let edge = EDGE.min(self.width / 2.);
         let push = x - x.clamp(edge, self.width - edge);
         self.wheel(push.clamp(-EDGE, EDGE) / EDGE * EDGE_SPEED * dt);
@@ -301,6 +364,7 @@ impl Strip {
     pub fn release(&mut self) {
         if let Some(drag) = self.drag.take()
             && !drag.moving
+            && drag.collapse_on_click
         {
             self.single(drag.primary);
         }
@@ -364,12 +428,14 @@ mod tests {
     }
 
     #[test]
-    fn lone_tab_never_lifts_or_leaves_the_strip() {
+    fn lone_tab_can_leave_without_sliding_out_of_place() {
         let mut s = Strip::default();
         s.layout([112.].into_iter(), 4., 300., 30., Some(0));
         s.press(0, 0, 12., 8., false, false);
-        s.update(200., BAR_H + 50., 1.);
-        assert!(!s.dragging() && !s.outside());
+        s.update(200., 8., 1., false);
+        assert_eq!(s.rect(0), (0., 112.));
+        s.update(200., BAR_H + 50., 1., false);
+        assert!(s.dragging() && s.outside());
         assert_eq!(s.rect(0), (0., 112.));
         s.release();
         s.layout([112.].into_iter(), 4., 70., 30., Some(0));
@@ -383,16 +449,16 @@ mod tests {
         let mut s = Strip::default();
         s.layout([80., 160., 100.].into_iter(), 4., 400., 30., Some(0));
         s.press(0, 0, 20., 12., false, false);
-        s.update(23., 15., 0.);
+        s.update(23., 15., 0., false);
         assert!(s.pressed() && !s.dragging());
-        s.update(104., 12., 0.);
+        s.update(104., 12., 0., false);
         assert_eq!(s.rect(1).0, 84.);
         assert_eq!(s.hit(120.), Some(0));
-        s.update(105., 12., 0.);
+        s.update(105., 12., 0., false);
         assert_eq!((s.insertion(), s.rect(1).0), (2, 0.));
-        s.update(101., 12., 0.);
+        s.update(101., 12., 0., false);
         assert_eq!(s.insertion(), 2);
-        s.update(99., 12., 0.);
+        s.update(99., 12., 0., false);
         assert_eq!((s.insertion(), s.rect(1).0), (1, 84.));
     }
 
@@ -401,14 +467,14 @@ mod tests {
         let mut s = Strip::default();
         s.layout([100.; 5].into_iter(), 0., 230., 30., Some(0));
         s.press(0, 0, 10., 10., false, false);
-        s.update(184., 10., 0.1);
+        s.update(184., 10., 0.1, false);
         assert_eq!(s.scroll(), 30.);
-        s.update(220., 10., 0.1);
+        s.update(220., 10., 0.1, false);
         assert_eq!((s.scroll(), s.insertion()), (90., 3));
-        s.update(220., BAR_H + 9., 1.);
+        s.update(220., BAR_H + 9., 1., false);
         assert!(s.outside());
         assert_eq!((s.scroll(), s.rect(0).0), (90., -90.));
-        s.update(-50., 10., 1.);
+        s.update(-50., 10., 1., false);
         assert!(!s.outside());
         assert_eq!((s.scroll(), s.rect(0).0), (0., 0.));
     }
@@ -421,14 +487,14 @@ mod tests {
         s.release();
         assert_eq!(s.selection(), &[0, 2]);
         s.press(2, 2, 220., 10., false, false);
-        s.update(226., 10., 0.);
+        s.update(226., 10., 0., false);
         assert_eq!(s.primary(), Some(2));
         assert_eq!((s.rect(1).0, s.rect(0).0, s.rect(2).0), (0., 130., 214.));
         s.cancel();
         assert_eq!((s.rect(0).0, s.rect(1).0, s.rect(2).0), (0., 84., 208.));
         assert!(s.marked(0) && s.marked(2));
         s.press(2, 2, 220., 10., false, false);
-        s.update(700., 10., 0.);
+        s.update(700., 10., 0., false);
         assert_eq!((s.insertion(), s.rect(3).0), (4, 124.));
         s.release();
         s.moved(2, 2, 3);
@@ -449,6 +515,36 @@ mod tests {
         assert_eq!(s.selection(), &[1, 2, 3, 4]);
         s.press(2, 4, 190., 10., false, true);
         assert_eq!(s.selection(), &[1, 2]);
-        assert!(!s.pressed());
+        s.release();
+        assert_eq!(s.selection(), &[1, 2]);
+    }
+
+    #[test]
+    fn modifier_press_can_drag_immediately_and_leave_horizontally() {
+        let mut s = Strip::default();
+        s.layout([90.; 5].into_iter(), 0., 500., 30., Some(0));
+        s.press(2, 0, 200., 10., true, false);
+        s.update(210., 10., 0., false);
+        assert!(s.dragging());
+        assert_eq!(s.selection(), &[0, 2]);
+        s.cancel();
+        s.press(4, 2, 390., 10., true, true);
+        s.update(590., 10., 0., true);
+        assert!(s.outside());
+        assert_eq!(s.selection(), &[0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn incoming_gap_tracks_scrolled_centers_and_clips_the_marker() {
+        let mut s = Strip::default();
+        assert_eq!(s.gap_at(90.), (0, 0.));
+        s.layout([100., 140., 100.].into_iter(), 0., 220., 20., Some(0));
+        assert_eq!(s.gap_at(49.), (0, 0.));
+        assert_eq!(s.gap_at(50.), (1, 100.));
+        assert_eq!(s.gap_at(200.), (2, 200.));
+        s.edge_scroll(210., 1.);
+        assert_eq!(s.gap_at(0.), (1, 0.));
+        assert_eq!(s.gap_at(30.), (2, 100.));
+        assert_eq!(s.gap_at(220.), (3, 200.));
     }
 }

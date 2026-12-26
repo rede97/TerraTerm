@@ -34,6 +34,7 @@ commands! {
     Palette, "workbench.action.showCommands", tr("Command palette"), Some(Shortcut::new('p').ctrl().shift());
     Tabs, "workbench.action.quickOpen", tr("Switch tab"), Some(Shortcut::new('p').ctrl());
     Sessions, "tterm.sessions", tr("ReConsole sessions"), Some(Shortcut::new('r').ctrl().shift());
+    Dashboard, "terraterm.dashboard", tr("Toggle sidebar"), Some(Shortcut::new('b').ctrl().shift());
     Recent, "terraterm.recent", tr("Recent launches"), Some(Shortcut::new('h').ctrl().shift());
     Choose, "tterm.newLocalTab", tr("Choose a terminal"), Some(Shortcut::new('t').ctrl());
     OpenFolder, "workbench.action.files.openFolder", tr("Open folder…"), Some(Shortcut::new('o').ctrl().shift());

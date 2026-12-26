@@ -82,6 +82,8 @@ pub enum Job {
     Duplicate(Bookmark, usize, Size),
     Replay(String, Size),
     Join(String, Option<Bookmark>, Size),
+    Claim(String, u32, Size),
+    Dashboard,
     Sessions,
     Local,
     History(Change),
@@ -103,6 +105,7 @@ pub enum Event {
     },
     Recent(Arc<[Entry]>),
     Sessions(Vec<SessionInfo>),
+    Dashboard(io::Result<(Vec<SessionInfo>, Arc<[Entry]>)>),
     Local(Vec<Profile>, Arc<[Profile]>),
     Ssh(Vec<profiles::SshHost>, Option<String>),
     SerialChanged(Bookmark, serial::Draft),
@@ -158,10 +161,22 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
     let mut refresh_recent = false;
     // Any existing session we join is already running in the background.
     // A replay, like every other new launch, starts unmarked.
-    let resident = matches!(job, Job::Join(..));
+    let resident = matches!(job, Job::Join(..) | Job::Claim(..));
+    let expected = if let Job::Claim(_, pid, _) = &job {
+        Some(*pid)
+    } else {
+        None
+    };
     let (session, restored, label, size) = match job {
         Job::History(edit) => return history.update(runtime, edit).map(Event::Recent),
         Job::Sessions => return runtime.sessions().map(Event::Sessions),
+        Job::Dashboard => {
+            return Ok(Event::Dashboard(runtime.sessions().and_then(|rows| {
+                history
+                    .update(runtime, Change::Refresh)
+                    .map(|entries| (rows, entries))
+            })));
+        }
         Job::Local => {
             let custom = profiles::shared::load(runtime)?;
             history.local = profiles::local(&custom).into();
@@ -196,6 +211,7 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             session.terminate()?;
             return Ok(Event::Stopping(target));
         }
+        Job::Claim(name, _, size) => (runtime.get(&name)?, None, None, size),
         Job::Join(name, saved, size) => (runtime.get(&name)?, saved, None, size),
         Job::Replay(id, size) => {
             refresh_recent = true;
@@ -241,7 +257,10 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
     let pid = detached(&info, restored.as_ref())?;
     // attach_view is exclusive and never launches an exited registration. In
     // particular, never use open_view/get_or_start to restore saved tabs.
-    let view = session.attach_view(size.cols, size.rows)?;
+    if expected.is_some_and(|expected| expected != pid) {
+        return Err(io::Error::other(tr("The host changed; choose it by hand")));
+    }
+    let view = session.attach_view_for(pid, size.cols, size.rows)?;
     let session_id = view.capabilities().session_id().map(str::to_owned);
     if restored
         .as_ref()

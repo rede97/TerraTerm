@@ -23,7 +23,7 @@ use cpui::{IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Them
 use reconsole::{SessionInfo, Status};
 use std::{io, path::PathBuf, sync::Arc};
 
-fn icon(command: &[String]) -> Icon {
+pub(super) fn icon(command: &[String]) -> Icon {
     if serial::from_command(command).is_some() {
         return Icon::Usb;
     }
@@ -101,6 +101,10 @@ impl Page {
 pub enum Action {
     Show(Page),
     Flyout,
+    Dashboard,
+    LoadHosts,
+    Access(Box<super::dashboard::Open>),
+    Claim(String),
     OpenWith(PathBuf),
     Replay(String),
     ForgetRecent(String),
@@ -145,6 +149,7 @@ pub fn is_picker(command: Command) -> bool {
         command,
         Command::Palette
             | Command::Sessions
+            | Command::Dashboard
             | Command::Recent
             | Command::Tabs
             | Command::Choose
@@ -159,6 +164,7 @@ pub fn shortcut(command: Command, recent: &[String]) -> Option<Action> {
         Command::Palette => Show(Page::Commands),
         Command::Tabs => Show(Page::Tabs),
         Command::Sessions => Show(Page::Sessions),
+        Command::Dashboard => Dashboard,
         Command::Recent => Show(Page::Recent),
         Command::Choose => Show(Page::Local),
         Command::OpenFolder => OpenFolder(None),
@@ -427,6 +433,7 @@ impl Palette {
                         session,
                         Detach(String::new()),
                     ),
+                    (Command::Dashboard, Icon::Sidebar, view, Dashboard),
                     (Command::Find, Icon::Search, view, Find),
                     (Command::Settings, Icon::Settings, view, Settings),
                     (Command::Fullscreen, Icon::Expand, view, Fullscreen),
@@ -479,7 +486,9 @@ impl Palette {
                     self.items.push(
                         Item::new(
                             tab.label(),
-                            if tab.embedded() {
+                            if let Some(peer) = tab.pane.shared() {
+                                peer.status()
+                            } else if tab.embedded() {
                                 tr("Temporary · russh")
                             } else if tab.resident {
                                 tr("Persistent session")
@@ -570,7 +579,13 @@ impl Palette {
                         Status::Attached if tabs.iter().any(|t| t.mark.name == s.name) => {
                             (tr("Switch"), Some(Select(s.name.clone())))
                         }
-                        Status::Attached => (tr("In use"), None),
+                        Status::Attached => (
+                            tr("Switch / view"),
+                            s.host.as_ref().map(|h| {
+                                super::dashboard::Open::local(&s.name, h.pid, &s.name, true)
+                                    .action()
+                            }),
+                        ),
                         Status::Detached => (tr("Reconnect"), Some(Join(s.name.clone()))),
                         Status::Exited | Status::Unavailable => continue,
                     };
@@ -600,7 +615,9 @@ impl Palette {
                     };
                     let mut item = Item::new(label, detail, Some(icon(&s.command)), action)
                         .group(tr("Running sessions"));
-                    item.host_pid = s.host.as_ref().map(|host| host.pid);
+                    if !matches!(item.action, Some(Access(_))) {
+                        item.host_pid = s.host.as_ref().map(|host| host.pid);
+                    }
                     if let Some(dir) = &s.cwd {
                         item.search.push(' ');
                         item.search.push_str(&dir.to_string_lossy().to_lowercase());
@@ -1250,6 +1267,15 @@ impl Palette {
                         .font_weight(WEIGHT_TITLE)
                         .truncate()
                         .text_color(t.text);
+                    if let Some(peer)=tab.pane.shared(){
+                        ui.text(peer.status()).text_size(FS_LABEL).text_color(t.warn);
+                        if let Some((target,name,pid))=peer.session(){
+                            if let Some(target)=target{ui.text(format_args!("{} · {}",target.host.endpoint(),target.service)).w_fill().truncate().text_color(t.muted);}
+                            ui.text(format_args!("{name} · PID {pid}")).w_fill().truncate().mono().text_size(FS_LABEL).text_color(t.muted);
+                        }
+                        ui.text(tr("Closing this view never stops the host. Input is exclusive; ask the active client to detach first.")).w_fill().text_size(FS_LABEL).text_color(t.muted);
+                        return;
+                    }
                     if let Some(client) = tab.pane.ssh() {
                         ui.text(&client.endpoint).w_fill().truncate().mono().text_color(t.muted);
                         ui.text(tr("Built-in SSH is temporary and cannot detach.")).w_fill().text_size(FS_LABEL).text_color(t.warn);
@@ -1322,6 +1348,32 @@ impl Palette {
             }
             Page::Details | Page::Terminate if current.is_none() => {
                 cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
+            }
+            Page::Details | Page::Terminate if current.is_some_and(Tab::shared) => {
+                if let Some(tab) = current
+                    && tab.pane.shared().is_some_and(|c| c.read_only())
+                    && kit::button(
+                        ui,
+                        t,
+                        tr("Connect when free"),
+                        ButtonKind::Link,
+                        0.,
+                        Some(Icon::Keyboard),
+                        false,
+                    )
+                {
+                    action = Some(Action::Claim(tab.mark.name.clone()));
+                }
+                cancel = kit::button(ui, t, tr("Done"), ButtonKind::Ghost, 0., None, false);
+                primary = kit::button(
+                    ui,
+                    t,
+                    tr("Close connection"),
+                    ButtonKind::Primary,
+                    0.,
+                    None,
+                    false,
+                );
             }
             Page::Details if current.is_some_and(Tab::embedded) => {
                 secondary = kit::button(

@@ -110,7 +110,7 @@ impl Flyout {
         if self.recent_anchor.contains(x, y) {
             Some(Action::Show(Page::Recent))
         } else if Rect::new(0., 0., COMPACT_W, BAR_H).contains(x, y) {
-            Some(Action::Show(Page::Sessions))
+            Some(Action::Dashboard)
         } else if !self.open && self.anchor.contains(x, y) {
             Some(Action::Flyout)
         } else {

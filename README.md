@@ -65,8 +65,21 @@ Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**
 
 Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name launches normally. To choose the directory first, use **Open folder…** (`Ctrl+Shift+O`) and select a profile.
 
-The far-left **ReConsole sessions** button lists running sessions above launch history. Switch to a tab or reconnect to a detached process in the first section. The **Recent launches** button beside the new-tab dropdown opens history alone. Use `Ctrl+Shift+P` for the command palette. In each palette, type to filter, use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
+Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Local** lists running sessions and launch history for the same user and namespace. `Ctrl+Shift+R` still searches both lists; `Ctrl+Shift+H` searches history alone. Use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
 
+Selecting a tab in another window of this app focuses that window. A session occupied by another client opens as a live, read-only text snapshot without input, resizing or scrollback replay. After the owner detaches, click the eye beside Search to request input. Access is exclusive and never forced. Closing a viewer or remote tab does not stop its host. Built-in russh connections are not shared.
+
+On Windows, sharing requires the same user, logon, integrity level and trusted host path. If ReConsole is installed separately, set `TERRATERM_RECONSOLE_DIR` before starting TerraTerm to its trusted local installation directory (an absolute path containing the persistent `OpenConsole.exe`). This replaces the bundled host for both launch and verification. Finish sessions using the old path before switching.
+
+### Remote ReConsole
+
+**Remote → Add remote host** accepts enabled entries from `~/.ssh/config` or `ssh.json`, not temporary destinations. Unlike a local OpenSSH tab, this connects to **ReConsole on the remote machine**. Use a current ReConsole version supporting observation and PID-checked attachment, with `reconsole` on the remote SSH PATH. Verify the SSH host key and set up non-interactive OpenSSH login first.
+
+Enable SSH access on the remote service, for example `reconsole service start --allow-ssh` for a manually started default instance. Run `reconsole pair` there for read-only access, add `--control` for input or use unrestricted `--manage` for history and replay. For a named instance, put `--service NAME` before the subcommand and use the same service name in TerraTerm. Select the saved host, enter a device name and pairing code, verify the fingerprint and run the displayed approval command on the host. Alternatively, select an existing local `.rckey` for that service.
+
+Expand a host to see its sessions and history. Selecting a history entry starts a new session there. Shift-click a free session to view it without taking input. Collapsing a host stops its list subscription only. Unpinning a host does not delete the device key or revoke the device; manage permissions on the host.
+
+### Local session and history shortcuts
 Select a running session from this window or a detached session. Press `Del` to highlight it in red, then press `Del` again to terminate it. `Esc`, changing the selection or editing the search cancels confirmation. Sessions in use by another window cannot be ended here.
 
 Open a history row to start a **new** instance with its original command and directory. Use `>` or `Tab` to choose another shell in that directory, and `Esc` to return. Click `×` or press `Del` to forget a launch, or `Ctrl+Shift+Delete` then `Enter` to clear history. `F5` refreshes the list. Removing history never stops a process. Old TerraTerm-generated registrations are reclaimed only after confirmed exit.
@@ -92,7 +105,7 @@ To turn off automatic reconnection, go to **Settings → General → Reconnect t
 
 Enable **Settings → General → Inline tab confirmation** to replace the tab’s close dialog with two buttons: **Detach** on the left and **Abort** in red at the original ×. Press `Esc` or click elsewhere to cancel. In either mode, `Alt`-click × to abort immediately or `Ctrl`-click × to detach. Change or unbind these modifiers in **Settings → Shortcuts**.
 
-**Arrange your tabs:** Drag tabs horizontally to reorder them. `Ctrl`-click individual tabs or `Shift`-click a range to move several at once. Press `Esc` to cancel a drag. Split panes are temporarily disabled. Existing sessions reopen as tabs in a single pane.
+**Arrange your tabs:** Drag tabs horizontally to reorder them. `Ctrl`-click individual tabs or `Shift`-click a range to move several at once. Drag outside the window to tear them off, or drop them on another tab strip in the same application to merge. `Ctrl+Shift+N` creates a window in the same app. Press `Esc` to cancel. Dragging between independent processes is not supported.
 
 ## Terminal fonts
 
@@ -124,6 +137,7 @@ In the terminal, **right-click** copies and clears the selection, or pastes the 
 | `Ctrl+T` | Choose a terminal type |
 | `Ctrl+Shift+O` | Open a folder with a profile |
 | `Ctrl+P` / `Ctrl+Tab` | Find a tab by name or number / return to the previous tab |
+| `Ctrl+Shift+B` | Toggle sidebar |
 | `Ctrl+Shift+R` | Running sessions and launch history |
 | `Ctrl+Shift+H` | Recent launches |
 | `Ctrl+Shift+F` | Find text in the terminal |

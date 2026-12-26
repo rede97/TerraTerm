@@ -2,6 +2,7 @@
 //! Native CPUI windows, shared controls and terminal views.
 pub(crate) mod app;
 pub(crate) mod chrome;
+mod dashboard;
 mod folder;
 mod kit;
 mod palette;
@@ -29,7 +30,19 @@ impl Tab {
         self.pane.ssh().is_some()
     }
 
+    fn shared(&self) -> bool {
+        self.pane.shared().is_some()
+    }
+
+    fn hosted(&self) -> bool {
+        !self.embedded() && !self.shared()
+    }
+
     fn label(&self) -> &str {
-        self.pane.title().unwrap_or(&self.mark.label)
+        if self.shared() {
+            &self.mark.label
+        } else {
+            self.pane.title().unwrap_or(&self.mark.label)
+        }
     }
 }

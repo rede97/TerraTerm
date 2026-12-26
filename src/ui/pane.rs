@@ -90,6 +90,10 @@ impl Pane {
         }
     }
 
+    pub fn shared(&self) -> Option<&crate::shared::Connection> {
+        self.terminal.shared()
+    }
+
     pub fn ssh(&self) -> Option<&crate::ssh::Connection> {
         self.terminal.ssh()
     }
@@ -130,7 +134,9 @@ impl Pane {
     }
 
     pub fn status(&self) -> Option<&'static str> {
-        self.terminal.screen.history_status()
+        self.shared()
+            .map(|peer| peer.status())
+            .or_else(|| self.terminal.screen.history_status())
     }
 
     pub fn find(&mut self) {

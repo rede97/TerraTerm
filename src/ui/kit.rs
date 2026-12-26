@@ -8,6 +8,13 @@ use super::theme::{
 use cpui::{Color, Direction, IconName as Icon, Response, Sizing, Style, Ui};
 use std::panic::Location;
 
+pub fn logo(ui: &mut Ui<'_>, side: f32) {
+    static LOGO: std::sync::LazyLock<cpui::Bitmap> = std::sync::LazyLock::new(|| {
+        cpui::Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/about.png")))
+            .expect("embedded TerraTerm icon")
+    });
+    ui.image(&LOGO).alt("TerraTerm").size(side, side);
+}
 pub const CLEAR: Color = Color {
     r: 0.,
     g: 0.,

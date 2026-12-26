@@ -27,13 +27,15 @@ use groups::{DropTarget, Groups};
 use reconsole::{Activity, ActivityKind};
 use std::time::Duration;
 use tabstrip::Strip;
+pub(super) use tabstrip::handle;
+use windows_sys::Win32::Foundation::POINT;
 
 const OVERFLOW_W: f32 = COMPACT_W + 6.;
 const CLOSE_INSET: f32 = 6.;
 const BADGE_INSET: f32 = 10.;
 const CHOICE_GAP: f32 = 4.;
 const CONTROLS_W: f32 = 3. * WIN_BTN + 2. * WIN_BTN_GAP;
-// Sessions, new/menu/recent, find/settings, divider and controls.
+// Sidebar, new/menu/recent, find/settings, divider and controls.
 const FIXED_W: f32 = 6. * COMPACT_W + 9. + CONTROLS_W;
 
 fn strip_space(width: f32) -> f32 {
@@ -46,6 +48,8 @@ fn strip_space(width: f32) -> f32 {
 #[derive(Default)]
 pub(super) struct Chrome {
     strip: Strip,
+    strip_left: f32,
+    departure: Option<(u32, POINT)>,
     button_press: Option<(Hit, Option<TabClick>)>,
     confirming: Option<usize>,
     menu_target: Option<u32>,
@@ -147,6 +151,7 @@ impl Chrome {
 
     pub fn cancel(&mut self) {
         self.strip.cancel();
+        self.departure = None;
         self.button_press = None;
         self.confirming = None;
         self.divider = None;
@@ -195,6 +200,9 @@ impl Chrome {
     ) -> Option<Action> {
         self.confirming = None;
         let mark = &tabs[i].mark;
+        if tabs[i].shared() {
+            return Some(Action::Detach(mark.name.clone()));
+        }
         if tabs[i].embedded() && choice != Some(TabClick::Abort) {
             return Some(Action::CloseTab(mark.name.clone()));
         }
@@ -220,7 +228,16 @@ impl Chrome {
         let now = ui.elapsed();
         let dt = now.saturating_sub(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
-        let Some((x, y)) = ui.pointer() else {
+        let captured = if self.strip.pressed() {
+            let Some(sample) = tabstrip::drag_point(ui) else {
+                self.cancel();
+                return None;
+            };
+            Some(sample)
+        } else {
+            None
+        };
+        let Some((x, y)) = captured.map(|(p, _)| p).or_else(|| ui.pointer()) else {
             if !ui.input().down {
                 self.cancel();
             }
@@ -294,8 +311,15 @@ impl Chrome {
                 }
             }
         }
-        if self.strip.pressed() {
-            self.strip.update(point.0, point.1, dt);
+        if let Some((_, screen)) = captured {
+            let (w, h) = ui.window_size();
+            let off_window = x < 0. || x >= w || y < 0. || y >= h;
+            self.strip.update(point.0, point.1, dt, off_window);
+            if self.strip.outside()
+                && let Some(i) = self.strip.primary()
+            {
+                self.departure = Some((tabs[i].pane.id(), screen));
+            }
         }
         if input.released
             && let Some((pressed, choice)) = self.button_press.take()
@@ -326,6 +350,19 @@ impl Chrome {
             keys,
             tabs[target.index()].resident,
         );
+        if let Some(peer) = tabs[target.index()].pane.shared()
+            && !self.captured()
+        {
+            ui.tooltip(
+                surface,
+                if matches!(target, Hit::Close(_)) {
+                    tr("Close connection")
+                } else {
+                    peer.status()
+                },
+            );
+            return None;
+        }
         if tabs[target.index()].embedded() && !self.captured() {
             if matches!(target, Hit::Badge(_) | Hit::Body(_)) {
                 ui.tooltip(
@@ -382,14 +419,15 @@ impl Chrome {
         let mut chosen = None;
         let id = tab.pane.id();
         let name = &tab.mark.name;
-        if ui
-            .menu_item(if tab.serial.is_some() {
-                tr("Duplicate to another port…")
-            } else {
-                tr("Duplicate tab")
-            })
-            .icon(Icon::Copy)
-            .clicked()
+        if !tab.shared()
+            && ui
+                .menu_item(if tab.serial.is_some() {
+                    tr("Duplicate to another port…")
+                } else {
+                    tr("Duplicate tab")
+                })
+                .icon(Icon::Copy)
+                .clicked()
         {
             chosen = Some(Action::Duplicate(id));
         }
@@ -408,7 +446,25 @@ impl Chrome {
         {
             chosen = Some(Action::Details(name.clone()));
         }
-        if !tab.embedded() {
+        if let Some(peer) = tab.pane.shared() {
+            if peer.read_only()
+                && ui
+                    .menu_item(tr("Connect when free"))
+                    .icon(Icon::Keyboard)
+                    .clicked()
+            {
+                chosen = Some(Action::Claim(name.clone()));
+            }
+            if ui
+                .menu_item(tr("Close connection"))
+                .icon(Icon::Unlink)
+                .clicked()
+            {
+                chosen = Some(Action::Detach(name.clone()));
+            }
+            return chosen;
+        }
+        if tab.hosted() {
             if ui
                 .menu_item(tr("Keep in background"))
                 .checked(tab.resident)
@@ -453,7 +509,7 @@ impl Chrome {
         let t = skin.tokens();
         let space = strip_space(
             ui.window_size().0
-                - if tabs[active].embedded() || tabs[active].serial.is_some() {
+                - if !tabs[active].hosted() || tabs[active].serial.is_some() {
                     COMPACT_W
                 } else {
                     0.
@@ -479,6 +535,7 @@ impl Chrome {
                 // No other interactive descendants: icons are painted passively.
                 let surface = ui.canvas(width, BAR_H).track_pointer().paint(|_| {});
                 ui.grab(&surface);
+                self.strip_left = surface.rect().x;
                 if enabled {
                     action = self.input(ui, &surface, tabs, active, settings);
                     let menu = ui.context_menu(&surface).children(|ui| {
@@ -713,11 +770,11 @@ impl Chrome {
             if kit::chrome_button(
                 ui,
                 t,
-                Icon::Layers,
-                tr("ReConsole sessions"),
-                keys.label(Command::Sessions),
+                Icon::Sidebar,
+                tr("Toggle sidebar"),
+                keys.label(Command::Dashboard),
             ) {
-                action = Some(Action::Show(Page::Sessions));
+                action = Some(Action::Dashboard);
             }
             if let Some(index) = active {
                 let picked = ui.key("tabs", |ui| {
@@ -794,6 +851,25 @@ impl Chrome {
                 )
             {
                 action = Some(Action::SerialEdit(String::new()));
+            } else if let Some(peer) = active.and_then(|i| tabs[i].pane.shared()) {
+                let view = peer.read_only();
+                if kit::chrome_button(
+                    ui,
+                    t,
+                    if view { Icon::Eye } else { Icon::Server },
+                    if view {
+                        tr("Read only · connect when free")
+                    } else {
+                        tr("Remote control")
+                    },
+                    "",
+                ) {
+                    action = Some(if view {
+                        Action::Claim(String::new())
+                    } else {
+                        Action::Details(String::new())
+                    });
+                }
             }
             if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
                 action = Some(Action::Find);
@@ -810,6 +886,83 @@ impl Chrome {
             kit::divider(ui, t);
             action
         })
+    }
+
+    pub fn take_departure(&mut self) -> Option<(u32, POINT)> {
+        self.departure.take()
+    }
+
+    pub fn selection(&self) -> &[usize] {
+        self.strip.selection()
+    }
+
+    pub fn received(&mut self, at: usize, count: usize, focus: usize) {
+        self.reset();
+        self.strip.moved(at, count, focus);
+    }
+
+    fn incoming_gap(&self, x: f32, empty: bool) -> (usize, f32) {
+        if empty {
+            return (0, COMPACT_W);
+        }
+        let (gap, left) = self.strip.gap_at(x - self.strip_left);
+        (gap, self.strip_left + left)
+    }
+
+    pub fn incoming_index(&self, x: f32, empty: bool) -> usize {
+        self.incoming_gap(x, empty).0
+    }
+
+    pub fn preview_incoming(
+        &mut self,
+        ui: &mut Ui<'_>,
+        x: f32,
+        empty: bool,
+        count: usize,
+        title: &str,
+        skin: Skin,
+    ) {
+        if !empty {
+            let now = ui.elapsed();
+            let dt = now.saturating_sub(self.last_frame).as_secs_f32().min(0.05);
+            self.last_frame = now;
+            self.strip.edge_scroll(x - self.strip_left, dt);
+        }
+        let (_, left) = self.incoming_gap(x, empty);
+        let t = skin.tokens();
+        ui.overlay(Place::Fill).children(|ui| {
+            ui.column()
+                .absolute()
+                .top(1.)
+                .left(left - 1.5)
+                .size(3., BAR_H - 2.)
+                .bg(t.accent)
+                .children(|_| {});
+        });
+        Self::drag_label(ui, &t, left, BAR_H + 3., count, title);
+        ui.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn drag_label(ui: &mut Ui<'_>, t: &Tokens, x: f32, y: f32, count: usize, title: &str) {
+        let (w, h) = ui.window_size();
+        let x = x.clamp(0., (w - 202.).max(0.));
+        let y = y.clamp(0., (h - 36.).max(0.));
+        ui.overlay(Place::At(x, y))
+            .w(196.)
+            .h(30.)
+            .px(10.)
+            .justify_center()
+            .bg(t.chrome)
+            .rounded(t.radius_ctrl)
+            .border(1., t.accent)
+            .children(|ui| {
+                ui.text(format_args!("{count} · {title}"))
+                    .font(TAB_FONT)
+                    .w_fill()
+                    .truncate()
+                    .text_color(t.text)
+                    .text_size(FS_BODY);
+            });
     }
 
     /// Called after the panes: draw the drop preview above them, then apply
@@ -877,6 +1030,22 @@ impl Chrome {
                 at,
             })
         };
+        if target.is_some() {
+            self.departure = None;
+        } else if self.departure.is_some()
+            && !ui.input().released
+            && let Some((x, y)) = ui.pointer()
+            && Rect::new(0., 0., ui.window_size().0, ui.window_size().1).contains(x, y)
+        {
+            Self::drag_label(
+                ui,
+                &skin.tokens(),
+                x,
+                y + 14.,
+                selected.len(),
+                tr("Move to new window"),
+            );
+        }
         if !ui.input().released {
             if strip.dragging() {
                 ui.request_repaint_after(Duration::from_millis(16));

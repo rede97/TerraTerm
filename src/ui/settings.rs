@@ -21,7 +21,7 @@ use crate::{
     serial::Kind,
     settings::{Alignment, ImeMode, MAX_PADDING, Settings, UI_FONT_SIZES},
 };
-use cpui::{Bitmap, IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
+use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
 use fontpicker::{FontPicker, Outcome};
 use std::sync::LazyLock;
 
@@ -790,10 +790,6 @@ impl Page {
             .into_iter()
             .any(matches);
         if show_about {
-            static LOGO: LazyLock<Bitmap> = LazyLock::new(|| {
-                Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/about.png")))
-                    .expect("embedded TerraTerm icon")
-            });
             ui.column().w_fill().gap(12.).children(|ui| {
                 kit::group_title(ui, about, t.muted);
                 ui.row()
@@ -802,7 +798,7 @@ impl Page {
                     .gap(16.)
                     .pb(10.)
                     .children(|ui| {
-                        ui.image(&LOGO).alt("TerraTerm").size(44., 44.);
+                        kit::logo(ui, 44.);
                         ui.column().w_fill().gap(2.).children(|ui| {
                             ui.text(format_args!("TerraTerm {}", crate::VERSION))
                                 .text_size(FS_BODY)

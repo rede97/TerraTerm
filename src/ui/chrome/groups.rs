@@ -65,23 +65,34 @@ impl Groups {
     }
 
     pub fn insert(&mut self, focus: Option<usize>) -> usize {
+        let g = focus.map_or(0, |index| self.group(index));
+        let index = self.0.get(g).map_or(0, |group| group.end);
+        self.extend_group(g, 1, index);
+        index
+    }
+
+    /// A cross-window drop at a seam belongs to the column on the right,
+    /// except at the end of the strip. No other column changes its view.
+    pub fn insert_block(&mut self, at: usize, count: usize, focus: usize) {
+        let g = self.group(at).min(self.len().saturating_sub(1));
+        self.extend_group(g, count, focus);
+    }
+
+    fn extend_group(&mut self, g: usize, count: usize, focus: usize) {
         if self.0.is_empty() {
             self.0.push(Group {
-                end: 1,
-                active: 0,
+                end: count,
+                active: focus,
                 share: 1.,
             });
-            return 0;
+            return;
         }
-        let g = focus.map_or(0, |index| self.group(index));
-        let index = self.0[g].end;
-        self.0[g].active = index;
-        self.0[g].end += 1;
+        self.0[g].active = focus;
+        self.0[g].end += count;
         for later in &mut self.0[g + 1..] {
-            later.end += 1;
-            later.active += 1;
+            later.end += count;
+            later.active += count;
         }
-        index
     }
 
     pub fn remove(&mut self, index: usize) {
@@ -392,6 +403,21 @@ mod tests {
             groups.insert(None);
         }
         groups
+    }
+
+    #[test]
+    fn foreign_block_focus_survives_empty_strip_and_column_boundaries() {
+        let mut groups = Groups::default();
+        groups.insert_block(0, 4, 1);
+        let mut tabs = [0, 1, 2, 3];
+        groups.move_tabs(&mut tabs, &[2, 3], 3, DropTarget::New(1));
+        groups.insert_block(0, 2, 1);
+        assert_eq!((groups.range(0), groups.active(0)), (0..4, 1));
+        assert_eq!((groups.range(1), groups.active(1)), (4..6, 5));
+        groups.insert_block(4, 3, 6);
+        assert_eq!((groups.range(1), groups.active(1)), (4..9, 6));
+        groups.insert_block(9, 1, 9);
+        assert_eq!((groups.range(1), groups.active(1)), (4..10, 9));
     }
 
     #[test]

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod access;
+mod transfer;
+
 use super::{
     SPLIT_PANES, Tab,
     chrome::{
@@ -42,12 +45,16 @@ fn settings_window(owner: Window) -> Window {
 /// the ReConsole interactive seat nor a russh connection is ever released.
 pub struct TerraTerm {
     windows: Vec<Workspace>,
-    opening: Option<(Window, u32)>,
+    opening: Option<transfer::Opening>,
+    focus: Option<Window>,
+    handoffs: Vec<(u32, u32)>,
 }
 
 struct Workspace {
     window: Window,
-    move_tab: Option<u32>,
+    transfer: transfer::State,
+    dashboard: super::dashboard::Dashboard,
+    locate: Option<super::dashboard::Open>,
     runtime: Runtime,
     instance: String,
     store: Store,
@@ -81,8 +88,19 @@ struct Workspace {
 impl TerraTerm {
     pub fn new(options: Options) -> io::Result<Self> {
         let instance = options.instance.to_ascii_lowercase();
-        let runtime =
-            Runtime::open_with_legacy_instances(&instance, crate::workspace::legacy::generated)?;
+        // When the manager is installed separately it must trust exactly the
+        // same host for launches and connections. Never discover it via PATH.
+        let backend = match std::env::var_os("TERRATERM_RECONSOLE_DIR") {
+            Some(dir) => reconsole::windows::WindowsBackend::with_host_directory(
+                &instance,
+                std::path::Path::new(&dir),
+            )?,
+            None => reconsole::windows::WindowsBackend::new(&instance)?,
+        };
+        let runtime = Runtime::from_backend_with_legacy_instances(
+            backend,
+            crate::workspace::legacy::generated,
+        )?;
         let store = Store::open(&instance, matches!(options.launch, Launch::Restore))?;
         let mut settings = store.settings()?;
         i18n::set(settings.language);
@@ -96,6 +114,8 @@ impl TerraTerm {
         Ok(Self {
             windows: vec![root],
             opening: None,
+            focus: None,
+            handoffs: Vec::new(),
         })
     }
 
@@ -114,7 +134,11 @@ impl Workspace {
     ) -> Self {
         Self {
             window,
-            move_tab: None,
+            transfer: Default::default(),
+            dashboard: super::dashboard::Dashboard::new(
+                store.directory().join(format!("remote-{instance}.json")),
+            ),
+            locate: None,
             runtime,
             instance,
             ssh_path: store.directory().join("ssh.json"),
@@ -364,27 +388,6 @@ impl Workspace {
         self.select(&name);
     }
 
-    // Called only once the native window exists. Prepare everything fallible
-    // before taking the tab so a failed move leaves its original seat intact.
-    fn split_window(&mut self, ui: &Ui<'_>, index: usize) -> io::Result<Self> {
-        let store = Store::open(&self.instance, false)?;
-        let mut next = Self::empty(
-            ui.window(),
-            self.instance.clone(),
-            self.runtime.clone(),
-            store,
-            self.settings.clone(),
-        );
-        next.palette.local = self.palette.local.clone();
-        next.connect(ui)?;
-        next.send(Job::History(Change::Refresh))?;
-        next.add_tab(self.remove(index));
-        if let Err(e) = self.persist() {
-            self.message = Some(e.to_string());
-        }
-        Ok(next)
-    }
-
     fn embedded(&mut self, ui: &Ui<'_>, host: ssh::Host, size: Size) -> io::Result<()> {
         let label = format!("{} · russh", host.alias);
         let conn = ssh::Connection::open(
@@ -426,7 +429,16 @@ impl Workspace {
                     refresh_recent,
                 }) => {
                     let pane = Pane::new(Terminal::open(view, size, ui.waker())?, size);
+                    if resident
+                        && let Some(i) = self.tabs.iter().position(|t| {
+                            t.pane.shared().and_then(|p| p.session())
+                                == Some((None, mark.name.as_str(), mark.pid))
+                        })
+                    {
+                        self.remove(i);
+                    }
                     self.insert(mark, pane, resident, serial);
+                    self.dashboard.next_sample = None;
                     if refresh_recent {
                         self.send(Job::History(Change::Refresh))?;
                     }
@@ -457,6 +469,17 @@ impl Workspace {
                 Ok(Event::Recent(entries)) => {
                     self.palette.entries = entries;
                     true
+                }
+                Ok(Event::Dashboard(result)) => {
+                    match result {
+                        Ok((rows, entries)) => {
+                            self.dashboard.error = None;
+                            self.palette.sessions = rows;
+                            self.palette.entries = entries;
+                        }
+                        Err(e) => self.dashboard.error = Some(e.to_string()),
+                    }
+                    false
                 }
                 Ok(Event::Sessions(sessions)) => {
                     self.palette.sessions = sessions;
@@ -511,7 +534,7 @@ impl Workspace {
             let t = &mut self.tabs[index];
             match t.pane.update() {
                 Err(e) => {
-                    self.message = Some(format!("{} · {e}", t.mark.name));
+                    self.message = Some(format!("{} · {e}", t.label()));
                     self.remove(index);
                     continue;
                 }
@@ -707,7 +730,44 @@ impl Workspace {
         }
         self.flyout.open = false;
         ui.request_repaint();
+        if !matches!(action, Action::Dashboard | Action::LoadHosts) {
+            self.dashboard.dismiss_float();
+        }
         match action {
+            Action::Dashboard => {
+                self.dashboard.toggle();
+                if self.dashboard.remote && self.dashboard.open {
+                    self.dashboard.hosts.reload();
+                    self.send(Job::Ssh(self.ssh_path.clone()))?;
+                }
+            }
+            Action::LoadHosts => {
+                self.dashboard.hosts.reload();
+                self.send(Job::Ssh(self.ssh_path.clone()))?;
+            }
+            Action::Access(open) => self.locate = Some(*open),
+            Action::Claim(id) => {
+                let id = if id.is_empty() { &self.active } else { &id };
+                if let Some(tab) = self.tabs.iter().find(|tab| tab.mark.name == *id)
+                    && let Some(peer) = tab.pane.shared()
+                    && peer.read_only()
+                    && let Some((target, name, pid)) = peer.session()
+                {
+                    self.locate = Some(super::dashboard::Open {
+                        target: target.cloned(),
+                        launch: crate::remote::Launch::Attach {
+                            name: name.into(),
+                            pid,
+                        },
+                        label: tab
+                            .mark
+                            .label
+                            .strip_prefix(&format!("{} · ", tr("Read only")))
+                            .unwrap_or(&tab.mark.label)
+                            .into(),
+                    });
+                }
+            }
             Action::Show(page) => {
                 match page {
                     Page::Commands => self.palette.target(self.active.clone()),
@@ -800,12 +860,14 @@ impl Workspace {
                 }
             }
             Action::Default => self.start_shell(ui, None, None, size)?,
-            Action::MoveToWindow(id) => self.move_tab = Some(id),
+            Action::MoveToWindow(id) => self.move_to_window(id),
             Action::Duplicate(id) => {
                 let Some(tab) = self.tabs.iter().find(|tab| tab.pane.id() == id) else {
                     return Ok(());
                 };
-                if let Some(ssh) = tab.pane.ssh() {
+                if tab.shared() {
+                    self.tab_dialog(tab.mark.name.clone(), Page::Details);
+                } else if let Some(ssh) = tab.pane.ssh() {
                     self.embedded(ui, (*ssh.destination).clone(), size)?;
                 } else if let Some(draft) = &tab.serial {
                     let mut draft = draft.clone();
@@ -822,7 +884,9 @@ impl Workspace {
                 }
             }
             Action::ToggleResident(index) => {
-                if self.tabs[index].embedded() {
+                if self.tabs[index].shared() {
+                    self.tab_dialog(self.tabs[index].mark.name.clone(), Page::Details);
+                } else if self.tabs[index].embedded() {
                     self.tab_dialog(self.tabs[index].mark.name.clone(), Page::Forwards);
                 } else {
                     let tab = &mut self.tabs[index];
@@ -863,14 +927,27 @@ impl Workspace {
                 }
             }
             Action::Details(name) => self.tab_dialog(name, Page::Details),
-            Action::CloseTab(name) => self.tab_dialog(name, Page::Terminate),
+            Action::CloseTab(name) => {
+                let target = if name.is_empty() { &self.active } else { &name };
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.shared() && t.mark.name == *target)
+                {
+                    self.remove(i);
+                } else {
+                    self.tab_dialog(name, Page::Terminate);
+                }
+            }
             Action::Detach(name) => {
                 if let Some(i) = if name.is_empty() {
                     self.current()
                 } else {
                     self.tabs.iter().position(|t| t.mark.name == name)
                 } {
-                    if self.tabs[i].embedded() {
+                    if self.tabs[i].shared() {
+                        self.remove(i);
+                    } else if self.tabs[i].embedded() {
                         ui.toast(tr("Built-in SSH is temporary and cannot detach."));
                     } else {
                         self.remove(i);
@@ -927,22 +1004,18 @@ impl Workspace {
                 }
             }
             Action::Stop(StopTarget::Tab(mark))
-                if self.tabs.iter().any(|t| t.embedded() && t.mark == mark) =>
+                if self.tabs.iter().any(|t| !t.hosted() && t.mark == mark) =>
             {
                 if let Some(i) = self.tabs.iter().position(|t| t.mark == mark) {
                     self.remove(i);
                 }
             }
             Action::Stop(target) => self.send(Job::Terminate(target))?,
-            Action::Window => {
-                std::process::Command::new(std::env::current_exe()?)
-                    .args(["--instance", &self.instance, "--new"])
-                    .spawn()?;
-            }
+            Action::Window => self.new_window(),
             Action::Close => ui.request_close(),
             Action::DetachAll => {
                 for tab in &mut self.tabs {
-                    tab.resident = !tab.embedded();
+                    tab.resident = tab.hosted();
                 }
                 self.dirty = true;
                 self.persist()?;
@@ -950,7 +1023,7 @@ impl Workspace {
             }
             Action::EndUnmarked => {
                 for i in (0..self.tabs.len()).rev() {
-                    if self.tabs[i].embedded() {
+                    if !self.tabs[i].hosted() {
                         self.remove(i);
                     } else if !self.tabs[i].resident {
                         self.send(Job::Terminate(StopTarget::Tab(self.tabs[i].mark.clone())))?;
@@ -962,13 +1035,19 @@ impl Workspace {
         Ok(())
     }
 
+    fn viewport(&self, ui: &Ui<'_>) -> Rect {
+        let (w, h) = ui.window_size();
+        let top = if self.mode == Mode::Window { BAR_H } else { 0. };
+        let x = self.dashboard.reserved(ui);
+        Rect::new(x, top, (w - x).max(1.), (h - top).max(1.))
+    }
+
     fn frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
         #[cfg(feature = "perf-counters")]
         crate::perf::frame(ui);
         self.taskbar.bind(ui);
-        let (w, h) = ui.window_size();
-        let top = if self.mode == Mode::Window { BAR_H } else { 0. };
-        let rect = Rect::new(0., top, w, (h - top).max(1.));
+        let rect = self.viewport(ui);
+        let top = rect.y;
         let layout = pane::render::Layout::new(ui, rect, &self.settings);
         let size = layout.size;
         if self.initial.is_some() {
@@ -1020,7 +1099,7 @@ impl Workspace {
         if self.close_pending && self.worker.as_ref().is_none_or(|w| w.pending == 0) {
             self.close_pending = false;
             self.chrome.cancel();
-            if self.tabs.iter().any(|tab| !tab.resident) {
+            if self.tabs.iter().any(|tab| !tab.resident && !tab.shared()) {
                 self.flyout.open = false;
                 self.palette
                     .show(Page::CloseWindow, &self.tabs, &self.settings);
@@ -1030,6 +1109,13 @@ impl Workspace {
                 return Ok(());
             }
         }
+        let idle = self.worker.as_ref().is_none_or(|w| w.pending == 0)
+            && !self.close_pending
+            && !self.chrome.captured()
+            && !self.palette.open();
+        if self.dashboard.sample_due(ui, idle) {
+            self.send(Job::Dashboard)?;
+        }
         self.groups.cards(rect, &mut self.cards);
         let authenticating = !self.palette.open()
             && !self.flyout.open
@@ -1038,18 +1124,40 @@ impl Workspace {
                 .and_then(|i| self.tabs[i].pane.ssh())
                 .is_some_and(|client| client.question.is_some());
         let locked = self.palette.open()
+            || self.dashboard.modal()
             || authenticating
             || self.picker.is_some()
             || self.flyout.open
             || self.close_pending
             || self.restoring.is_some();
-        let cancelled =
-            (self.chrome.captured() || self.chrome.confirming()) && ui.take_key(Key::Escape);
+        let over_board = self.dashboard.open
+            && ui
+                .pointer()
+                .is_some_and(|(x, y)| y >= top && x < self.dashboard.width(ui));
+        let dismiss = !locked
+            && self.dashboard.open
+            && !self.dashboard.pinned
+            && !self.chrome.menu_open()
+            && (ui.take_key(Key::Escape)
+                || (!over_board
+                    && ui.input().pressed
+                    && ui.pointer().is_some_and(|(_, y)| y >= top)));
+        if dismiss {
+            self.dashboard.toggle();
+            ui.request_repaint();
+        }
+        let cancelled = dismiss
+            || ((self.chrome.captured() || self.chrome.confirming()) && ui.take_key(Key::Escape));
         if locked || cancelled || ui.input().cancel || !ui.window_focused() {
             self.chrome.cancel();
         }
         let mut action = None;
-        if !locked && !cancelled && !self.chrome.captured() && !self.chrome.menu_open() {
+        if !over_board
+            && !locked
+            && !cancelled
+            && !self.chrome.captured()
+            && !self.chrome.menu_open()
+        {
             let input = ui.input();
             if (input.pressed || input.secondary || input.middle_pressed)
                 && let Some((x, y)) = input.pointer
@@ -1100,93 +1208,124 @@ impl Workspace {
                     other => action = action.take().or(other),
                 }
             }
-            let Some(current) = self.current() else {
-                ui.set_title(format_args!("TerraTerm · ReConsole / {}", self.instance));
-                chrome::home(ui);
-                return Ok(());
-            };
-            let focused = self.groups.group(current);
-            let focused_layout = if self.cards[focused] == rect {
-                layout
-            } else {
-                pane::render::Layout::new(ui, self.cards[focused], &self.settings)
-            };
-            let size = focused_layout.size;
-            let tab = &mut self.tabs[current];
-            if ui.window_focused() {
-                tab.unread = false;
-            }
-            ui.set_title(format_args!(
-                "{}{}  ·  {} / {}  ·  {} × {}  {}  — TerraTerm",
-                activity::Label(tab.pane.activity()),
-                tab.label(),
-                self.instance,
-                tab.mark.name,
-                size.cols,
-                size.rows,
-                tab.pane.status().unwrap_or("")
-            ));
-            ui.row().fill().gap(0.).children(|ui| -> io::Result<()> {
-                for g in 0..self.groups.len() {
-                    let index = self.groups.active(g);
-                    let card = self.cards[g];
-                    let tab = &mut self.tabs[index];
-                    let interactive = index == current
-                        && !locked
-                        && !cancelled
-                        && !self.chrome.captured()
-                        && !self.chrome.menu_open()
-                        && action.is_none();
-                    let result = ui.key(("pane", tab.pane.id()), |ui| {
-                        ui.column()
-                            .size(card.w, card.h)
-                            .overflow_hidden()
-                            .children(|ui| {
-                                let grid = if g == focused {
-                                    focused_layout
-                                } else {
-                                    pane::render::Layout::new(ui, card, &self.settings)
-                                };
-                                let result = tab.pane.ui(
+            ui.column()
+                .fill()
+                .gap(0.)
+                .pl(rect.x)
+                .children(|ui| -> io::Result<()> {
+                    let Some(current) = self.current() else {
+                        ui.set_title(format_args!("TerraTerm · ReConsole / {}", self.instance));
+                        chrome::home(ui);
+                        return Ok(());
+                    };
+                    let focused = self.groups.group(current);
+                    let focused_layout = if self.cards[focused] == rect {
+                        layout
+                    } else {
+                        pane::render::Layout::new(ui, self.cards[focused], &self.settings)
+                    };
+                    let size = focused_layout.size;
+                    let tab = &mut self.tabs[current];
+                    if ui.window_focused() {
+                        tab.unread = false;
+                    }
+                    ui.set_title(format_args!(
+                        "{}{}  ·  {} / {}  ·  {} × {}  {}  — TerraTerm",
+                        activity::Label(tab.pane.activity()),
+                        tab.label(),
+                        self.instance,
+                        tab.mark.name,
+                        size.cols,
+                        size.rows,
+                        tab.pane.status().unwrap_or("")
+                    ));
+                    ui.row().fill().gap(0.).children(|ui| -> io::Result<()> {
+                        for g in 0..self.groups.len() {
+                            let index = self.groups.active(g);
+                            let card = self.cards[g];
+                            let tab = &mut self.tabs[index];
+                            let interactive = index == current
+                                && !locked
+                                && (self.dashboard.pinned || !over_board)
+                                && !cancelled
+                                && !self.chrome.captured()
+                                && !self.chrome.menu_open()
+                                && action.is_none();
+                            let result = ui.key(("pane", tab.pane.id()), |ui| {
+                                ui.column()
+                                    .size(card.w, card.h)
+                                    .overflow_hidden()
+                                    .children(|ui| {
+                                        let grid = if g == focused {
+                                            focused_layout
+                                        } else {
+                                            pane::render::Layout::new(ui, card, &self.settings)
+                                        };
+                                        let result = tab.pane.ui(
+                                            ui,
+                                            grid,
+                                            &self.settings,
+                                            interactive,
+                                            &mut self.primary_selection,
+                                        );
+                                        if self.cards.len() > 1 && g == focused {
+                                            ui.row()
+                                                .absolute()
+                                                .top(0.)
+                                                .left(0.)
+                                                .right(0.)
+                                                .h(1.)
+                                                .bg(t.accent)
+                                                .children(|_| {});
+                                        }
+                                        result
+                                    })
+                            });
+                            if let Err(e) = result {
+                                self.remove(index);
+                                return Err(e);
+                            }
+                            if g + 1 < self.cards.len()
+                                && self.chrome.divider(
                                     ui,
-                                    grid,
-                                    &self.settings,
-                                    interactive,
-                                    &mut self.primary_selection,
-                                );
-                                if self.cards.len() > 1 && g == focused {
-                                    ui.row()
-                                        .absolute()
-                                        .top(0.)
-                                        .left(0.)
-                                        .right(0.)
-                                        .h(1.)
-                                        .bg(t.accent)
-                                        .children(|_| {});
-                                }
-                                result
-                            })
-                    });
-                    if let Err(e) = result {
-                        self.remove(index);
-                        return Err(e);
-                    }
-                    if g + 1 < self.cards.len()
-                        && self.chrome.divider(
+                                    g,
+                                    &self.cards,
+                                    &mut self.groups,
+                                    &t,
+                                    !locked && !cancelled,
+                                )
+                            {
+                                self.dirty = true;
+                                ui.request_repaint();
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    Ok(())
+                })?;
+            if self.dashboard.open {
+                let width = self.dashboard.width(ui);
+                let pick = ui
+                    .column()
+                    .absolute()
+                    .left(0.)
+                    .top(top)
+                    .w(width)
+                    .h(rect.h)
+                    .children(|ui| {
+                        self.dashboard.draw(
                             ui,
-                            g,
-                            &self.cards,
-                            &mut self.groups,
-                            &t,
-                            !locked && !cancelled,
+                            &self.settings,
+                            &self.instance,
+                            &self.tabs,
+                            &self.active,
+                            &self.palette,
                         )
-                    {
-                        self.dirty = true;
-                        ui.request_repaint();
-                    }
+                    });
+                if !locked {
+                    action = action.take().or(pick);
                 }
-                Ok(())
-            })?;
+            }
             Ok(())
         })?;
         self.dirty |=
@@ -1222,25 +1361,8 @@ impl Workspace {
 impl App for TerraTerm {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let window = ui.window();
-        if let Some((next, id)) = self.opening
-            && next == window
-        {
-            self.opening = None;
-            let Some((source, index)) = self.windows.iter_mut().find_map(|w| {
-                let i = w.tabs.iter().position(|tab| tab.pane.id() == id)?;
-                Some((w, i))
-            }) else {
-                ui.close_window();
-                return;
-            };
-            match source.split_window(ui, index) {
-                Ok(workspace) => self.windows.push(workspace),
-                Err(e) => {
-                    source.message = Some(e.to_string());
-                    ui.close_window();
-                    return;
-                }
-            }
+        if !self.prepare_window(ui) {
+            return;
         }
         let Some(index) = self
             .windows
@@ -1258,21 +1380,13 @@ impl App for TerraTerm {
         if let Err(e) = result {
             ui.toast(e).danger();
         }
-        // Drain outstanding settings/stop replies in their original workspace.
-        if self.opening.is_none()
-            && current.worker.as_ref().is_some_and(|w| w.pending == 0)
-            && let Some(id) = current.move_tab.take()
-            && current.tabs.iter().any(|t| t.pane.id() == id)
+        if let Some(open) = current.locate.take()
+            && let Err(e) = self.locate(ui, index, open)
         {
-            let next = Window::named(("terminal", current.window, id));
-            self.opening = Some((next, id));
-            let mut options = current.window_options();
-            if let Some((x, y)) = ui.window_position() {
-                options = options.position(x + 32., y + 32.);
-            }
-            ui.open_window(next, options);
-            ui.waker().wake();
+            ui.toast(e).danger();
         }
+        self.finish_handoffs();
+        self.transfer_frame(ui, index);
         if self.windows.len() > 1 {
             let settings = self.windows[index].settings.clone();
             for workspace in &mut self.windows {
@@ -1294,7 +1408,10 @@ impl App for TerraTerm {
         }
         if !workspace.dirty
             && workspace.worker.as_ref().is_none_or(|w| w.pending == 0)
-            && workspace.tabs.iter().all(|tab| tab.resident)
+            && workspace
+                .tabs
+                .iter()
+                .all(|tab| tab.resident || tab.shared())
         {
             return true;
         }
@@ -1303,17 +1420,11 @@ impl App for TerraTerm {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if let Some((next, id)) = self.opening
-            && !app.windows().contains(&next)
+        self.update_transfers(app);
+        if let Some(window) = self.focus.take()
+            && app.windows().contains(&window)
         {
-            self.opening = None;
-            if let Some(source) = self
-                .windows
-                .iter_mut()
-                .find(|w| w.tabs.iter().any(|t| t.pane.id() == id))
-            {
-                source.message = Some(tr("Could not open a new window").into());
-            }
+            app.focus_window(window);
         }
         self.windows.retain_mut(|w| {
             let settings = settings_window(w.window);

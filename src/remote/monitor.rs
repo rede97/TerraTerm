@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{Target, bad_reply, bridge::Bridge, control, live_pid, worker};
+use cpui::Waker;
+use reconsole_protocol::{valid_name, watch};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Notify, oneshot};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub name: String,
+    pub pid: u32,
+    pub attached: bool,
+    pub cols: u16,
+    pub rows: u16,
+    pub activity: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recent {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+}
+
+// Metadata RPCs race with exits, restarts and name reuse. A label belongs to
+// one observed process, never to whatever happens to have its name later.
+type Labels = BTreeMap<String, (u32, String)>;
+
+#[derive(Default)]
+struct Updates {
+    rows: Vec<Row>,
+    labels: Labels,
+    changed: bool,
+    closed: Option<io::Error>,
+    recent: Option<io::Result<Vec<Recent>>>,
+}
+
+struct Feed {
+    wake: Waker,
+    updates: Mutex<Updates>,
+    refresh: Notify,
+}
+
+pub struct Monitor {
+    feed: Arc<Feed>,
+    _cancel: oneshot::Sender<()>,
+}
+
+impl Monitor {
+    pub fn open(mut target: Target, wake: Waker) -> io::Result<Self> {
+        target.validate()?;
+        target.service.make_ascii_lowercase();
+        let feed = Arc::new(Feed {
+            wake,
+            updates: Mutex::default(),
+            refresh: Notify::new(),
+        });
+        let writer = feed.clone();
+        let cancel = worker(async move {
+            if let Err(error) = monitor(&target, &writer).await {
+                let mut updates = writer.updates.lock().unwrap();
+                updates.changed = false;
+                updates.closed = Some(error);
+                drop(updates);
+                writer.wake.wake();
+            }
+        })?;
+        Ok(Self {
+            feed,
+            _cancel: cancel,
+        })
+    }
+
+    pub fn drain(&mut self) -> Option<io::Result<Vec<Row>>> {
+        let mut updates = self.feed.updates.lock().unwrap();
+        if let Some(error) = updates.closed.take() {
+            return Some(Err(error));
+        }
+        if !std::mem::take(&mut updates.changed) {
+            return None;
+        }
+        let mut rows = updates.rows.clone();
+        for row in &mut rows {
+            if let Some((pid, label)) = updates.labels.get(&row.name)
+                && row.pid == *pid
+            {
+                row.label.clone_from(label);
+            } else {
+                row.label.clone_from(&row.name);
+            }
+        }
+        Some(Ok(rows))
+    }
+
+    pub fn recent(&mut self) -> Option<io::Result<Vec<Recent>>> {
+        self.feed.updates.lock().unwrap().recent.take()
+    }
+
+    pub fn refresh(&mut self) {
+        self.feed.refresh.notify_one();
+    }
+}
+
+async fn monitor(target: &Target, feed: &Feed) -> io::Result<()> {
+    let mut bridge = Bridge::stream(target, json!({"op":"watch"})).await?;
+    let membership = Notify::new();
+    // Keep the framed read alive during unrelated catalog requests. Cancelling
+    // a partial read on a refresh would lose stream synchronization.
+    tokio::select! {
+        result = sessions(&mut bridge, feed, &membership) => result,
+        result = catalog(target, feed, &membership) => result,
+    }
+}
+
+async fn sessions(bridge: &mut Bridge, feed: &Feed, membership: &Notify) -> io::Result<()> {
+    let mut state = watch::State::default();
+    let mut initial = true;
+    loop {
+        let current = state.apply(bridge.event().await?)?;
+        let rows = live_rows(current)?;
+        let mut updates = feed.updates.lock().unwrap();
+        if !initial && rows == updates.rows {
+            continue;
+        }
+        let added = initial
+            || rows.iter().any(|row| {
+                let old = updates.rows.binary_search_by(|r| r.name.cmp(&row.name));
+                !old.is_ok_and(|i| updates.rows[i].pid == row.pid)
+            });
+        initial = false;
+        updates.rows = rows;
+        updates.changed = true;
+        drop(updates);
+        if added {
+            membership.notify_one();
+        }
+        feed.wake.wake();
+    }
+}
+
+async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Result<()> {
+    // Don't race the initial watch baseline or publish a spurious empty list
+    // while waiting for it. The first baseline can legitimately have no rows.
+    membership.notified().await;
+    let mut restricted = false;
+    loop {
+        // List and history are separate permissions. Neither is a prerequisite
+        // for watch, and a slow or denied history call must not hide names.
+        let list = async {
+            let missing = {
+                let updates = feed.updates.lock().unwrap();
+                updates.rows.iter().any(|row| {
+                    !updates
+                        .labels
+                        .get(&row.name)
+                        .is_some_and(|(pid, _)| *pid == row.pid)
+                })
+            };
+            if missing
+                && let Ok(result) = Bridge::call(target, json!({"op":"list"})).await
+                && let Ok(labels) = labels(&result)
+            {
+                let mut updates = feed.updates.lock().unwrap();
+                if labels != updates.labels {
+                    updates.labels = labels;
+                    updates.changed = true;
+                    drop(updates);
+                    feed.wake.wake();
+                }
+            }
+        };
+        let history = async {
+            if !restricted {
+                let result = Bridge::call(target, json!({"op":"recent.list"}))
+                    .await
+                    .and_then(|value| recent(&value));
+                restricted = result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+                feed.updates.lock().unwrap().recent = Some(result);
+                feed.wake.wake();
+            }
+        };
+        tokio::join!(list, history);
+        tokio::select! {
+            _ = feed.refresh.notified() => restricted = false,
+            _ = membership.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+        }
+    }
+}
+
+fn live_rows(current: &BTreeMap<String, Value>) -> io::Result<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (name, session) in current {
+        let attached = match session["status"].as_str() {
+            Some("attached") => true,
+            Some("detached") => false,
+            Some("exited" | "unavailable") => continue,
+            _ => return Err(bad_reply()),
+        };
+        let host = &session["host"];
+        let dimension = |field: &str| {
+            host[field]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(bad_reply)
+        };
+        let hint = &host["telemetry"]["activity"];
+        let mut activity = display(&hint["kind"], 24);
+        if let Some(percent) = hint["percent"].as_u64().filter(|n| *n <= 100) {
+            if !activity.is_empty() {
+                activity.push(' ');
+            }
+            activity.push_str(&percent.to_string());
+            activity.push('%');
+        }
+        rows.push(Row {
+            name: name.clone(),
+            pid: live_pid(session)?,
+            attached,
+            cols: dimension("cols")?,
+            rows: dimension("rows")?,
+            activity,
+            label: String::new(),
+        });
+    }
+    Ok(rows)
+}
+
+fn display(value: &Value, limit: usize) -> String {
+    value
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(limit)
+        .map(|c| if control(c) { ' ' } else { c })
+        .collect()
+}
+
+// A Linux path may reach us over Windows SSH, or vice versa. Display only
+// the executable and directory, never arguments (which can include secrets).
+fn program(entry: &Value) -> String {
+    let executable = entry["command"][0].as_str().unwrap_or_default();
+    executable
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(128)
+        .filter(|c| !control(*c))
+        .collect()
+}
+
+fn labels(value: &Value) -> io::Result<Labels> {
+    let mut labels = Labels::new();
+    for session in value.as_array().ok_or_else(bad_reply)? {
+        let Some(name) = session["name"].as_str().filter(|s| valid_name(s)) else {
+            continue;
+        };
+        let Ok(pid) = live_pid(session) else { continue };
+        let mut label = program(session);
+        if session["auto_remove"] == false {
+            label = if label.is_empty() {
+                name.into()
+            } else {
+                format!("{name} · {label}")
+            };
+        }
+        let cwd = display(&session["cwd"], 512);
+        if !cwd.is_empty() {
+            if !label.is_empty() {
+                label.push_str(" · ");
+            }
+            label.push_str(&cwd);
+        }
+        if !label.is_empty() {
+            labels.insert(name.to_owned(), (pid, label));
+        }
+    }
+    Ok(labels)
+}
+
+fn recent(value: &Value) -> io::Result<Vec<Recent>> {
+    value
+        .as_array()
+        .ok_or_else(bad_reply)?
+        .iter()
+        .map(|entry| {
+            let id = entry["id"]
+                .as_str()
+                .filter(|id| valid_name(id))
+                .ok_or_else(bad_reply)?;
+            let label = program(entry);
+            if label.is_empty() {
+                return Err(bad_reply());
+            }
+            Ok(Recent {
+                id: id.to_owned(),
+                label,
+                detail: display(&entry["cwd"], 512),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_updates_replace_old_pid_and_optional_activity() {
+        let mut state = watch::State::default();
+        let initial = json!({"event":"initial","removed":[],"sessions":[
+            {"name":"job","status":"attached","host":{"pid":11,"cols":96,"rows":24,
+                "telemetry":{"activity":{"kind":"progress","percent":45}}}},
+            {"name":"old","status":"exited"}
+        ]});
+        let rows = live_rows(state.apply(initial).unwrap()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].activity, "progress 45%");
+        let change = json!({"event":"change","removed":["old"],"sessions":[
+            {"name":"job","status":"detached","host":{"pid":12,"cols":80,"rows":25}}
+        ]});
+        let rows = live_rows(state.apply(change).unwrap()).unwrap();
+        assert_eq!(rows[0].pid, 12);
+        assert!(!rows[0].attached);
+        assert!(rows[0].activity.is_empty());
+    }
+
+    #[test]
+    fn remote_metadata_does_not_disclose_arguments_or_display_controls() {
+        let data = json!([{"name":"job","host":{"pid":1},"id":"opaque",
+            "command":[r"C:\tools\editor.exe", "token=private"],"cwd":"/tmp/\u{1b}project"}]);
+        let history = recent(&data).unwrap();
+        assert_eq!(history[0].label, "editor.exe");
+        assert_eq!(history[0].detail, "/tmp/ project");
+        assert_eq!(
+            labels(&data).unwrap()["job"].1,
+            "editor.exe · /tmp/ project"
+        );
+        let mut named = data.clone();
+        named[0]["auto_remove"] = json!(false);
+        assert_eq!(
+            labels(&named).unwrap()["job"].1,
+            "job · editor.exe · /tmp/ project"
+        );
+        assert!(recent(&json!([{"id":"../job", "command":["bad"]}])).is_err());
+    }
+}
