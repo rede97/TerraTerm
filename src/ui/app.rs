@@ -1036,16 +1036,15 @@ impl Workspace {
     }
 
     fn viewport(&self, ui: &Ui<'_>) -> Rect {
-        let (w, h) = ui.window_size();
         let top = if self.mode == Mode::Window { BAR_H } else { 0. };
-        let x = self.dashboard.reserved(ui);
-        Rect::new(x, top, (w - x).max(1.), (h - top).max(1.))
+        self.dashboard.viewport(ui, top)
     }
 
     fn frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
         #[cfg(feature = "perf-counters")]
         crate::perf::frame(ui);
         self.taskbar.bind(ui);
+        let visible = self.dashboard.animate(ui);
         let rect = self.viewport(ui);
         let top = rect.y;
         let layout = pane::render::Layout::new(ui, rect, &self.settings);
@@ -1130,10 +1129,7 @@ impl Workspace {
             || self.flyout.open
             || self.close_pending
             || self.restoring.is_some();
-        let over_board = self.dashboard.open
-            && ui
-                .pointer()
-                .is_some_and(|(x, y)| y >= top && x < self.dashboard.width(ui));
+        let over_board = visible > 0. && ui.pointer().is_some_and(|(x, y)| y >= top && x < visible);
         let dismiss = !locked
             && self.dashboard.open
             && !self.dashboard.pinned
@@ -1209,9 +1205,11 @@ impl Workspace {
                 }
             }
             ui.column()
-                .fill()
+                .absolute()
+                .left(rect.x)
+                .top(rect.y)
+                .size(rect.w, rect.h)
                 .gap(0.)
-                .pl(rect.x)
                 .children(|ui| -> io::Result<()> {
                     let Some(current) = self.current() else {
                         ui.set_title(format_args!("TerraTerm · ReConsole / {}", self.instance));
@@ -1303,15 +1301,15 @@ impl Workspace {
                     })?;
                     Ok(())
                 })?;
-            if self.dashboard.open {
+            if visible > 0. {
                 let width = self.dashboard.width(ui);
                 let pick = ui
                     .column()
                     .absolute()
-                    .left(0.)
+                    .left(visible - width)
                     .top(top)
-                    .w(width)
-                    .h(rect.h)
+                    .size(width, rect.h)
+                    .disabled(!self.dashboard.open)
                     .children(|ui| {
                         self.dashboard.draw(
                             ui,
@@ -1322,7 +1320,7 @@ impl Workspace {
                             &self.palette,
                         )
                     });
-                if !locked {
+                if !locked && self.dashboard.open {
                     action = action.take().or(pick);
                 }
             }

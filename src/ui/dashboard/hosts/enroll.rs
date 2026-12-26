@@ -151,11 +151,9 @@ impl Form {
                     if let Some(source)=&self.selected{ui.text(&source.endpoint).mono().w_fill().truncate().text_size(FS_LABEL).text_color(t.muted);}
                     field(ui,t,tr("Service name"),|ui|{ui.text_input(&mut self.service).w_fill();});
                     kit::hairline(ui,t);
-                    ui.with_theme(Theme{surface:t.btn_solid,muted:t.inset,..ui.theme()},|ui|{
-                        ui.segmented(&mut self.existing).aria_label(tr("Device access")).w_fill().children(|group|{
-                            group.item(false,tr("Pair device"));
-                            group.item(true,tr("Existing key"));
-                        });
+                    kit::segmented(ui, t, &mut self.existing, tr("Device access"), true, |group| {
+                        group.item(false, tr("Pair device"));
+                        group.item(true, tr("Existing key"));
                     });
                     if self.existing{
                         field(ui,t,tr("Device key"),|ui|{ui.text_input(&mut self.key).placeholder(r"C:\…\device.rckey").w_fill();});

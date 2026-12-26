@@ -8,7 +8,7 @@ use super::{
     theme::{FS_BODY, FS_CAPTION, FS_LABEL, FS_XL, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{i18n::tr, recent, remote, serial, settings::Settings};
-use cpui::{IconName as Icon, Style, Theme, Ui};
+use cpui::{IconName as Icon, Rect, Style, Ui};
 use reconsole::Status;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ pub(super) struct Dashboard {
     pub next_sample: Option<Instant>,
     pub error: Option<String>,
     pub hosts: hosts::Board,
+    reveal: f32,
+    dock: f32,
     sessions_closed: bool,
     history_closed: bool,
 }
@@ -76,18 +78,26 @@ impl Dashboard {
             .min(ui.window_size().0 * 0.52)
             .floor()
     }
-    pub fn reserved(&self, ui: &Ui<'_>) -> f32 {
-        if self.open && self.pinned {
-            self.width(ui)
-        } else {
-            0.
+    pub fn animate(&mut self, ui: &mut Ui<'_>) -> f32 {
+        let reveal = kit::transition(ui, "sidebar", self.open);
+        if reveal == 0. && self.reveal > 0. {
+            // Keep expanded hosts intact until the last visible frame.
+            self.hosts.pause();
         }
+        self.reveal = reveal;
+        self.dock = kit::transition(ui, "sidebar-dock", self.open && self.pinned);
+        (self.width(ui) * reveal).round()
+    }
+    pub fn viewport(&self, ui: &Ui<'_>, top: f32) -> Rect {
+        let (w, h) = ui.window_size();
+        let left = (self.width(ui) * self.dock).round();
+        // Slide a full-width surface under the window edge. Resize the PTY
+        // only once, at the narrow end, not for every intermediate column.
+        let width = if self.dock == 1. { w - left } else { w };
+        Rect::new(left, top, width.max(1.), (h - top).max(1.))
     }
     pub fn toggle(&mut self) {
         self.open = !self.open;
-        if !self.open {
-            self.hosts.pause();
-        }
         self.next_sample = None;
     }
     pub fn dismiss_float(&mut self) {
@@ -129,122 +139,113 @@ impl Dashboard {
     ) -> Option<Action> {
         let t = settings.skin.tokens();
         let mut action = None;
-        let width = self.width(ui);
-        ui.row()
-            .w(width)
-            .h_fill()
-            .gap(0.)
-            .bg(t.sidebar)
-            .children(|ui| {
-                ui.column().fill().gap(0.).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .px(12.)
-                        .py(12.)
-                        .gap(6.)
-                        .children(|ui| {
-                            kit::logo(ui, 27.);
-                            ui.text("Terra")
-                                .font_weight(WEIGHT_TITLE)
-                                .text_size(FS_XL + 2.)
-                                .text_color(t.text);
-                            ui.spacer();
-                            if tool(
-                                ui,
-                                &t,
-                                Icon::Pin,
-                                if self.pinned {
-                                    tr("Float over terminal")
-                                } else {
-                                    tr("Pin sidebar")
-                                },
-                                self.pinned,
-                            ) {
-                                self.pinned = !self.pinned;
-                                ui.request_repaint();
-                            }
-                            if tool(
-                                ui,
-                                &t,
-                                Icon::SidebarCollapsed,
-                                tr("Collapse sidebar"),
-                                false,
-                            ) {
-                                action = Some(Action::Dashboard);
-                            }
-                        });
-                    ui.row().w_fill().px(12.).pb(12.).children(|ui| {
-                        let theme = Theme {
-                            muted: t.inset,
-                            surface: t.btn_solid,
-                            ..ui.theme()
-                        };
-                        if ui.with_theme(theme, |ui| {
-                            ui.segmented(&mut self.remote)
-                                .w_fill()
-                                .aria_label(tr("Session source"))
-                                .children(|group| {
-                                    group.item(false, "Local").icon(Icon::Laptop);
-                                    group.item(true, "Remote").icon(Icon::Server);
-                                })
-                        }) {
-                            if !self.remote {
-                                self.hosts.pause();
-                                self.next_sample = None;
+        ui.row().fill().gap(0.).bg(t.sidebar).children(|ui| {
+            ui.column().fill().gap(0.).children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .px(12.)
+                    .py(12.)
+                    .gap(6.)
+                    .children(|ui| {
+                        kit::logo(ui, 27.);
+                        ui.text("Terra")
+                            .font_weight(WEIGHT_TITLE)
+                            .text_size(FS_XL + 2.)
+                            .text_color(t.text);
+                        ui.spacer();
+                        if tool(
+                            ui,
+                            &t,
+                            Icon::Pin,
+                            if self.pinned {
+                                tr("Float over terminal")
                             } else {
-                                action = Some(Action::LoadHosts);
-                            }
+                                tr("Pin sidebar")
+                            },
+                            self.pinned,
+                        ) {
+                            self.pinned = !self.pinned;
                             ui.request_repaint();
                         }
+                        if tool(
+                            ui,
+                            &t,
+                            Icon::SidebarCollapsed,
+                            tr("Collapse sidebar"),
+                            false,
+                        ) {
+                            action = Some(Action::Dashboard);
+                        }
                     });
-                    kit::hairline(ui, &t);
-                    if self.remote {
-                        let selected = self
-                            .hosts
-                            .draw(ui, &t, settings, instance, tabs, active, palette);
-                        action = action.take().or(selected);
-                    } else {
-                        ui.scroll().fill().children(|ui| {
-                            ui.column()
-                                .w_fill()
-                                .px(8.)
-                                .pt(5.)
-                                .pb(12.)
-                                .gap(2.)
-                                .children(|ui| {
-                                    let picked = self.local(ui, &t, tabs, active, palette);
-                                    action = action.take().or(picked);
-                                });
-                        });
-                        kit::hairline(ui, &t);
-                        ui.row()
-                            .w_fill()
-                            .px(12.)
-                            .py(6.)
-                            .gap(8.)
-                            .items_center()
-                            .children(|ui| {
-                                ui.icon(Icon::Laptop).size(15.).text_color(t.muted);
-                                ui.text(instance)
-                                    .mono()
-                                    .text_size(FS_LABEL)
-                                    .w_fill()
-                                    .truncate()
-                                    .text_color(t.muted);
-                                if tool(ui, &t, Icon::Refresh, tr("Refresh"), false) {
-                                    self.next_sample = None;
-                                    ui.request_repaint();
-                                }
-                            });
+                ui.row().w_fill().px(12.).pb(12.).children(|ui| {
+                    if kit::segmented(
+                        ui,
+                        &t,
+                        &mut self.remote,
+                        tr("Session source"),
+                        true,
+                        |group| {
+                            group.item(false, "Local").icon(Icon::Laptop);
+                            group.item(true, "Remote").icon(Icon::Server);
+                        },
+                    ) {
+                        if !self.remote {
+                            self.hosts.pause();
+                            self.next_sample = None;
+                        } else {
+                            action = Some(Action::LoadHosts);
+                        }
+                        ui.request_repaint();
                     }
                 });
-                ui.column()
-                    .w(1.)
-                    .h_fill()
-                    .bg(t.line_strong)
-                    .children(|_| {});
+                kit::hairline(ui, &t);
+                if self.remote {
+                    let selected = self
+                        .hosts
+                        .draw(ui, &t, settings, instance, tabs, active, palette);
+                    action = action.take().or(selected);
+                } else {
+                    ui.scroll().fill().children(|ui| {
+                        ui.column()
+                            .w_fill()
+                            .px(8.)
+                            .pt(5.)
+                            .pb(12.)
+                            .gap(2.)
+                            .children(|ui| {
+                                let picked = self.local(ui, &t, tabs, active, palette);
+                                action = action.take().or(picked);
+                            });
+                    });
+                    kit::hairline(ui, &t);
+                    ui.row()
+                        .w_fill()
+                        .px(12.)
+                        .py(6.)
+                        .gap(8.)
+                        .items_center()
+                        .children(|ui| {
+                            ui.icon(Icon::Laptop).size(15.).text_color(t.muted);
+                            ui.text(instance)
+                                .mono()
+                                .text_size(FS_LABEL)
+                                .w_fill()
+                                .truncate()
+                                .text_color(t.muted);
+                            if tool(ui, &t, Icon::Refresh, tr("Refresh"), false) {
+                                self.next_sample = None;
+                                ui.request_repaint();
+                            }
+                        });
+                }
             });
+            ui.column()
+                .w(1.)
+                .h_fill()
+                .bg(t.line_strong)
+                .children(|_| {});
+        });
         action
     }
 }

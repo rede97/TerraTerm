@@ -21,7 +21,7 @@ use crate::{
     serial::Kind,
     settings::{Alignment, ImeMode, MAX_PADDING, Settings, UI_FONT_SIZES},
 };
-use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
+use cpui::{IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Ui};
 use fontpicker::{FontPicker, Outcome};
 use std::sync::LazyLock;
 
@@ -116,19 +116,10 @@ fn segments<V: PartialEq, const N: usize>(
     value: &mut V,
     options: [(V, &str); N],
 ) -> bool {
-    let theme = Theme {
-        muted: t.inset,
-        surface: t.btn_solid,
-        ..ui.theme()
-    };
-    ui.with_theme(theme, |ui| {
-        ui.segmented(value)
-            .aria_label(setting.label())
-            .children(|group| {
-                for (choice, label) in options {
-                    group.item(choice, label);
-                }
-            })
+    kit::segmented(ui, t, value, setting.label(), false, |group| {
+        for (choice, label) in options {
+            group.item(choice, label);
+        }
     })
 }
 

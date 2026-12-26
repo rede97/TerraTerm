@@ -394,18 +394,43 @@ pub fn group_title(ui: &mut Ui<'_>, text: &str, color: Color) {
         .text_color(color);
 }
 
+/// Opt into selection motion without turning on menu or editor feedback.
+pub fn segmented<V: PartialEq>(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    value: &mut V,
+    label: &str,
+    fill: bool,
+    items: impl FnOnce(&mut cpui::SegmentedUi<'_, '_, '_, V>),
+) -> bool {
+    let theme = cpui::Theme {
+        muted: t.inset,
+        surface: t.btn_solid,
+        ..ui.theme()
+            .with_motion_effect(cpui::MotionEffect::Feedback, true)
+    };
+    ui.with_theme(theme, |ui| {
+        let segments = ui.segmented(value).aria_label(label);
+        let segments = if fill { segments.w_fill() } else { segments };
+        segments.children(items)
+    })
+}
+
+pub fn transition(ui: &mut Ui<'_>, key: &str, on: bool) -> f32 {
+    ui.animate_with(key, f32::from(on), cpui::Motion::new(ui.theme().motion))
+}
+
 /// A switch, 32×18 as winc draws it.
 pub fn switch(ui: &mut Ui<'_>, t: &Tokens, on: &mut bool, key: &str) -> bool {
     let (w, h) = (SETTINGS_SWITCH_W, SETTINGS_SWITCH_H);
     let knob = h - 4.;
-    let mut clicked = false;
     let (_, hit) = interactive_keyed(ui, key, Style::column().size(w, h), |ui, _| {
+        let progress = transition(ui, "switch", *on);
         let inset = (h - knob) / 2.;
-        let (track, border, thumb, left) = if *on {
-            (t.switch_on, t.switch_on_border, t.knob_on, w - knob - inset)
-        } else {
-            (t.switch_off, t.switch_off_border, t.knob_off, inset)
-        };
+        let left = inset + (w - h) * progress;
+        let track = t.switch_off.mix(t.switch_on, progress);
+        let border = t.switch_off_border.mix(t.switch_on_border, progress);
+        let thumb = t.knob_off.mix(t.knob_on, progress);
         ui.column()
             .absolute()
             .inset(0.)
@@ -425,9 +450,9 @@ pub fn switch(ui: &mut Ui<'_>, t: &Tokens, on: &mut bool, key: &str) -> bool {
     });
     if hit.clicked() {
         *on = !*on;
-        clicked = true;
+        ui.request_repaint();
     }
-    clicked
+    hit.clicked()
 }
 
 /// A numeric stepper, as winc draws it: two 28px buttons around a 36px

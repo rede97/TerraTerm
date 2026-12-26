@@ -19,7 +19,7 @@ use crate::{
     settings::{Bookmark, Settings},
     workspace::StopTarget,
 };
-use cpui::{IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Theme, Ui};
+use cpui::{IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Ui};
 use reconsole::{SessionInfo, Status};
 use std::{io, path::PathBuf, sync::Arc};
 
@@ -1102,19 +1102,9 @@ impl Palette {
             serial::Kind::Raw
         };
         field(ui, t, tr("Mode"), |ui| {
-            let theme = Theme {
-                muted: t.inset,
-                surface: t.btn_solid,
-                ..ui.theme()
-            };
-            if ui.with_theme(theme, |ui| {
-                ui.segmented(&mut kind)
-                    .w_fill()
-                    .aria_label(tr("Mode"))
-                    .children(|group| {
-                        group.item(serial::Kind::Term, "Term");
-                        group.item(serial::Kind::Raw, "RAW");
-                    })
+            if kit::segmented(ui, t, &mut kind, tr("Mode"), true, |group| {
+                group.item(serial::Kind::Term, "Term");
+                group.item(serial::Kind::Raw, "RAW");
             }) {
                 self.serial.switch(kind);
             }
