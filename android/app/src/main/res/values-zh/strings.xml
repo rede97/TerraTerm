@@ -1,0 +1,65 @@
+<resources>
+    <string name="dashboard">概览</string>
+    <string name="terminal">终端</string>
+    <string name="settings">设置</string>
+    <string name="back">返回</string>
+    <string name="save">保存</string>
+    <string name="edit">编辑</string>
+    <string name="cancel">取消</string>
+    <string name="remove">移除</string>
+
+    <string name="introduction">会话留在电脑上运行。先添加电脑的 SSH 地址。</string>
+    <string name="prepare">在电脑上准备</string>
+    <string name="prepare_service">启动 ReConsole</string>
+    <string name="prepare_service_body">在 Windows 或 Linux 上启动服务，记下服务实例名。</string>
+    <string name="prepare_ssh">检查 SSH 访问</string>
+    <string name="prepare_ssh_body">开启 SSH，并允许当前账户通过 SSH 访问 ReConsole。</string>
+    <string name="prepare_pair">在主机上发起配对</string>
+    <string name="prepare_pair_body">准备好配对后再生成邀请，有效期为 10 分钟。</string>
+    <string name="sessions">会话</string>
+    <string name="history">启动历史</string>
+    <string name="disconnected">未连接</string>
+    <string name="saved_summary">已保存 %1$d 台主机 · 尚未同步</string>
+    <string name="sessions_offline">连接主机后才能查看会话。</string>
+    <string name="history_offline">尚未同步这台主机的启动历史。</string>
+
+    <string name="add_host">添加主机</string>
+    <string name="edit_host">编辑主机</string>
+    <string name="remove_host">移除主机</string>
+    <string name="remove_confirm">从手机移除 %1$s（%2$s）？不会结束会话，也不会撤销主机上的授权。</string>
+    <string name="alias">别名（可选）</string>
+    <string name="address">主机名或 IP 地址</string>
+    <string name="port">SSH 端口</string>
+    <string name="user">SSH 用户名</string>
+    <string name="service">ReConsole 服务实例</string>
+    <string name="invalid_address">请填写主机名或 IP，不含用户名和端口。</string>
+    <string name="invalid_port">端口范围为 1–65535。</string>
+    <string name="invalid_user">请填写账户名，不要包含密码或主机名。</string>
+    <string name="invalid_service">限 1–64 位英文字母、数字、下划线或短横线，不能以短横线开头。</string>
+    <string name="duplicate_host">这台主机的相同账户和服务实例已保存。</string>
+    <string name="local_only">此版本仅在手机上保存主机地址，不连接 SSH、不保存凭据，也不发起配对。</string>
+
+    <string name="no_terminal">尚未打开终端</string>
+    <string name="select_session">从概览选择会话。</string>
+    <string name="go_dashboard">前往概览</string>
+    <string name="device">设备与配对</string>
+    <string name="device_name">本机名称</string>
+    <string name="restore_default">恢复默认</string>
+    <string name="invalid_name">限 1–64 位英文字母、数字、短横线或下划线。</string>
+    <string name="name_help">申请访问时，主机通过此名称识别手机。改名只影响新的配对。</string>
+    <string name="hosts">SSH 主机与指纹</string>
+    <string name="hosts_summary">管理本机保存的地址与服务实例</string>
+    <string name="keyboard">终端与键盘</string>
+    <string name="keyboard_summary">字号与附加按键</string>
+    <string name="preview">终端预览</string>
+    <string name="font_size">字号</string>
+    <string name="extra_keys">显示附加按键</string>
+    <string name="appearance">外观与语言</string>
+    <string name="language">语言</string>
+    <string name="theme">主题</string>
+    <string name="follow_system">跟随系统</string>
+    <string name="light">浅色</string>
+    <string name="dark">深色</string>
+    <string name="about">关于与开源许可</string>
+    <string name="credits">界面设计参考 Jiumi（© 2026 ybblab，Apache 2.0），基于 AndroidX 和 Kotlin 构建。</string>
+</resources>

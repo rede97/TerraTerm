@@ -1,0 +1,68 @@
+<resources>
+    <string name="app_name" translatable="false">TerraTerm</string>
+    <string name="dashboard">Dashboard</string>
+    <string name="terminal">Terminal</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="save">Save</string>
+    <string name="edit">Edit</string>
+    <string name="cancel">Cancel</string>
+    <string name="remove">Remove</string>
+
+    <string name="introduction">Keep your sessions on your computer. Add its SSH address to get started.</string>
+    <string name="prepare">Prepare your computer</string>
+    <string name="prepare_service">Start ReConsole</string>
+    <string name="prepare_service_body">Run the service on Windows or Linux. Note the service name.</string>
+    <string name="prepare_ssh">Check SSH access</string>
+    <string name="prepare_ssh_body">Enable SSH and allow the ReConsole bridge for your account.</string>
+    <string name="prepare_pair">Pair from the host</string>
+    <string name="prepare_pair_body">Generate an invitation only when ready. It expires in 10 minutes.</string>
+    <string name="sessions">Sessions</string>
+    <string name="history">Launch history</string>
+    <string name="disconnected">Not connected</string>
+    <string name="saved_summary">Saved hosts: %1$d · No data synced</string>
+    <string name="sessions_offline">Connect to the host to see its sessions.</string>
+    <string name="history_offline">Launch history has not been synced.</string>
+
+    <string name="add_host">Add host</string>
+    <string name="edit_host">Edit host</string>
+    <string name="remove_host">Remove host</string>
+    <string name="remove_confirm">Remove %1$s (%2$s) from this phone? This does not stop sessions or revoke access on the host.</string>
+    <string name="alias">Alias (optional)</string>
+    <string name="address">Hostname or IP address</string>
+    <string name="port">SSH port</string>
+    <string name="user">SSH username</string>
+    <string name="service">ReConsole service</string>
+    <string name="invalid_address">Enter a hostname or IP without a username or port.</string>
+    <string name="invalid_port">Enter a port from 1 to 65535.</string>
+    <string name="invalid_user">Enter the account name without a password or host.</string>
+    <string name="invalid_service">Use 1–64 ASCII letters, digits, _ or -. Do not start with -.</string>
+    <string name="duplicate_host">This account and service are already saved for this host.</string>
+    <string name="local_only">This build saves addresses on this phone only. It does not connect to SSH, store credentials or pair devices.</string>
+
+    <string name="no_terminal">No open terminal</string>
+    <string name="select_session">Choose a session from Dashboard.</string>
+    <string name="go_dashboard">Go to Dashboard</string>
+    <string name="device">Device and pairing</string>
+    <string name="device_name">Device name</string>
+    <string name="restore_default">Restore default</string>
+    <string name="invalid_name">Use 1–64 ASCII letters, numbers, - or _.</string>
+    <string name="name_help">This name identifies your phone when you request access. Changes apply to new pairings only.</string>
+    <string name="hosts">SSH hosts and fingerprints</string>
+    <string name="hosts_summary">Manage saved addresses and services</string>
+    <string name="keyboard">Terminal and keyboard</string>
+    <string name="keyboard_summary">Font size and extra keys</string>
+    <string name="preview">Terminal preview</string>
+    <string name="font_size">Font size</string>
+    <string name="extra_keys">Show extra keys</string>
+    <string name="appearance">Appearance and language</string>
+    <string name="language">Language</string>
+    <string name="theme">Theme</string>
+    <string name="follow_system">System default</string>
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
+    <string name="about">About and open source licenses</string>
+    <string name="gpl" translatable="false">GPL-3.0-or-later</string>
+    <string name="apache" translatable="false">Apache License 2.0</string>
+    <string name="credits">Interface inspired by Jiumi (© 2026 ybblab, Apache 2.0). Built with AndroidX and Kotlin.</string>
+</resources>

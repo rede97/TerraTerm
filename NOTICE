@@ -1,6 +1,11 @@
 TerraTerm
 SPDX-License-Identifier: GPL-3.0-or-later
 
+The Android interface takes design cues from Jiumi (Copyright 2026 ybblab,
+https://github.com/ybblab/Jiumi, Apache License 2.0). Its ADB, root and
+monitoring components are not included. The Gradle wrapper is distributed
+under the Apache License 2.0; see LICENSE-Apache-2.0.
+
 The CPUI terminal pane, text selection, input, scrollback and taskbar code
 are adapted from ConView (e7dc9dd). This independent distribution does not
 require ConView. TTerm's terminal color schemes, Windows profiles, SSH and serial interaction conventions

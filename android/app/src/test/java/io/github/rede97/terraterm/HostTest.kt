@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.rede97.terraterm
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HostTest {
+    private val lab = Host("one", "Lab", "work.example", 22, "user", "lab")
+
+    @Test fun serviceIsPartOfIdentityButAliasAndCaseAreNot() {
+        val hosts = listOf(lab)
+        val second = lab.copy(id = "two", alias = "Desktop", address = "WORK.example", service = "LAB")
+        assertEquals(Host.Problem.Duplicate, second.problem(hosts))
+        assertNull(second.copy(service = "default").problem(hosts))
+        assertNull(second.copy(user = "other").problem(hosts))
+        assertNull(lab.copy(alias = "New name").problem(hosts))
+    }
+
+    @Test fun endpointKeepsThePortSeparateFromTheAddress() {
+        val ipv6 = lab.copy(address = "2001:db8::1", port = 65535)
+        assertNull(ipv6.problem(emptyList()))
+        assertEquals("user@[2001:db8::1]:65535", ipv6.destination)
+        for (bad in listOf("", "user@lab", "lab:22", "ssh://work", "10.1.1.256", "::1:invalid")) {
+            assertEquals(bad, Host.Problem.Address, lab.copy(address = bad).problem(emptyList()))
+        }
+        for (port in listOf(0, 65536)) assertEquals(Host.Problem.Port, lab.copy(port = port).problem(emptyList()))
+        assertNull(lab.copy(port = 1).problem(emptyList()))
+    }
+
+    @Test fun bridgeNamesAreNotCommandLines() {
+        for (bad in listOf("-option", "x;echo", "svc a", "a".repeat(65))) {
+            assertEquals(Host.Problem.Service, lab.copy(service = bad).problem(emptyList()))
+        }
+        assertNull(lab.copy(service = "a".repeat(64)).problem(emptyList()))
+    }
+
+    @Test fun defaultNamePreservesTheInstallationSuffixOnLongOrNonAsciiModels() {
+        val name = defaultDeviceName("Model ".repeat(30), "a91cf2")
+        assertTrue(validDeviceName(name))
+        assertTrue(name.endsWith("-a91cf2-terraterm"))
+        assertEquals("android-phone-a91cf2-terraterm", defaultDeviceName("手机", "a91cf2"))
+        assertFalse(validDeviceName("my phone"))
+        assertFalse(validDeviceName("-".repeat(65)))
+    }
+}

@@ -2,6 +2,12 @@
 
 **版本：0.1，供评审。** 目标用户是在电脑上启动任务、离开座位后想从手机看进度或接着操作的人。手机是受信任的 ReConsole 客户端，不在手机上再启动一套管理器。关闭应用、网络断开、终端分离都不等于结束远端进程。
 
+## 打开 Android 工程
+
+用 Android Studio 打开仓库中的 `android/`，Gradle JDK 选 **17**，安装 Android SDK Platform 35 和 Build-Tools 35.0.0。最低系统为 Android 11（API 30），支持真机和 x86_64 模拟器。命令行在 `android/` 运行 `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`（macOS/Linux 使用 `./gradlew`）。调试包名为 `io.github.rede97.terraterm.debug`，可与正式版共存。
+
+当前工程提供三个页面、本机主机地址簿、设备名、终端外观预览和中英文设置，不连接 SSH、不收取配对密钥。下文的远程交互是设计目标。界面使用 Kotlin 与 Jetpack Compose，构建不需要 NDK、CMake 或 Rust；也不需要部署手机端 ReConsole 服务。
+
 ## 1. 现在能否开工
 
 **可以开始主流程开发。** 现有服务足以实现“选主机 → 配对 → 查看会话 → 连接空闲终端 → 分离 → 从桌面继续”。首个里程碑是用手机接回同一个 Shell，不是先移植完整桌面设置。不能把两端的屏幕能力宣传为完全一致。

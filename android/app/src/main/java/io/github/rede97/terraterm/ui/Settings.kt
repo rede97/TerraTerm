@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.rede97.terraterm.ui
+
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.core.os.LocaleListCompat
+import io.github.rede97.terraterm.Appearance
+import io.github.rede97.terraterm.BuildConfig
+import io.github.rede97.terraterm.Host
+import io.github.rede97.terraterm.LocalSettings
+import io.github.rede97.terraterm.R
+import io.github.rede97.terraterm.validDeviceName
+
+internal enum class Section(val title: Int, val parent: Section? = null) {
+    Device(R.string.device), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
+    Appearance(R.string.appearance), About(R.string.about),
+    Gpl(R.string.gpl, About), Apache(R.string.apache, About),
+}
+
+@Composable
+internal fun Settings(settings: LocalSettings, open: (Section) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Header(stringResource(R.string.settings))
+        Groups {
+            Group {
+                Item(Glyph.Phone, stringResource(R.string.device), settings.deviceName, { open(Section.Device) })
+                Divider()
+                Item(Glyph.Computer, stringResource(R.string.hosts), stringResource(R.string.hosts_summary), { open(Section.Hosts) })
+            }
+            Group {
+                Item(Glyph.Terminal, stringResource(R.string.keyboard), stringResource(R.string.keyboard_summary),
+                    { open(Section.Keyboard) })
+                Divider()
+                Item(Glyph.Theme, stringResource(R.string.appearance), themeLabels()[settings.appearance.ordinal],
+                    { open(Section.Appearance) })
+            }
+            Group {
+                Item(Glyph.Info, stringResource(R.string.about), BuildConfig.VERSION_NAME, { open(Section.About) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsPage(
+    section: Section, settings: LocalSettings, open: (Section) -> Unit, edit: (Host?) -> Unit, back: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        Header(stringResource(section.title), back) {
+            if (section == Section.Hosts && settings.hosts.isNotEmpty()) AddHostButton { edit(null) }
+        }
+        when (section) {
+            Section.Device -> Device(settings)
+            Section.Hosts -> SavedHosts(settings.hosts, edit)
+            Section.Keyboard -> TerminalPreferences(settings)
+            Section.Appearance -> AppearanceSettings(settings)
+            Section.About -> About(open)
+            Section.Gpl -> License(R.raw.gpl)
+            Section.Apache -> License(R.raw.apache)
+        }
+    }
+}
+
+@Composable
+private fun Device(settings: LocalSettings) {
+    var name by rememberSaveable { mutableStateOf(settings.deviceName) }
+    val valid = validDeviceName(name)
+    Groups {
+        Group {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                Field(R.string.device_name, name, { name = it }, if (valid) null else R.string.invalid_name, last = true)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { name = settings.defaultName }, enabled = name != settings.defaultName) {
+                        Text(stringResource(R.string.restore_default))
+                    }
+                    TextButton(onClick = { settings.rename(name) }, enabled = valid && name != settings.deviceName) {
+                        Text(stringResource(R.string.save))
+                    }
+                }
+            }
+        }
+        Hint(stringResource(R.string.name_help))
+        Preparation()
+    }
+}
+
+@Composable
+private fun themeLabels() = listOf(stringResource(R.string.follow_system), stringResource(R.string.light), stringResource(R.string.dark))
+
+@Composable
+private fun AppearanceSettings(settings: LocalSettings) {
+    val tags = listOf("", "zh", "en")
+    val locales = AppCompatDelegate.getApplicationLocales()
+    val active = if (locales.isEmpty) "" else locales[0]?.language
+    Groups {
+        Choices(stringResource(R.string.theme), themeLabels(), settings.appearance.ordinal) {
+            settings.changeAppearance(Appearance.entries[it])
+        }
+        Choices(stringResource(R.string.language), listOf(stringResource(R.string.follow_system), "中文", "English"),
+            tags.indexOf(active)) {
+            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tags[it]))
+        }
+    }
+}
+
+@Composable
+private fun Choices(title: String, options: List<String>, selected: Int, choose: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Hint(title)
+        Group {
+            Column(Modifier.selectableGroup()) {
+                options.forEachIndexed { index, label ->
+                    val active = index == selected
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(active, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        if (active) Icon(Glyph.Check, null, Modifier.size(18.dp), Blue)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun About(open: (Section) -> Unit) {
+    Groups {
+        Group {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Image(painterResource(R.drawable.terraterm), null, Modifier.size(52.dp))
+                Column {
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleMedium)
+                    Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.gpl), "TerraTerm", { open(Section.Gpl) })
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle", { open(Section.Apache) })
+        }
+        Hint(stringResource(R.string.credits))
+    }
+}
+
+@Composable
+private fun License(resource: Int) {
+    val context = LocalContext.current
+    val license = remember(resource) { context.resources.openRawResource(resource).bufferedReader().use { it.readText() } }
+    SelectionContainer(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text(license, style = MaterialTheme.typography.bodySmall)
+    }
+}
