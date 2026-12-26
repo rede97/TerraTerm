@@ -48,7 +48,12 @@ impl TerraTerm {
             (None, remote::Launch::Observe { name, pid }) => {
                 Connection::observe(&workspace.runtime, name, pid, ui.waker())?
             }
-            (None, remote::Launch::Replay(id)) => return workspace.send(Job::Replay(id, size)),
+            (None, remote::Launch::Replay(_) | remote::Launch::Profile { .. }) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Choose a saved host"),
+                ));
+            }
             (Some(target), launch) => Connection::Remote(remote::Connection::open(
                 target,
                 launch,

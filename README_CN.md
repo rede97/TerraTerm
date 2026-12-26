@@ -16,9 +16,9 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 
 ## 快速开始
 
-下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装程序仅为当前用户安装，已包含持久版 `OpenConsole.exe`，无需另装 ReConsole 或 `conpty.dll`。
+下载 [Windows x64 安装包](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe)，核对 [SHA-256 校验值](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256)后运行。从开始菜单打开 TerraTerm。安装包与便携 ZIP 均包含配套的 `reconsole.exe` 和持久版 `OpenConsole.exe`，不需要 `conpty.dll`。安装不会自动开启共享。
 
-升级或卸载前请先结束仍在运行的会话，包括已分离的后台会话。卸载会保留设置和会话数据。
+升级或卸载前请先结束所有会话（包括已分离的后台会话），停止本目录的 ReConsole 管理服务，再关闭 TerraTerm。卸载会保留设置和会话数据。
 
 <details>
 <summary>从源码构建</summary>
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK 和宿主。Cargo **不会构建终端宿主**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe`，将它与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。串口由该宿主直接管理。不要使用或替换系统同名文件。
+当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK、服务和宿主。构建 TerraTerm **不会构建这些程序**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe` 和 `reconsole.exe`，将两者与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -61,15 +61,23 @@ cargo build --locked --bins
 
 在新建标签的下拉菜单中点「新建配置…」，或进入「设置 → 配置」，两处使用同一个编辑器。只需填写名称和命令，例如名称和命令都填 `omp`。工作目录在启动时选择，不保存在自定义配置中。也可以先复制自动发现的配置再编辑。
 
-点击本地 Shell 右侧的文件夹图标，或在 `Ctrl+T` 面板选中 Shell 后按 `Ctrl+Enter`，在 Windows 资源管理器式对话框中通过侧栏、地址栏或搜索选择目录并启动。点击名称仍按原方式启动。也可以用「打开文件夹…」（`Ctrl+Shift+O`），先选目录再选配置。
+点击本地 Shell 右侧的文件夹图标，或在 `Ctrl+T` 面板选中 Shell 后按 `Tab` 或 `Ctrl+Enter`，在 Windows 资源管理器式对话框中通过侧栏、地址栏或搜索选择目录并启动。点击名称或按 `Enter` 仍直接启动。也可以用「打开文件夹…」（`Ctrl+Shift+O`），先选目录再选配置。
 
 点击顶栏最左侧的侧栏按钮或按 `Ctrl+Shift+B`。侧栏默认悬浮，不改变终端尺寸；点图钉可固定在终端旁。再次点击侧栏按钮可收起。**Local** 显示同一用户、同一命名空间的运行会话和启动历史。`Ctrl+Shift+R` 仍可快速搜索会话和历史；`Ctrl+Shift+H` 只搜索历史。按 `↑`/`↓` 选择，`Enter` 打开，`Esc` 退出。
+
+点击 **Session** 数量右侧的 `+` 打开创建面板。在远程主机下，选择该主机保存的 ReConsole 配置；在 Shell 上按 `Tab` 可浏览远端目录。点击 **History** 数量右侧的垃圾桶并确认，只清空相应主机的启动历史，不会结束会话。远程新建和清空需要不限会话的管理权限。终端窗口最小为 720 × 480 逻辑像素。
+
+会话行显示终端标题和工作目录。终端未上报目录时显示启动目录。点击左侧状态图标查看配置、命令、目录、宿主 PID 和运行时间；旧版宿主未上报的字段会标明。配置名按现有模板匹配，不是启动时的历史快照。会话行的 × 需要确认才会终止进程，所有连接都会断开；远端需要相应的管理权限。历史行的 × 只删除这一项。内建 russh 的 × 只断开连接。
 
 同一应用的会话会定位到原窗口。其他客户端占用的会话以只读文本快照持续更新，不发送输入、不调整对方窗口尺寸，也不回放滚动历史。原客户端分离后，点击只读标签旁的眼睛尝试接入；不会强制抢占。关闭只读视图或远程标签不会终止宿主。内建 russh 不由 ReConsole 托管，不能共享。
 
 Windows 上共享会话需要相同的用户、登录会话、权限级别和受信宿主路径。若 ReConsole 单独安装，可在启动 TerraTerm 前将环境变量 `TERRATERM_RECONSOLE_DIR` 设为受信任的 ReConsole 安装目录（含持久版 `OpenConsole.exe` 的本机绝对路径）。该目录会替代内置宿主，不能混用两个目录。请先处理旧目录中仍在运行的会话。
 
 ### 远程 ReConsole
+
+在被访问的电脑上，点击侧栏右上角图钉左侧的钥匙。需要共享时，勾选「允许 SSH」并启动服务。选择一个会话或所有会话，再选择只读、控制或管理权限，创建限时邀请。只向可信设备传递邀请码。对方请求配对后，核对设备指纹、权限和范围，输入对方显示的**确认码**并批准。可在此取消邀请或撤销设备，撤销不会终止会话。共享的是设备授权，不是私钥。
+
+还需配置系统 OpenSSH。安装时可选将安装目录加入当前用户 PATH；使用便携版时请自行将可信目录加入 SSH 登录账户的 PATH。用 `ssh 主机别名 where.exe reconsole.exe` 核实指向同一安装目录。限定单个会话的设备只能查看获准的会话，使用已有密钥时需填写对应的会话名。
 
 **Remote → 添加远程主机** 只接受已启用的 `~/.ssh/config` 别名或 `ssh.json` 配置。与本地 OpenSSH 标签不同，此处通过系统 OpenSSH 访问远端 **ReConsole**。两端需使用支持只读查看和按 PID 接入的新版 ReConsole，远端 `reconsole` 须在 SSH 的 PATH 内。先验证主机密钥并配置免交互登录。
 
@@ -172,7 +180,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-运行 Release 版本时，把相同的运行文件放入 `target\release\`。在 Git Bash 中执行 `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer`，传入可信的独立宿主包及其 SHA-256，即可生成安装包。脚本会下载并校验固定版本的便携 Inno Setup 编译器。省略 `--installer` 则生成便携 ZIP。产物位于 `target/dist/`。
+运行 Release 版本时，把相同的运行文件放入 `target\release\`。在 Git Bash 中执行 `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer`，传入可信的宿主包及其 SHA-256。脚本从同一份 ReConsole 源码构建管理器，并下载和校验固定版本的便携 Inno Setup 编译器。安装包和便携 ZIP 均生成在 `target/dist/`，省略 `--installer` 只生成 ZIP。CI 使用路径依赖发布时须提供配套的 `reconsole_rev` 完整提交号，并用 `core_rev` 指定支持控制台标题的 Core SDK 提交。
 
 ### 发布前终端测试（按需运行）
 

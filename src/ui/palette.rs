@@ -3,6 +3,11 @@
 //! (`src/ui/kit/confirm.css`), drawn as opaque CPUI overlays.
 pub(super) mod flyout;
 mod forwards;
+mod inspect;
+mod launcher;
+mod sharing;
+pub(super) use inspect::Session;
+use launcher::{Launcher, RemoteChoice};
 
 use super::{
     SPLIT_PANES, Tab,
@@ -43,6 +48,8 @@ pub enum Page {
     Commands,
     Tabs,
     Sessions,
+    Inspect,
+    Sharing,
     Recent,
     Local,
     Ssh,
@@ -60,6 +67,8 @@ impl Page {
             Self::Commands => tr("Command palette"),
             Self::Tabs => tr("Switch tab"),
             Self::Sessions => tr("ReConsole sessions"),
+            Self::Inspect => tr("Session details"),
+            Self::Sharing => tr("Share this PC"),
             Self::Recent => tr("Recent launches"),
             Self::Local => tr("New local terminal"),
             Self::Ssh => tr("Local OpenSSH"),
@@ -103,6 +112,12 @@ pub enum Action {
     Flyout,
     Dashboard,
     LoadHosts,
+    NewRemote(Box<crate::remote::Target>),
+    RemoteChoice(RemoteChoice),
+    ConfirmClear(Option<Box<crate::remote::Target>>),
+    EditRemote(Box<crate::remote::Target>, crate::remote::catalog::Edit),
+    Share,
+    Inspect(Box<Session>, bool),
     Access(Box<super::dashboard::Open>),
     Claim(String),
     OpenWith(PathBuf),
@@ -234,6 +249,13 @@ impl Item {
         }
     }
 
+    fn shell(&self) -> bool {
+        matches!(
+            self.action,
+            Some(Action::Start(_) | Action::RemoteChoice(RemoteChoice::Shell(_)))
+        )
+    }
+
     fn group(mut self, group: &'static str) -> Self {
         self.group = Some(group);
         self
@@ -277,6 +299,11 @@ impl Item {
     }
 }
 
+enum Clear {
+    List,
+    Sidebar(Option<Box<crate::remote::Target>>),
+}
+
 #[derive(Default)]
 pub struct Palette {
     page: Option<Page>,
@@ -285,7 +312,7 @@ pub struct Palette {
     selected: usize,
     visible: Vec<usize>,
     focus_search: bool,
-    confirm_clear: bool,
+    confirm_clear: Option<Clear>,
     confirm_stop: Option<StopTarget>,
     delete_held: bool,
     parent: Option<(Page, String, usize)>,
@@ -297,6 +324,9 @@ pub struct Palette {
     pub embedded: bool,
     pub ssh_error: Option<String>,
     forwards: forwards::State,
+    launcher: Option<Launcher>,
+    sharing: Option<sharing::Panel>,
+    inspector: Option<inspect::Inspector>,
     has_embedded: bool,
     pub local: Arc<[Profile]>,
     pub entries: Arc<[Entry]>,
@@ -312,11 +342,14 @@ impl Palette {
 
     fn begin(&mut self, page: Page) {
         self.page = Some(page);
+        self.launcher = None;
+        self.sharing = None;
+        self.inspector = None;
         self.embedded = false;
         self.live_serial = None;
         self.parent = None;
         self.folder = None;
-        self.confirm_clear = false;
+        self.confirm_clear = None;
         self.focus_search = !page.dialog();
         self.query.clear();
         self.error.clear();
@@ -355,7 +388,45 @@ impl Palette {
     }
 
     pub fn can_switch(&self) -> bool {
-        !self.confirm_clear && self.page.is_none_or(|page| !page.dialog())
+        self.confirm_clear.is_none()
+            && self.sharing.is_none()
+            && self.inspector.is_none()
+            && self.page.is_none_or(|page| !page.dialog())
+    }
+
+    pub fn share(&mut self, instance: &str) {
+        self.begin(Page::Sharing);
+        self.sharing = Some(sharing::Panel::new(instance.to_owned()));
+    }
+
+    pub fn inspect(&mut self, ui: &Ui<'_>, session: Box<Session>, confirm: bool) -> io::Result<()> {
+        let panel = inspect::Inspector::new(ui, session, confirm)?;
+        self.begin(Page::Inspect);
+        self.inspector = Some(panel);
+        Ok(())
+    }
+
+    pub fn confirm_history(&mut self, target: Option<Box<crate::remote::Target>>) {
+        self.begin(Page::Recent);
+        self.confirm_clear = Some(Clear::Sidebar(target));
+    }
+
+    fn finish_clear(&mut self, confirmed: bool) -> Option<Action> {
+        let scope = self.confirm_clear.take()?;
+        if matches!(scope, Clear::List) {
+            self.focus_search = true;
+        } else {
+            self.close();
+        }
+        if !confirmed {
+            return None;
+        }
+        Some(match scope {
+            Clear::Sidebar(Some(host)) => {
+                Action::EditRemote(host, crate::remote::catalog::Edit::Clear)
+            }
+            _ => Action::ClearRecent,
+        })
     }
 
     pub fn showing_sessions(&self) -> bool {
@@ -364,7 +435,10 @@ impl Palette {
 
     pub fn close(&mut self) {
         self.page = None;
-        self.confirm_clear = false;
+        self.launcher = None;
+        self.inspector = None;
+        self.sharing = None;
+        self.confirm_clear = None;
         self.parent = None;
         self.confirm_stop = None;
     }
@@ -375,6 +449,9 @@ impl Palette {
 
     pub fn populate(&mut self, tabs: &[Tab], settings: &Settings) {
         use Action::*;
+        if self.launcher.is_some() {
+            return;
+        }
         let keys = &settings.keybindings;
         self.confirm_stop = None;
         self.items.clear();
@@ -766,9 +843,10 @@ impl Palette {
         }
         let pid = item.host_pid?;
         let target = match action {
-            Action::Join(name) => StopTarget::Detached {
+            Action::Join(name) => StopTarget::Session {
                 name: name.clone(),
                 pid,
+                attached: false,
             },
             Action::Select(name) => {
                 let tab = tabs
@@ -791,14 +869,33 @@ impl Palette {
         let ctrl = ui.input().command;
         let shift = ui.input().shift;
         let enter = !composing && ui.take_key(Key::Enter);
-        if self.confirm_clear {
+        if let Some(scope) = &self.confirm_clear {
             let mut clear = enter;
+            let mut cancel = false;
             kit::dialog_header(ui, t, tr("Clear history"), None);
-            kit::dialog_footer(ui, t, |ui| {
-                if kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false) {
-                    self.focus_search = true;
-                    self.confirm_clear = false;
+            ui.column().w_fill().px(16.).py(8.).gap(5.).children(|ui| {
+                if let Clear::Sidebar(Some(host)) = scope {
+                    ui.text(format_args!(
+                        "{} · {} / {}",
+                        host.host.alias,
+                        host.host.endpoint(),
+                        host.service
+                    ))
+                    .w_fill()
+                    .text_size(FS_BODY)
+                    .text_color(t.text);
+                } else {
+                    ui.text("Local").text_size(FS_BODY).text_color(t.text);
                 }
+                ui.text(tr(
+                    "Remove all launch history? Running sessions will not be affected.",
+                ))
+                .w_fill()
+                .text_size(FS_LABEL)
+                .text_color(t.muted);
+            });
+            kit::dialog_footer(ui, t, |ui| {
+                cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
                 clear |= kit::button(
                     ui,
                     t,
@@ -809,10 +906,9 @@ impl Palette {
                     false,
                 );
             });
-            if clear {
-                self.focus_search = true;
-                self.confirm_clear = false;
-                return Some(Action::ClearRecent);
+            if cancel || clear {
+                ui.request_repaint();
+                return self.finish_clear(clear && !cancel);
             }
             return None;
         }
@@ -822,7 +918,12 @@ impl Palette {
         let history_keys = page.has_history() && !composing && ui.window_focused();
         let plain_delete = ui.input().shortcuts.contains(&Shortcut::new(Key::Delete));
         let delete = history_keys && self.delete_pressed(ui);
-        let tab = history_keys && !ctrl && !shift && ui.take_key(Key::Tab);
+        let browsing = self.launcher.as_ref().is_some_and(Launcher::nested);
+        let can_pick_folder = page == Page::Local && self.folder.is_none() && !browsing;
+        let tab = (history_keys || can_pick_folder && !composing && ui.window_focused())
+            && !ctrl
+            && !shift
+            && ui.take_key(Key::Tab);
         let mut clear = delete && ctrl && shift;
         if up || down || !history_keys || ui.input().pressed || clear {
             self.confirm_stop = None;
@@ -860,7 +961,11 @@ impl Palette {
                 kit::editors(ui, |ui| {
                     let search = ui
                         .text_input(&mut self.query)
-                        .placeholder(page.placeholder())
+                        .placeholder(if browsing {
+                            tr("Search folders…")
+                        } else {
+                            page.placeholder()
+                        })
                         .autofocus()
                         .w_fill()
                         .response();
@@ -970,17 +1075,25 @@ impl Palette {
                                 action = Some(Action::ForgetRecent(entry.id.clone()));
                                 self.focus_search = true;
                             }
-                        } else if self.folder.is_none()
-                            && let Some(Action::Start(profile)) = &item.action
+                        } else if can_pick_folder
+                            && item.shell()
                             && (kit::chrome_button(
                                 ui,
                                 t,
                                 Icon::FolderOpen,
                                 tr("Choose a folder for this shell"),
-                                "Ctrl+Enter",
-                            ) || (picked && ctrl && enter))
+                                "Tab / Ctrl+Enter",
+                            ) || picked && (tab || ctrl && enter))
                         {
-                            action = Some(Action::OpenFolder(Some(profile.clone())));
+                            action = match &item.action {
+                                Some(Action::Start(profile)) => {
+                                    Some(Action::OpenFolder(Some(profile.clone())))
+                                }
+                                Some(Action::RemoteChoice(RemoteChoice::Shell(alias))) => {
+                                    Some(Action::RemoteChoice(RemoteChoice::Browse(alias.clone())))
+                                }
+                                _ => None,
+                            };
                         }
                     });
                 });
@@ -1023,6 +1136,8 @@ impl Palette {
                             .is_some_and(|entry| entry.serial.is_some());
                         hint(ui, "Tab", None, if serial { tr("Serial") } else { "Shell" });
                         hint(ui, "Del", None, tr("Remove"));
+                    } else if can_pick_folder && selected.is_some_and(Item::shell) {
+                        hint(ui, "Tab", Some(Icon::FolderOpen), tr("Choose folder"));
                     } else if selected
                         .is_some_and(|item| item.host_pid.is_some() && item.action.is_some())
                     {
@@ -1057,7 +1172,7 @@ impl Palette {
                 }
             });
         if clear && !self.entries.is_empty() {
-            self.confirm_clear = true;
+            self.confirm_clear = Some(Clear::List);
             ui.request_repaint();
             return None;
         }
@@ -1509,6 +1624,18 @@ impl Palette {
         };
         let mut action = None;
         let mut dismiss = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
+        if dismiss
+            && self
+                .sharing
+                .as_mut()
+                .is_some_and(sharing::Panel::cancel_confirmation)
+        {
+            dismiss = false;
+            ui.request_repaint();
+        }
+        if dismiss && self.launcher.as_ref().is_some_and(Launcher::nested) {
+            return Some(Action::RemoteChoice(RemoteChoice::Back));
+        }
         if dismiss && page == Page::Forwards && self.forwards.cancel_remove() {
             dismiss = false;
             self.focus_search = true;
@@ -1522,10 +1649,10 @@ impl Palette {
             self.populate(tabs, settings);
             ui.request_repaint();
             return None;
-        } else if dismiss && self.confirm_clear {
-            self.confirm_clear = false;
-            dismiss = false;
-            self.focus_search = true;
+        } else if dismiss && self.confirm_clear.is_some() {
+            self.finish_clear(false);
+            ui.request_repaint();
+            return None;
         }
         // `.pal-overlay` / `.cf-overlay`: the scrim; a press outside dismisses.
         // A float layer is a widget of its own, so it needs no hit area inside.
@@ -1573,6 +1700,12 @@ impl Palette {
                             ui.request_repaint();
                         }
                     }
+                } else if let Some(panel) = &mut self.sharing {
+                    ui.key(page, |ui| panel.ui(ui, &t, &self.sessions));
+                } else if let Some(panel) = &mut self.inspector {
+                    action = ui.key(page, |ui| panel.ui(ui, &t, &mut dismiss));
+                } else if self.launcher.is_some() {
+                    action = ui.key("host-launcher", |ui| self.remote_list(ui, &t, tabs));
                 } else if page == Page::Forwards {
                     if let Some(client) = tabs
                         .iter()
@@ -1620,12 +1753,60 @@ mod tests {
         palette.items[0].host_pid = Some(20);
         assert!(palette.delete_selected(&[], false).is_none());
         assert!(matches!(palette.delete_selected(&[], false),
-            Some(Action::Stop(StopTarget::Detached { name, pid: 20 })) if name == "run-a"));
+            Some(Action::Stop(StopTarget::Session { name, pid: 20, attached:false })) if name == "run-a"));
         assert!(palette.confirm_stop.is_none());
         palette.selected = 1;
         assert!(
             matches!(palette.delete_selected(&[], false), Some(Action::ForgetRecent(id)) if id == "launch")
         );
+    }
+
+    #[test]
+    fn tab_on_a_filtered_shell_picks_its_directory_instead_of_launching_it() {
+        struct Launcher {
+            palette: Palette,
+            settings: Settings,
+            action: Option<Action>,
+        }
+        impl cpui::App for Launcher {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                if let Some(action) =
+                    self.palette
+                        .ui(ui, &[], &self.settings, &flyout::Flyout::default(), 32.)
+                {
+                    self.action = Some(action);
+                }
+            }
+        }
+        let mut launcher = Launcher {
+            palette: Palette::default(),
+            settings: Settings::default(),
+            action: None,
+        };
+        let selected = profiles::custom("tools", "cmd.exe /d").unwrap();
+        launcher.palette.local = [
+            profiles::custom("regular", "cmd.exe").unwrap(),
+            selected.clone(),
+        ]
+        .into();
+        launcher.palette.show(Page::Local, &[], &launcher.settings);
+        let mut ctx = cpui::Context::new(launcher.settings.skin.ui());
+        let mut surface = cpui::Offscreen::new(800., 480., 1.).unwrap();
+        ctx.frame(&mut surface, &mut launcher);
+        ctx.input.text.push_str("tools");
+        ctx.frame(&mut surface, &mut launcher);
+        for ctrl in [false, true] {
+            ctx.input.command = ctrl;
+            ctx.input.push_key(if ctrl { Key::Enter } else { Key::Tab });
+            ctx.frame(&mut surface, &mut launcher);
+            assert!(
+                matches!(launcher.action.take(),Some(Action::OpenFolder(Some(p))) if p==selected)
+            );
+        }
+        ctx.input.command = false;
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut launcher);
+        assert!(matches!(launcher.action,Some(Action::Start(p)) if p==selected));
     }
 
     #[test]

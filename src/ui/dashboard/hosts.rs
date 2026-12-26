@@ -49,6 +49,11 @@ struct Pin {
     source: Source,
     service: String,
     key: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    // A non-authoritative UI hint. ReConsole authorizes every operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manage: Option<bool>,
 }
 impl Pin {
     fn target(&self, settings: &Settings, palette: &Palette) -> io::Result<remote::Target> {
@@ -106,6 +111,7 @@ impl Watch {
         t: &Tokens,
         tabs: &[Tab],
         active: &str,
+        pin: &Pin,
     ) -> io::Result<Option<Action>> {
         if let Some(update) = self.monitor.drain() {
             self.rows = Some(update?);
@@ -118,46 +124,53 @@ impl Watch {
             note(ui, t, tr("Connecting…"), false);
             return Ok(None);
         };
-        section(
+        let manage = pin.manage.unwrap_or_else(|| {
+            pin.session.is_some()
+                || !matches!(&self.recent,Some(Err(e)) if e.kind()==io::ErrorKind::PermissionDenied)
+        });
+        if section(
             ui,
             t,
-            tr("Running sessions"),
+            Section::Session {
+                create: manage && pin.session.is_none(),
+            },
             rows.len(),
             &mut self.sessions_closed,
-        );
+        ) {
+            return Ok(Some(Action::NewRemote(Box::new(self.target.clone()))));
+        }
         if !self.sessions_closed {
             if rows.is_empty() {
                 note(ui, t, tr("No running sessions"), false);
             }
             for r in rows {
-                ui.key(&r.name, |ui| {
+                ui.key((&r.name, r.pid), |ui| {
                     let existing = tabs.iter().find(|tab| {
                         tab.pane.shared().and_then(|c| c.session())
                             == Some((Some(&self.target), r.name.as_str(), r.pid))
                     });
-                    let badge = if existing
-                        .is_some_and(|t| t.pane.shared().is_some_and(|p| !p.read_only()))
-                    {
-                        Badge::Here
-                    } else if r.attached {
-                        Badge::Busy
-                    } else {
-                        Badge::Free
-                    };
-                    let mut detail = format!("PID {} · {} × {}", r.pid, r.cols, r.rows);
-                    if !r.activity.is_empty() && r.activity != "idle" {
-                        detail.push_str(" · ");
-                        detail.push_str(&r.activity);
-                    }
-                    if row(
+                    let controller =
+                        existing.filter(|tab| tab.pane.shared().is_some_and(|p| !p.read_only()));
+                    let title = controller
+                        .and_then(|tab| tab.pane.title())
+                        .unwrap_or(&r.title);
+                    let badge = Badge::host(controller.is_some(), r.attached, &r.activity);
+                    let directory = controller
+                        .and_then(|tab| tab.pane.directory())
+                        .unwrap_or(&r.directory);
+                    let Some(pick) = session_row(
                         ui,
                         t,
-                        Icon::Terminal,
-                        &r.label,
-                        &detail,
+                        title,
+                        directory,
+                        Icon::Folder,
                         badge,
                         existing.is_some_and(|t| t.mark.name == active),
-                    ) {
+                        manage,
+                    ) else {
+                        return;
+                    };
+                    if pick == Pick::Open {
                         let name = r.name.clone();
                         let pid = r.pid;
                         action = Some(
@@ -168,24 +181,34 @@ impl Watch {
                                 } else {
                                     remote::Launch::Attach { name, pid }
                                 },
-                                label: format!("{} · {}", self.target.host.alias, r.label),
+                                label: format!("{} · {}", self.target.host.alias, title),
                             }
                             .action(),
                         );
+                    } else {
+                        let session = Session::remote(
+                            &self.target,
+                            r,
+                            title,
+                            directory,
+                            badge.status(),
+                            manage,
+                        );
+                        action = Some(Action::Inspect(Box::new(session), pick == Pick::Remove));
                     }
                 });
             }
         }
-        section(
-            ui,
-            t,
-            tr("Launch history"),
-            self.recent
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map_or(0, Vec::len),
-            &mut self.history_closed,
-        );
+        let count = self
+            .recent
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, Vec::len);
+        if section(ui, t, Section::History, count, &mut self.history_closed) {
+            return Ok(Some(Action::ConfirmClear(Some(Box::new(
+                self.target.clone(),
+            )))));
+        }
         if !self.history_closed {
             match &self.recent {
                 None => note(ui, t, tr("Loading…"), false),
@@ -202,15 +225,17 @@ impl Watch {
                     }
                     for entry in history {
                         ui.key(&entry.id, |ui| {
-                            if row(
-                                ui,
-                                t,
-                                Icon::History,
-                                &entry.label,
-                                &entry.detail,
-                                Badge::History,
-                                false,
-                            ) {
+                            let Some(remove) =
+                                history_row(ui, t, Icon::History, &entry.label, &entry.detail)
+                            else {
+                                return;
+                            };
+                            if remove {
+                                action = Some(Action::EditRemote(
+                                    Box::new(self.target.clone()),
+                                    remote::catalog::Edit::Remove(entry.id.clone()),
+                                ));
+                            } else {
                                 action = Some(
                                     Open {
                                         target: Some(self.target.clone()),
@@ -240,7 +265,7 @@ struct Host {
 impl Host {
     fn connect(&self, ui: &Ui<'_>, settings: &Settings, palette: &Palette) -> io::Result<Watch> {
         let target = self.pin.target(settings, palette)?;
-        let monitor = remote::Monitor::open(target.clone(), ui.waker())?;
+        let monitor = remote::Monitor::open(target.clone(), self.pin.session.clone(), ui.waker())?;
         Ok(Watch {
             target,
             monitor,
@@ -334,7 +359,7 @@ impl Host {
                     "SSH profile missing, changed or disabled",
                 )));
             } else {
-                match w.draw(ui, t, tabs, active) {
+                match w.draw(ui, t, tabs, active, pin) {
                     Ok(pick) => action = pick,
                     Err(e) => *watched = Err(e),
                 }
@@ -401,11 +426,18 @@ impl Host {
     }
 }
 
+struct Pending {
+    target: Box<remote::Target>,
+    edit: remote::catalog::Edit,
+    request: remote::catalog::Request<()>,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Board {
     path: PathBuf,
     hosts: Vec<Host>,
     editor: Option<enroll::Form>,
+    pending: Vec<Pending>,
     error: Option<String>,
 }
 impl Board {
@@ -417,6 +449,61 @@ impl Board {
     }
     pub fn modal(&self) -> bool {
         self.editor.is_some()
+    }
+    pub fn edit(
+        &mut self,
+        target: Box<remote::Target>,
+        edit: remote::catalog::Edit,
+        ui: &Ui<'_>,
+    ) -> io::Result<()> {
+        if self
+            .pending
+            .iter()
+            .any(|p| p.target == target && p.edit == edit)
+        {
+            return Ok(());
+        }
+        let request = edit.send(&target, ui.waker())?;
+        self.pending.push(Pending {
+            target,
+            edit,
+            request,
+        });
+        Ok(())
+    }
+    pub fn finish_edits(&mut self, ui: &mut Ui<'_>) {
+        use remote::catalog::Edit;
+        self.pending.retain_mut(|pending| {
+            let Some(result) = pending.request.poll() else {
+                return true;
+            };
+            if let Err(error) = result {
+                ui.toast(format!("{} · {error}", pending.target.host.alias))
+                    .danger();
+                return false;
+            }
+            for host in &mut self.hosts {
+                if let Some(Ok(w)) = &mut host.watch
+                    && &w.target == pending.target.as_ref()
+                {
+                    match &pending.edit {
+                        Edit::Clear => w.recent = Some(Ok(Vec::new())),
+                        Edit::Remove(id) => {
+                            if let Some(Ok(history)) = &mut w.recent {
+                                history.retain(|item| item.id != *id);
+                            }
+                        }
+                        Edit::Abort { name, pid, .. } => {
+                            if let Some(rows) = &mut w.rows {
+                                rows.retain(|r| r.name != *name || r.pid != *pid);
+                            }
+                        }
+                    }
+                    w.monitor.refresh();
+                }
+            }
+            false
+        });
     }
     pub fn pause(&mut self) {
         for host in &mut self.hosts {

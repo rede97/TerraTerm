@@ -80,6 +80,7 @@ pub struct Connection {
     events: mpsc::Receiver<Event>,
     _cancel: oneshot::Sender<()>,
     pub endpoint: String,
+    pub started: std::time::Instant,
     // Connection parameters only. A duplicate authenticates independently and
     // cannot claim the original tab's existing listener ports.
     pub destination: Arc<Host>,
@@ -125,6 +126,7 @@ impl Connection {
             events,
             _cancel: cancel,
             endpoint,
+            started: std::time::Instant::now(),
             destination,
             question: None,
             rules: Vec::new(),

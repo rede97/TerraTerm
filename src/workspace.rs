@@ -55,21 +55,32 @@ pub enum LaunchHistory {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StopTarget {
     Tab(Bookmark),
-    Detached { name: String, pid: u32 },
+    Session {
+        name: String,
+        pid: u32,
+        attached: bool,
+    },
 }
 
 impl StopTarget {
     pub fn name(&self) -> &str {
         match self {
             Self::Tab(mark) => &mark.name,
-            Self::Detached { name, .. } => name,
+            Self::Session { name, .. } => name,
         }
     }
 
     pub fn matches(&self, info: &SessionInfo) -> bool {
         let (status, pid) = match self {
             Self::Tab(mark) => (Status::Attached, mark.pid),
-            Self::Detached { pid, .. } => (Status::Detached, *pid),
+            Self::Session { pid, attached, .. } => (
+                if *attached {
+                    Status::Attached
+                } else {
+                    Status::Detached
+                },
+                *pid,
+            ),
         };
         info.name == self.name()
             && info.status == status
@@ -208,7 +219,12 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
                     "The session was disconnected; the process was not ended",
                 )));
             }
-            session.terminate()?;
+            match &target {
+                StopTarget::Tab(mark) => session.terminate_for(mark.pid)?,
+                StopTarget::Session { pid, attached, .. } => {
+                    session.terminate_if(*pid, *attached)?
+                }
+            }
             return Ok(Event::Stopping(target));
         }
         Job::Claim(name, _, size) => (runtime.get(&name)?, None, None, size),
@@ -377,16 +393,24 @@ mod tests {
             error: None,
         };
         assert_eq!(detached(&info, Some(&saved)).unwrap(), 42);
-        let target = StopTarget::Detached {
+        let target = StopTarget::Session {
             name: saved.name.clone(),
             pid: saved.pid,
+            attached: false,
         };
         assert!(target.matches(&info));
         info.status = Status::Attached;
         assert!(!target.matches(&info));
+        let occupied = StopTarget::Session {
+            name: saved.name.clone(),
+            pid: saved.pid,
+            attached: true,
+        };
+        assert!(occupied.matches(&info));
         info.status = Status::Detached;
         info.host.as_mut().unwrap().pid = 43;
         assert!(!target.matches(&info));
+        assert!(!occupied.matches(&info));
         assert!(detached(&info, Some(&saved)).is_err());
         assert_eq!(detached(&info, None).unwrap(), 43);
         for status in [Status::Exited, Status::Attached, Status::Unavailable] {

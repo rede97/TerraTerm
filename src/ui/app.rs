@@ -173,7 +173,7 @@ impl Workspace {
         cpui::Options::new("TerraTerm · ReConsole")
             .app_id(recent::app_id(&self.instance))
             .size(980, 600)
-            .min_size(540, 410)
+            .min_size(720, 480)
             .centered()
             .decorations(false)
             .theme(self.settings.skin.ui())
@@ -496,6 +496,7 @@ impl Workspace {
                 }
                 Ok(Event::Stopping(target)) => {
                     self.palette.sessions.retain(|info| !target.matches(info));
+                    self.dashboard.next_sample = None;
                     // EOF may have removed the tab before the acknowledgement.
                     if let StopTarget::Tab(mark) = target
                         && let Some(index) = self.tabs.iter().position(|tab| tab.mark == mark)
@@ -681,7 +682,7 @@ impl Workspace {
         self.receive(ui)?;
         ui.set_title(format_args!("{} — TerraTerm", tr("Settings")));
         let page = self.page.get_or_insert_with(|| {
-            chrome::taskbar::set_icon(ui);
+            chrome::taskbar::configure_window(ui);
             SettingsPage::new(&self.settings)
         });
         if let Some(panel) = self.profile_panel.take() {
@@ -722,6 +723,7 @@ impl Workspace {
             action,
             Action::ForgetRecent(_)
                 | Action::ClearRecent
+                | Action::RemoteChoice(_)
                 | Action::OpenWith(_)
                 | Action::Forward(..)
         ) && !(matches!(action, Action::Stop(_)) && self.palette.showing_sessions())
@@ -730,7 +732,18 @@ impl Workspace {
         }
         self.flyout.open = false;
         ui.request_repaint();
-        if !matches!(action, Action::Dashboard | Action::LoadHosts) {
+        if !matches!(
+            action,
+            Action::Dashboard
+                | Action::LoadHosts
+                | Action::ConfirmClear(_)
+                | Action::Share
+                | Action::Inspect(..)
+                | Action::Stop(_)
+                | Action::ForgetRecent(_)
+                | Action::EditRemote(..)
+                | Action::ClearRecent
+        ) {
             self.dashboard.dismiss_float();
         }
         match action {
@@ -745,6 +758,22 @@ impl Workspace {
                 self.dashboard.hosts.reload();
                 self.send(Job::Ssh(self.ssh_path.clone()))?;
             }
+            Action::NewRemote(target) => self.palette.new_remote(ui, target)?,
+            Action::RemoteChoice(choice) => {
+                if let Some(next) =
+                    self.palette
+                        .remote_choice(ui, choice, self.settings.history_mib)?
+                {
+                    self.action(ui, next, size)?;
+                }
+            }
+            Action::ConfirmClear(target) => self.palette.confirm_history(target),
+            Action::Share => {
+                self.send(Job::Sessions)?;
+                self.palette.share(&self.instance);
+            }
+            Action::Inspect(session, confirm) => self.palette.inspect(ui, session, confirm)?,
+            Action::EditRemote(target, edit) => self.dashboard.hosts.edit(target, edit, ui)?,
             Action::Access(open) => self.locate = Some(*open),
             Action::Claim(id) => {
                 let id = if id.is_empty() { &self.active } else { &id };
@@ -1115,6 +1144,7 @@ impl Workspace {
         if self.dashboard.sample_due(ui, idle) {
             self.send(Job::Dashboard)?;
         }
+        self.dashboard.hosts.finish_edits(ui);
         self.groups.cards(rect, &mut self.cards);
         let authenticating = !self.palette.open()
             && !self.flyout.open

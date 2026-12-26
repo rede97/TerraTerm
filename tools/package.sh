@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# From TerraTerm's root, in Git Bash. Supply the trusted host archive and its SHA256.
+# From TerraTerm's root in Git Bash, with the trusted SDK checkout at ../console_test.
 set -euo pipefail
 if [[ ($# != 2 && ($# != 3 || $3 != --installer)) || ${1##*/} != reconsole-tty-windows-x64.zip || ! $2 =~ ^[[:xdigit:]]{64}$ ]]; then
     echo 'Usage: bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 [--installer]' >&2
@@ -16,15 +16,42 @@ for file in OpenConsole.exe LICENSE-Microsoft-Terminal; do
     test -s "$stage/$file"
 done
 check_x64() {
-    local pe
-    pe=$(od -An -tu4 -j60 -N4 "$1")
-    [[ $(od -An -tx2 -j"$((pe+4))" -N2 "$1" | tr -d ' ') == 8664 ]] || { echo "Expected x64: $1" >&2; exit 1; }
+    local mz pe header
+    mz=$(od -An -tx2 -N2 "$1")
+    pe=$(od -An -tu4 -j60 -N4 "$1" | tr -d '[:space:]')
+    [[ $pe =~ ^[0-9]+$ ]] || { echo "Missing PE offset: $1" >&2; exit 1; }
+    header=$(od -An -tx2 -j"$pe" -N6 "$1")
+    [[ ${mz//[[:space:]]/} == 5a4d && ${header//[[:space:]]/} == 455000008664 ]] || { echo "Expected x64 PE: $1" >&2; exit 1; }
 }
 check_x64 "$stage/OpenConsole.exe"
 cargo build --release --locked --bins --target-dir target
-check_x64 target/release/terraterm.exe
-cp target/release/terraterm.exe "$stage/"
+# Never pick up a manager from PATH, an old release, or another SDK checkout.
+sdk=$(cargo pkgid --locked -p reconsole | tr -d '\r')
+(
+    cd ../console_test
+    if [[ $sdk == path+file://* ]]; then
+        local_sdk=$(cargo pkgid --locked -p reconsole | tr -d '\r')
+        [[ $sdk == "$local_sdk" ]] || { echo 'ReConsole SDK path mismatch' >&2; exit 1; }
+    else
+        head=$(git rev-parse HEAD)
+        changes=$(git status --porcelain)
+        [[ ${sdk%%#*} == "git+https://github.com/rede97/ReConsole.git?rev=$head" && -z $changes ]] || {
+            echo 'Use a clean ../console_test checkout at the pinned ReConsole SDK revision' >&2
+            exit 1
+        }
+    fi
+    cargo build --release --locked -p reconsole-service --bin reconsole --target-dir target
+)
+cp target/release/terraterm.exe ../console_test/target/release/reconsole.exe "$stage/"
+check_x64 "$stage/terraterm.exe"
+check_x64 "$stage/reconsole.exe"
+cp ../console_test/LICENSE-MIT "$stage/LICENSE-ReConsole"
 cp LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE assets/fonts/OFL.txt "$stage/"
+
+portable=terraterm-windows-x64.zip
+"$tar" -a -cf "$stage/$portable" -C "$stage" terraterm.exe reconsole.exe OpenConsole.exe \
+    LICENSE-ReConsole LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
+packages=("$portable")
 if [[ ${3:-} == --installer ]]; then
     version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -37,10 +64,9 @@ if [[ ${3:-} == --installer ]]; then
         || { tail -25 "$stage/compiler.log"; exit 1; }
     MSYS2_ARG_CONV_EXCL='*' "$stage/inno/ISCC.exe" /Q "/DVersion=$version" \
         "/DPayload=$(cygpath -aw "$stage")" "/O$(cygpath -aw "$stage")" tools/setup.iss
-    package=terraterm-setup-x64.exe
-else
-    package=terraterm-windows-x64.zip
-    "$tar" -a -cf "$stage/$package" -C "$stage" terraterm.exe OpenConsole.exe LICENSE-Microsoft-Terminal LICENSE LICENSE-Apache-2.0 LICENSE-TTerm NOTICE OFL.txt
+    packages+=(terraterm-setup-x64.exe)
 fi
-mv "$stage/$package" target/dist/
-(cd target/dist && sha256sum "$package" | tee "$package.sha256")
+for package in "${packages[@]}"; do
+    mv "$stage/$package" target/dist/
+    (cd target/dist && sha256sum "$package" | tee "$package.sha256")
+done

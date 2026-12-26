@@ -2,9 +2,10 @@
 //! Paired ReConsole sessions over system OpenSSH, independent of the embedded
 //! SSH terminal. Dropping the UI handle cancels only its bridge, never the host.
 mod bridge;
+pub mod catalog;
 mod monitor;
 
-pub use bridge::pair;
+pub use bridge::{Pairing, pair};
 pub use monitor::{Monitor, Recent, Row};
 
 use crate::{i18n::tr, ssh::Host};
@@ -27,10 +28,27 @@ pub struct Target {
 }
 
 #[derive(Clone, Debug)]
+pub enum Location {
+    Shell(Option<String>),
+    Serial(String),
+}
+
+#[derive(Clone, Debug)]
 pub enum Launch {
-    Attach { name: String, pid: u32 },
-    Observe { name: String, pid: u32 },
+    Attach {
+        name: String,
+        pid: u32,
+    },
+    Observe {
+        name: String,
+        pid: u32,
+    },
     Replay(String),
+    Profile {
+        alias: String,
+        location: Location,
+        history_mib: u32,
+    },
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -151,6 +169,7 @@ impl Connection {
                 (Some(name.clone()), Some(*pid))
             }
             Launch::Replay(id) if valid_name(id) => (None, None),
+            Launch::Profile { .. } => (None, None),
             _ => return Err(invalid("Invalid ReConsole session or launch ID")),
         };
         let (commands, input) = if read_only {
@@ -280,8 +299,24 @@ async fn run(
 ) -> io::Result<()> {
     let (name, pid) = match launch {
         Launch::Attach { name, pid } | Launch::Observe { name, pid } => (name, pid),
-        Launch::Replay(id) => {
-            let session = Bridge::call(target, json!({"op":"recent.start", "id":id})).await?;
+        create => {
+            let request = match create {
+                Launch::Replay(id) => json!({"op":"recent.start","id":id}),
+                Launch::Profile {
+                    alias,
+                    location,
+                    history_mib,
+                } => {
+                    let mut request = json!({"op":"profile.start","alias":alias,"history":format!("{history_mib}MiB")});
+                    match location {
+                        Location::Shell(cwd) => request["cwd"] = cwd.into(),
+                        Location::Serial(port) => request["port"] = port.into(),
+                    }
+                    request
+                }
+                _ => unreachable!(),
+            };
+            let session = Bridge::call(target, request).await?;
             let (name, pid) = started(&session)?;
             output.send(Event::Started(name.into(), pid)).await?;
             (name.to_owned(), pid)

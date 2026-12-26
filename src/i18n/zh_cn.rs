@@ -8,7 +8,127 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Toggle sidebar" => "切换侧边栏",
         "Pin sidebar" => "固定侧边栏",
         "Float over terminal" => "悬浮在终端上方",
-        "Collapse sidebar" => "收起侧边栏",
+        "Not reported" => "未上报",
+        "Aborting requires management access" => "需要管理权限才能终止会话",
+        "Confirmation code" => "确认码",
+        "On the host, open Share this PC, check the fingerprint and enter this code." => {
+            "在主机上打开“共享本机”，核对设备指纹并输入此确认码。"
+        }
+        "Working directory" => "工作目录",
+        "Uptime" => "运行时间",
+        "Profile" => "配置",
+        "Connected here" => "本窗口已连接",
+        "Detached" => "已分离",
+        "Error" => "错误",
+        "Paused" => "已暂停",
+        "Finished" => "已完成",
+        "Invalid session name" => "会话名称无效",
+        "Only for a session-scoped key" => "仅限单一会话的密钥需填写",
+        "This session is attached. Aborting ends the process for every client and discards unsaved work." => {
+            "此会话正在使用中。终止将断开所有客户端，并丢弃未保存的工作。"
+        }
+        "Share this PC" => "共享本机",
+        "Observe" => "只读",
+        "Control" => "控制",
+        "Manage" => "管理",
+        "All sessions" => "所有会话",
+        "Service stopped" => "服务已停止",
+        "Allow SSH" => "允许 SSH",
+        "Start service" => "启动服务",
+        "Start the service to manage devices. This manual start does not change sign-in or on-demand settings." => {
+            "启动服务后即可管理设备。手动启动不会更改登录自启或按需启动设置。"
+        }
+        "Running" => "运行中",
+        "SSH allowed" => "已允许 SSH",
+        "SSH off" => "未允许 SSH",
+        "Stop service" => "停止服务",
+        "To pair, stop this service, then turn on Allow SSH and start it again." => {
+            "如需配对，请先停止此服务，开启“允许 SSH”后再启动。"
+        }
+        "Paired devices" => "已配对设备",
+        "No paired devices." => "暂无已配对设备。",
+        "Revoke" => "撤销授权",
+        "Stop service?" => "停止服务？",
+        "Revoke device access?" => "撤销设备授权？",
+        "Connected clients will be disconnected and the current invite will expire." => {
+            "已连接的客户端将断开，当前邀请码将失效。"
+        }
+        "Terminal sessions will keep running. You can reconnect after restarting the service." => {
+            "终端会话会继续运行，重新启动服务后可再次连接。"
+        }
+        "Confirm stop" => "确认停止",
+        "This device will disconnect and must pair again. Its sessions keep running." => {
+            "此设备将断开连接，再次接入须重新配对。会话会继续运行。"
+        }
+        "Confirm revocation" => "确认撤销授权",
+        "Choose a session" => "选择会话",
+        "Read-only access to every current and future session." => {
+            "可只读查看所有当前和今后的会话。"
+        }
+        "Read-only access, including future sessions with the same name." => {
+            "只读查看此会话，包括今后同名的会话。"
+        }
+        "Allows input and commands as you in every current and future session." => {
+            "可在所有当前和今后的会话中以你的身份输入并执行命令。"
+        }
+        "Allows input and commands as you, including after a session is recreated." => {
+            "可用你的身份输入并执行命令，重建同名会话后仍有效。"
+        }
+        "Full access to programs, sessions, directories, profiles and history." => {
+            "可运行程序、管理所有会话、浏览目录并访问配置与历史记录。"
+        }
+        "Can run programs and stop or recreate this session." => "可运行程序、停止或重建此会话。",
+        "Replaces any active invite." => "新邀请会替换当前邀请。",
+        "Cancel invite" => "取消邀请",
+        "Create invite" => "创建邀请",
+        "Pending approval" => "等待审批",
+        "Verify the fingerprint and access. Enter the confirmation code from the other device, not the invite." => {
+            "请核对指纹和权限，输入对方设备显示的确认码，而非邀请码。"
+        }
+        "Approve" => "批准",
+        "The other device needs verified, non-interactive OpenSSH login as this user and reconsole on the SSH PATH." => {
+            "对方设备须验证主机密钥，能以当前用户免交互登录 OpenSSH，且 SSH 环境的 PATH 中须有 reconsole。"
+        }
+        "On the other device, choose Add remote host → Pair device. Share this code privately. Closing this panel does not cancel it." => {
+            "请在对方设备上选择“添加远程主机 → 配对设备”。请私下传递此邀请码。关闭此面板不会取消邀请。"
+        }
+        "Install reconsole.exe beside TerraTerm or set TERRATERM_RECONSOLE_DIR to its local folder." => {
+            "请将 reconsole.exe 安装到 TerraTerm 同目录，或将 TERRATERM_RECONSOLE_DIR 设为其本机目录。"
+        }
+        "ReConsole timed out. Refresh before trying again." => {
+            "ReConsole 请求超时，请先刷新再重试。"
+        }
+        "Cannot run the local reconsole.exe. Check its installation and permissions." => {
+            "无法运行本机 reconsole.exe，请检查安装和权限。"
+        }
+        "Cannot check ReConsole. Verify the installation and Windows account." => {
+            "无法查询 ReConsole 状态，请检查安装和 Windows 帐户。"
+        }
+        "Cannot read devices. Check the local service and update ReConsole." => {
+            "无法读取设备列表，请检查本机服务并更新 ReConsole。"
+        }
+        "Cannot create an invite. Check that the service allows SSH." => {
+            "无法创建邀请，请确认服务已允许 SSH。"
+        }
+        "The service or device changed. Refresh and review it again." => {
+            "服务或设备已变更，请刷新并重新核对。"
+        }
+        "Cannot start ReConsole. Check for another manager or a conflicting installation." => {
+            "无法启动 ReConsole，请检查其他运行中的管理器或安装冲突。"
+        }
+        "Cannot stop ReConsole. Refresh and check the running service." => {
+            "无法停止 ReConsole，请刷新并检查正在运行的服务。"
+        }
+        "Cannot cancel the invite. Refresh and check the service." => {
+            "无法取消邀请，请刷新并检查服务。"
+        }
+        "Approval failed. Refresh and check the code on the requesting device or invite it again." => {
+            "审批失败，请刷新并核对对方设备显示的确认码，或重新邀请。"
+        }
+        "Cannot revoke this device. Refresh and check its registration." => {
+            "无法撤销此设备的授权，请刷新并检查注册状态。"
+        }
+        "Cannot start a ReConsole worker. Try again." => "无法启动 ReConsole 工作线程，请重试。",
         "Session source" => "会话来源",
         "No running sessions" => "暂无运行中的会话",
         "Some sessions use a different OpenConsole. Check TERRATERM_RECONSOLE_DIR." => {
@@ -169,6 +289,15 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Could not open the folder picker" => "无法打开目录选择器",
         "Remove from history" => "从历史中移除",
         "Clear history" => "清空历史",
+        "Choose folder" => "选择目录",
+        "Search folders…" => "搜索目录…",
+        "Back" => "返回",
+        "Use this folder" => "在此目录启动",
+        "More folders…" => "更多目录…",
+        "No saved profiles on this host" => "此主机暂无已保存的 ReConsole 配置",
+        "Remove all launch history? Running sessions will not be affected." => {
+            "确定清空全部启动历史？不会影响运行中的会话。"
+        }
         "Confirm clear" => "确认清空",
         "Open with profile…" => "选择终端配置…",
         "Open with profile" => "选择终端配置",

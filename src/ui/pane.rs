@@ -116,9 +116,12 @@ impl Pane {
         self.terminal.screen.set_appearance(skin, colors);
     }
 
+    pub fn directory(&self) -> Option<&str> {
+        self.terminal.directory.as_deref()
+    }
+
     pub fn title(&self) -> Option<&str> {
-        let title = self.terminal.title.trim();
-        (!title.is_empty()).then_some(title)
+        crate::terminal::window_title(&self.terminal.title)
     }
 
     pub fn activity(&self) -> Activity {

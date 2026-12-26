@@ -546,6 +546,26 @@ enum Transport {
     Shared(Box<crate::shared::Connection>),
 }
 
+/// A fresh Windows console may report its host executable as the title.
+/// Keep the session's display name until the terminal publishes a real one.
+pub(crate) fn window_title(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let path = std::path::Path::new(text);
+    if text.is_empty()
+        || text.contains(|c: char| {
+            c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+        || (path.is_absolute()
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("OpenConsole.exe")))
+    {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 pub struct Terminal {
     transport: Transport,
     pages: Option<Pages>,
@@ -554,6 +574,7 @@ pub struct Terminal {
     pub notify: bool,
     // Transient, untrusted display text. Never part of the session bookmark.
     pub title: String,
+    pub directory: Option<String>,
 }
 
 impl Drop for Hosted {
@@ -645,6 +666,7 @@ impl Terminal {
             activity: activity::IDLE,
             notify: false,
             title: String::new(),
+            directory: None,
         }
     }
 
@@ -765,6 +787,15 @@ impl Terminal {
                                 )
                         });
                         self.title = title;
+                    }
+                    Event::Cwd(path) => {
+                        // OSC 7 is a display hint, not a trusted path to open or replay.
+                        self.directory = String::from_utf8(path).ok().filter(|s| {
+                            !s.trim().is_empty() && !s.contains(|c: char| {
+                                c.is_control()
+                                    || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                            })
+                        });
                     }
                     Event::Notify { .. } => self.notify = true,
                     Event::Command(_) => commands = true,

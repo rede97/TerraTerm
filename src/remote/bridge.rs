@@ -275,8 +275,15 @@ struct Enrollment<'a> {
     invite: &'a str,
 }
 
+pub struct Pairing {
+    pub message: String,
+    pub session: Option<String>,
+    pub manage: bool,
+    pub confirmation: String,
+}
+
 /// Called off the UI thread. The pending DPAPI file rolls back on any failure.
-pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<String> {
+pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<Pairing> {
     target.validate()?;
     let mut target = target.clone();
     target.service.make_ascii_lowercase();
@@ -310,7 +317,7 @@ pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<String> {
         )
     })?;
     let runtime = super::runtime()?;
-    let (confirmation, fingerprint) = runtime.block_on(async {
+    let (confirmation, fingerprint, session, manage) = runtime.block_on(async {
         let (bridge, reply, packet) = Bridge::begin(&target, &key, &bytes).await?;
         if reply["pending"] != name {
             return Err(bad_reply());
@@ -318,16 +325,32 @@ pub fn pair(target: &Target, device: &str, invite: &str) -> io::Result<String> {
         bridge.finish().await?;
         // Only our locally signed live-manager packet determines these values.
         let public = packet[..32].try_into().unwrap();
-        Ok((device::confirmation(&packet), device::fingerprint(public)))
+        let session = match &reply["session"] {
+            Value::Null => None,
+            Value::String(name) if valid_name(name) => Some(name.to_ascii_lowercase()),
+            _ => return Err(bad_reply()),
+        };
+        Ok((
+            device::confirmation(&packet),
+            device::fingerprint(public),
+            session,
+            reply["role"] == "manage",
+        ))
     })?;
     key.persist()?;
     let separator = if name.starts_with('-') { "-- " } else { "" };
-    Ok(format!(
+    let message = format!(
         "{} {fingerprint}\n{}\nreconsole --service {} devices approve {separator}{name} {confirmation}",
         tr("Fingerprint:"),
         tr("Verify the fingerprint and approve on the remote host:"),
         target.service
-    ))
+    );
+    Ok(Pairing {
+        message,
+        session,
+        manage,
+        confirmation,
+    })
 }
 
 #[cfg(test)]

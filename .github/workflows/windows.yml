@@ -4,6 +4,14 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      reconsole_rev:
+        description: ReConsole commit (40 lowercase hex digits; required for path dependency releases)
+        type: string
+        default: ''
+      core_rev:
+        description: Optional openconsole-rs Core SDK commit (40 lowercase hex digits)
+        type: string
+        default: ''
       publish:
         description: Publish the Cargo version from main after all checks pass
         type: boolean
@@ -21,80 +29,164 @@ jobs:
         shell: bash
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      reconsole: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: app
           persist-credentials: false
-      - name: Resolve package version and pinned ReConsole revision
+      - name: Resolve package version and matching ReConsole source before loading path dependencies
         id: version
         working-directory: app
+        env:
+          REQUESTED: ${{ inputs.reconsole_rev }}
+          CORE: ${{ inputs.core_rev }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
-          rustc -vV | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
-          cargo fmt --check
-          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
-          version=$(jq -r '.packages[] | select(.name == "terraterm") | .version' "$RUNNER_TEMP/metadata.json" | tr -d '\r')
-          sdk=$(jq -r '.packages[].dependencies[] | select(.name == "reconsole") | .source' "$RUNNER_TEMP/metadata.json" | tr -d '\r')
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ $sdk =~ ^git\+https://github\.com/rede97/ReConsole\.git\?rev=([a-f0-9]{40})$ ]]
-          echo "reconsole=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          python - <<'PY'
+          import os, re, tomllib
+          with open("Cargo.toml", "rb") as f:
+              manifest = tomllib.load(f)
+          version = manifest["package"]["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit("Expected a stable TerraTerm version")
+          deps = manifest["dependencies"]
+          names = ("reconsole", "reconsole-protocol", "reconsole-platform-windows")
+          core = os.environ.get("CORE") or "5a90a6030fcb267b2e702438685ac9a8b119db59"
+          if not re.fullmatch("[a-f0-9]{40}", core):
+              raise SystemExit("core_rev must be a full commit SHA")
+          requested = os.environ.get("REQUESTED", "")
+          if requested and not re.fullmatch("[a-f0-9]{40}", requested):
+              raise SystemExit("reconsole_rev must be a full commit SHA")
+          if all(deps[name].get("path") == f"../console_test/crates/{name}" for name in names):
+              if os.environ.get("PUBLISH") == "true" and not requested:
+                  raise SystemExit("Publishing with path dependencies requires reconsole_rev")
+              rev = requested or "e5bf2d1865ce1c6e74afc17ed5834883ec35c5f0"
+          else:
+              rev = deps["reconsole"].get("rev", "")
+              if not re.fullmatch("[a-f0-9]{40}", rev) or any(
+                  deps[name].get("git") != "https://github.com/rede97/ReConsole.git" or
+                  deps[name].get("rev") != rev for name in names
+              ):
+                  raise SystemExit("Use the sibling SDK or a single immutable ReConsole pin")
+              if requested and requested != rev:
+                  raise SystemExit("reconsole_rev conflicts with the pinned SDK")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"reconsole={rev}", f"core={core}", f"tag=v{version}", sep="\n", file=out)
+          PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: rede97/ReConsole
           ref: ${{ steps.version.outputs.reconsole }}
-          path: reconsole
+          path: console_test
           persist-credentials: false
+      - name: Verify SDK checkout and Rust toolchain
+        id: source
+        working-directory: app
+        env:
+          REF: ${{ steps.version.outputs.reconsole }}
+        run: |
+          commit=$(git -C ../console_test rev-parse HEAD)
+          echo "ReConsole: $commit"
+          [[ $commit == "$REF" ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
+          rustc -vV | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
+          cargo fmt --check
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: rede97/openconsole-rs
-          ref: 608b6f6b7fb288230719704f9b5c79a3a5d19ae8
+          ref: ${{ steps.version.outputs.core }}
           path: core
           persist-credentials: false
       - name: Build the compiler-matched Core SDK from pinned Terminal sources
         working-directory: core
+        env:
+          CORE: ${{ steps.version.outputs.core }}
         run: |
+          test "$(git rev-parse HEAD)" = "$CORE"
+          echo "openconsole-rs: $CORE"
           tag=$(tr -d '\r\n' < terminal.version)
           git clone --depth 1 --single-branch --branch "$tag" https://github.com/microsoft/terminal.git terminal
           test "$(git -C terminal rev-parse HEAD)" = "$(git rev-parse HEAD:terminal)"
           bash tools/export-core.sh
-      - name: Build persistent OpenConsole and exercise real SDK sessions
-        working-directory: reconsole
+      - name: Build persistent OpenConsole and test the matching manager and SDK
+        working-directory: console_test
         run: |
           export OPENCONSOLE_CORE_CONFIG="$(cygpath -am ../core/target/core-sdk/core.toml)"
           bash packaging/windows/host.sh x64
+          cargo test --locked --release -p reconsole-service -p reconsole-protocol
           export RECONSOLE_TEST_HOST="$(cygpath -am hosts/target/release/OpenConsole.exe)"
           cargo test --locked --release -p reconsole --test smoke -- --ignored --nocapture
-      - name: Test TerraTerm and build the per-user installer
+      - name: Test TerraTerm and package both distributions
         working-directory: app
         run: |
           cargo test --release --locked --lib --bin terraterm
-          host=../reconsole/target/dist/reconsole-tty-windows-x64.zip
+          host=../console_test/target/dist/reconsole-tty-windows-x64.zip
           bash tools/package.sh "$host" "$(sha256sum "$host" | cut -d' ' -f1)" --installer
           cd target/dist
-          sha256sum --check terraterm-setup-x64.exe.sha256
-      - name: Verify installed payload, shortcut and removal
+          sha256sum --check terraterm-setup-x64.exe.sha256 terraterm-windows-x64.zip.sha256
+          portable="$RUNNER_TEMP/TerraTerm portable"
+          mkdir "$portable"
+          "${SYSTEMROOT:-$SystemRoot}/System32/tar.exe" -xf terraterm-windows-x64.zip -C "$portable"
+          "$portable/reconsole.exe" --help
+      - name: Verify both payloads, optional user PATH, busy manager protection and removal
         working-directory: app
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'TerraTerm install'
-          $argsList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"")
-          $setup = Start-Process ./target/dist/terraterm-setup-x64.exe -ArgumentList $argsList -Wait -PassThru
-          if ($setup.ExitCode) { throw "Setup failed: $($setup.ExitCode)" }
-          foreach ($file in 'target/release/terraterm.exe','../reconsole/hosts/target/release/OpenConsole.exe') {
-            $installed = Join-Path $dir (Split-Path $file -Leaf)
-            if ((Get-FileHash $file).Hash -ne (Get-FileHash $installed).Hash) { throw "Mismatched $file" }
+          $zip = Join-Path $env:RUNNER_TEMP 'TerraTerm portable'
+          $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $argsList = $silent + "/DIR=`"$dir`""
+          $installer = './target/dist/terraterm-setup-x64.exe'
+          function UserPath {
+            [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
           }
-          if (Test-Path "$dir/conpty.dll") { throw 'Unexpected ConPTY DLL' }
+          $before = UserPath
+          $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
+          if ($setup.ExitCode -or (UserPath) -cne $before) { throw 'Default install failed or modified PATH' }
+          $payload = @{
+            'terraterm.exe' = 'target/release/terraterm.exe'
+            'reconsole.exe' = '../console_test/target/release/reconsole.exe'
+            'OpenConsole.exe' = '../console_test/hosts/target/release/OpenConsole.exe'
+            'LICENSE-ReConsole' = '../console_test/LICENSE-MIT'
+            'LICENSE-Microsoft-Terminal' = '../console_test/LICENSE-Microsoft-Terminal'
+            'LICENSE' = 'LICENSE'
+            'LICENSE-Apache-2.0' = 'LICENSE-Apache-2.0'
+            'LICENSE-TTerm' = 'LICENSE-TTerm'
+            'NOTICE' = 'NOTICE'
+            'OFL.txt' = 'assets/fonts/OFL.txt'
+          }
+          foreach ($folder in $dir,$zip) {
+            foreach ($name in $payload.Keys) {
+              if ((Get-FileHash $payload[$name]).Hash -ne (Get-FileHash "$folder/$name").Hash) { throw "Mismatched $folder/$name" }
+            }
+            if (Test-Path "$folder/conpty.dll") { throw 'Unexpected ConPTY DLL' }
+          }
           $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'TerraTerm.lnk'
           if (!(Test-Path $link)) { throw 'Missing Start menu shortcut' }
-          $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-          if ($remove.ExitCode -or (Test-Path $link) -or (Test-Path "$dir/terraterm.exe")) { throw 'Uninstall failed' }
+          $argsList += '/TASKS=addpath'
+          $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
+          $expected = if ($before) { "$before;$dir" } else { $dir }
+          if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'PATH opt-in failed' }
+          $busy = [IO.File]::OpenRead("$dir/reconsole.exe")
+          try {
+            $upgrade = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
+            if (!$upgrade.ExitCode) { throw 'Upgraded over a busy manager' }
+            Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait
+            if (!(Test-Path "$dir/terraterm.exe") -or (UserPath) -cne $expected) { throw 'Removed a busy installation' }
+          } finally { $busy.Dispose() }
+          $remove = Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path $link) -or (UserPath) -cne $before) { throw 'Uninstall failed' }
+          foreach ($name in $payload.Keys) {
+            if (Test-Path "$dir/$name") { throw "Uninstall left $name" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: terraterm-windows-x64
-          path: app/target/dist/terraterm-setup-x64.exe*
+          path: |
+            app/target/dist/terraterm-setup-x64.exe*
+            app/target/dist/terraterm-windows-x64.zip*
           if-no-files-found: error
           compression-level: 0
 
@@ -113,9 +205,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
+          RECONSOLE: ${{ needs.build.outputs.reconsole }}
         run: |
-          sha256sum --check terraterm-setup-x64.exe.sha256
+          sha256sum --check terraterm-setup-x64.exe.sha256 terraterm-windows-x64.zip.sha256
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "TerraTerm $TAG" --generate-notes \
-            --notes 'Windows x64: verify the SHA-256 checksum and run **terraterm-setup-x64.exe**. The per-user installer includes persistent OpenConsole.exe with serial support. Click a tab number to keep a session running in the background. Ctrl+Shift+R opens sessions, Ctrl+Shift+H opens launch history.' \
-            terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256
+            --notes "Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Sharing is off by default. For inbound SSH, opt into the user PATH task or add the trusted portable directory to the SSH account's PATH." \
+            terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256 \
+            terraterm-windows-x64.zip terraterm-windows-x64.zip.sha256

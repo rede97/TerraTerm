@@ -16,9 +16,9 @@ TerraTerm brings local shells, SSH connections, and serial consoles into one wor
 
 ## Quick start
 
-Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. The per-user installer includes persistent `OpenConsole.exe`. No separate ReConsole installation or `conpty.dll` is required.
+Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. Both the per-user installer and the portable ZIP include matching `reconsole.exe` and persistent `OpenConsole.exe`. No `conpty.dll` is required. Installing does not enable sharing.
 
-Finish running sessions, including detached ones, before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
+Finish running sessions, including detached ones, stop the bundled ReConsole manager and close TerraTerm before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
 
 <details>
 <summary>Build from source</summary>
@@ -31,7 +31,7 @@ cd TerraTerm
 cargo build --locked --bins
 ```
 
-This development build needs the matching ReConsole checkout at `../console_test`. Cargo **does not build the terminal host**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. The host handles serial devices directly. Never substitute the system executable of the same name or replace Windows files.
+This development build needs the matching ReConsole checkout at `../console_test`. Building TerraTerm **does not build the host or service**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe`, `reconsole.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -63,15 +63,23 @@ Switch off individual entries in **Settings → Profiles** or **Settings → SSH
 
 Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**. Both use the same editor. Save a name and command, for example `omp` and `omp`. The folder is chosen at launch, not stored in the profile. You can also copy a discovered profile before editing it.
 
-Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name launches normally. To choose the directory first, use **Open folder…** (`Ctrl+Shift+O`) and select a profile.
+Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Tab` or `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name or pressing `Enter` launches normally. To choose the directory first, use **Open folder…** (`Ctrl+Shift+O`) and select a profile.
 
 Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Local** lists running sessions and launch history for the same user and namespace. `Ctrl+Shift+R` still searches both lists; `Ctrl+Shift+H` searches history alone. Use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
+
+Click **+** beside **Session** to open the launcher. On a remote host, choose one of its saved ReConsole profiles; `Tab` on a shell browses directories on that host. The trash button beside **History** clears only the selected host's history after confirmation, never its sessions. Both remote actions require unrestricted management access. Terminal windows have a minimum size of 720 × 480 logical pixels.
+
+Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, command, directory, host PID and uptime. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client; remote termination requires management access. For built-in russh it disconnects instead. A history row's × removes only that entry.
 
 Selecting a tab in another window of this app focuses that window. A session occupied by another client opens as a live, read-only text snapshot without input, resizing or scrollback replay. After the owner detaches, click the eye beside Search to request input. Access is exclusive and never forced. Closing a viewer or remote tab does not stop its host. Built-in russh connections are not shared.
 
 On Windows, sharing requires the same user, logon, integrity level and trusted host path. If ReConsole is installed separately, set `TERRATERM_RECONSOLE_DIR` before starting TerraTerm to its trusted local installation directory (an absolute path containing the persistent `OpenConsole.exe`). This replaces the bundled host for both launch and verification. Finish sessions using the old path before switching.
 
 ### Remote ReConsole
+
+On the computer you want to access, click the key to the left of the sidebar pin. Select **Allow SSH** and start the service when ready to share. Choose one session or all sessions, select Observe, Control or Manage, then create a time-limited invite. Share the invite privately. Verify the requesting device's fingerprint and access, then approve using the **confirmation code shown on the other device**. You can cancel invites and revoke devices without terminating sessions. Never share a private key.
+
+Configure system OpenSSH separately. Opt into the installer's user PATH task or add the trusted portable directory to the SSH account's PATH. Verify the selected installation using `ssh HOST where.exe reconsole.exe`. A scoped key can watch only the authorized session; enter its session name when importing an existing key.
 
 **Remote → Add remote host** accepts enabled entries from `~/.ssh/config` or `ssh.json`, not temporary destinations. Unlike a local OpenSSH tab, this connects to **ReConsole on the remote machine**. Use a current ReConsole version supporting observation and PID-checked attachment, with `reconsole` on the remote SSH PATH. Verify the SSH host key and set up non-interactive OpenSSH login first.
 
@@ -173,7 +181,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-For a local release build, put the same runtime files in `target\release\`. To build the Windows installer in Git Bash, run `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer` with a trusted standalone host archive and its SHA-256 digest. The script downloads and verifies a pinned, portable Inno Setup compiler. Omit `--installer` for a portable ZIP. Output goes to `target/dist/`.
+For a local release build, put the same runtime files in `target\release\`. In Git Bash run `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer` with a trusted host archive and its SHA-256 digest. The script builds the matching manager and verifies a pinned portable Inno Setup compiler. Both the installer and portable ZIP go to `target/dist/`. Omit `--installer` for the ZIP only. CI releases using path dependencies require a full `reconsole_rev` commit SHA. Set `core_rev` to the corresponding title-capable Core SDK commit.
 
 ### Optional terminal release checks
 

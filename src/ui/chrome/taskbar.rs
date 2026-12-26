@@ -22,8 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-/// Use the same multi-resolution icon for Explorer, Alt+Tab and both windows.
-pub fn set_icon(ui: &Ui<'_>) {
+/// Apply the same native sizing policy and application icon to each window.
+pub fn configure_window(ui: &Ui<'_>) {
     use windows_sys::Win32::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
@@ -40,6 +40,7 @@ pub fn set_icon(ui: &Ui<'_>) {
     // SAFETY: the window is live on this thread. winresource assigns ID 1;
     // LR_SHARED keeps both handles valid without transferring ownership.
     unsafe {
+        let _ = SetWindowSubclass(HWND(window.hwnd.get() as _), Some(limit_size), 0, 0);
         let module = GetModuleHandleW(std::ptr::null());
         for (kind, size) in [(ICON_SMALL, 16.), (ICON_BIG, 32.)] {
             let px = (size * ui.scale_factor()).round() as i32;
@@ -48,6 +49,42 @@ pub fn set_icon(ui: &Ui<'_>) {
                 SendMessageW(window.hwnd.get() as _, WM_SETICON, kind as _, icon as _);
             }
         }
+    }
+}
+
+// MoveWindow and window managers can bypass interactive tracking limits on
+// frameless windows. Ask CPUI for the actual track size, including DPI and
+// the invisible sizing frame, rather than maintaining another size constant.
+unsafe extern "system" fn limit_size(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongW, MINMAXINFO, SWP_NOSIZE, SendMessageW, WINDOWPOS,
+        WM_GETMINMAXINFO, WM_WINDOWPOSCHANGING, WS_MINIMIZE, WS_THICKFRAME,
+    };
+    // SAFETY: Windows supplies a writable WINDOWPOS for this message. The
+    // synchronous query completes before the stack-local limits go away.
+    unsafe {
+        if message == WM_WINDOWPOSCHANGING {
+            let pos = lparam.0 as *mut WINDOWPOS;
+            if (*pos).flags & SWP_NOSIZE == 0
+                && GetWindowLongW(hwnd.0, GWL_STYLE) as u32 & (WS_THICKFRAME | WS_MINIMIZE)
+                    == WS_THICKFRAME
+            {
+                let mut limits = MINMAXINFO::default();
+                SendMessageW(hwnd.0, WM_GETMINMAXINFO, 0, (&raw mut limits) as isize);
+                (*pos).cx = (*pos).cx.max(limits.ptMinTrackSize.x);
+                (*pos).cy = (*pos).cy.max(limits.ptMinTrackSize.y);
+            }
+        } else if message == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(limit_size), id);
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
     }
 }
 
@@ -80,7 +117,7 @@ impl Taskbar {
             return;
         }
         self.detach();
-        set_icon(ui);
+        configure_window(ui);
         // SAFETY: CPUI owns this live window on our thread. The subclass owns a
         // strong reference until detach or WM_NCDESTROY, whichever comes first.
         unsafe {

@@ -19,7 +19,9 @@ pub struct Row {
     pub cols: u16,
     pub rows: u16,
     pub activity: String,
-    pub label: String,
+    pub title: String,
+    pub directory: String,
+    pub started_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +33,13 @@ pub struct Recent {
 
 // Metadata RPCs race with exits, restarts and name reuse. A label belongs to
 // one observed process, never to whatever happens to have its name later.
-type Labels = BTreeMap<String, (u32, String)>;
+#[derive(PartialEq)]
+struct Label {
+    pid: u32,
+    fallback: String,
+    directory: String,
+}
+type Labels = BTreeMap<String, Label>;
 
 #[derive(Default)]
 struct Updates {
@@ -54,7 +62,10 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn open(mut target: Target, wake: Waker) -> io::Result<Self> {
+    pub fn open(mut target: Target, session: Option<String>, wake: Waker) -> io::Result<Self> {
+        if session.as_deref().is_some_and(|name| !valid_name(name)) {
+            return Err(super::invalid("Invalid session name"));
+        }
         target.validate()?;
         target.service.make_ascii_lowercase();
         let feed = Arc::new(Feed {
@@ -64,7 +75,7 @@ impl Monitor {
         });
         let writer = feed.clone();
         let cancel = worker(async move {
-            if let Err(error) = monitor(&target, &writer).await {
+            if let Err(error) = monitor(&target, session.as_deref(), &writer).await {
                 let mut updates = writer.updates.lock().unwrap();
                 updates.changed = false;
                 updates.closed = Some(error);
@@ -88,12 +99,16 @@ impl Monitor {
         }
         let mut rows = updates.rows.clone();
         for row in &mut rows {
-            if let Some((pid, label)) = updates.labels.get(&row.name)
-                && row.pid == *pid
-            {
-                row.label.clone_from(label);
-            } else {
-                row.label.clone_from(&row.name);
+            if let Some(label) = updates.labels.get(&row.name).filter(|m| row.pid == m.pid) {
+                if row.title.is_empty() {
+                    row.title.clone_from(&label.fallback);
+                }
+                if row.directory.is_empty() {
+                    row.directory.clone_from(&label.directory);
+                }
+            }
+            if row.title.is_empty() {
+                row.title.clone_from(&row.name);
             }
         }
         Some(Ok(rows))
@@ -108,14 +123,18 @@ impl Monitor {
     }
 }
 
-async fn monitor(target: &Target, feed: &Feed) -> io::Result<()> {
-    let mut bridge = Bridge::stream(target, json!({"op":"watch"})).await?;
+async fn monitor(target: &Target, session: Option<&str>, feed: &Feed) -> io::Result<()> {
+    let watch = match session {
+        Some(name) => json!({"op":"watch","name":name}),
+        None => json!({"op":"watch"}),
+    };
+    let mut bridge = Bridge::stream(target, watch).await?;
     let membership = Notify::new();
     // Keep the framed read alive during unrelated catalog requests. Cancelling
     // a partial read on a refresh would lose stream synchronization.
     tokio::select! {
         result = sessions(&mut bridge, feed, &membership) => result,
-        result = catalog(target, feed, &membership) => result,
+        result = catalog(target, session,feed, &membership) => result,
     }
 }
 
@@ -145,7 +164,12 @@ async fn sessions(bridge: &mut Bridge, feed: &Feed, membership: &Notify) -> io::
     }
 }
 
-async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Result<()> {
+async fn catalog(
+    target: &Target,
+    session: Option<&str>,
+    feed: &Feed,
+    membership: &Notify,
+) -> io::Result<()> {
     // Don't race the initial watch baseline or publish a spurious empty list
     // while waiting for it. The first baseline can legitimately have no rows.
     membership.notified().await;
@@ -160,11 +184,20 @@ async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Resul
                     !updates
                         .labels
                         .get(&row.name)
-                        .is_some_and(|(pid, _)| *pid == row.pid)
+                        .is_some_and(|label| label.pid == row.pid)
                 })
             };
-            if missing
-                && let Ok(result) = Bridge::call(target, json!({"op":"list"})).await
+            if !missing {
+                return;
+            }
+            let result = if let Some(name) = session {
+                Bridge::call(target, json!({"op":"info","name":name}))
+                    .await
+                    .map(|info| Value::Array(vec![info]))
+            } else {
+                Bridge::call(target, json!({"op":"list"})).await
+            };
+            if let Ok(result) = result
                 && let Ok(labels) = labels(&result)
             {
                 let mut updates = feed.updates.lock().unwrap();
@@ -178,9 +211,13 @@ async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Resul
         };
         let history = async {
             if !restricted {
-                let result = Bridge::call(target, json!({"op":"recent.list"}))
-                    .await
-                    .and_then(|value| recent(&value));
+                let result = if session.is_some() {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else {
+                    Bridge::call(target, json!({"op":"recent.list"}))
+                        .await
+                        .and_then(|value| recent(&value))
+                };
                 restricted = result
                     .as_ref()
                     .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
@@ -229,7 +266,15 @@ fn live_rows(current: &BTreeMap<String, Value>) -> io::Result<Vec<Row>> {
             cols: dimension("cols")?,
             rows: dimension("rows")?,
             activity,
-            label: String::new(),
+            title: host["title"]
+                .as_str()
+                .and_then(crate::terminal::window_title)
+                .unwrap_or_default()
+                .chars()
+                .take(512)
+                .collect(),
+            directory: display(&host["cwd"], 32768),
+            started_at_ms: host["started_at_ms"].as_u64(),
         });
     }
     Ok(rows)
@@ -266,24 +311,26 @@ fn labels(value: &Value) -> io::Result<Labels> {
             continue;
         };
         let Ok(pid) = live_pid(session) else { continue };
-        let mut label = program(session);
-        if session["auto_remove"] == false {
-            label = if label.is_empty() {
-                name.into()
-            } else {
-                format!("{name} · {label}")
-            };
-        }
-        let cwd = display(&session["cwd"], 512);
-        if !cwd.is_empty() {
-            if !label.is_empty() {
-                label.push_str(" · ");
-            }
-            label.push_str(&cwd);
-        }
-        if !label.is_empty() {
-            labels.insert(name.to_owned(), (pid, label));
-        }
+        // A cleared live title must revert to a stable name, not a cached title.
+        let fallback = if session["auto_remove"] == false {
+            name.to_owned()
+        } else if let Some(profile) = session["host"]["profile"]
+            .as_str()
+            .and_then(crate::terminal::window_title)
+        {
+            profile.to_owned()
+        } else {
+            program(session)
+        };
+        let directory = display(&session["cwd"], 32768);
+        labels.insert(
+            name.to_owned(),
+            Label {
+                pid,
+                fallback,
+                directory,
+            },
+        );
     }
     Ok(labels)
 }
@@ -342,16 +389,14 @@ mod tests {
         let history = recent(&data).unwrap();
         assert_eq!(history[0].label, "editor.exe");
         assert_eq!(history[0].detail, "/tmp/ project");
-        assert_eq!(
-            labels(&data).unwrap()["job"].1,
-            "editor.exe · /tmp/ project"
-        );
+        let label = labels(&data).unwrap().remove("job").unwrap();
+        assert_eq!(label.fallback, "editor.exe");
+        assert_eq!(label.directory, "/tmp/ project");
         let mut named = data.clone();
         named[0]["auto_remove"] = json!(false);
-        assert_eq!(
-            labels(&named).unwrap()["job"].1,
-            "job · editor.exe · /tmp/ project"
-        );
+        assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
+        named[0]["host"]["title"] = json!("work\u{1b}bench");
+        assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
         assert!(recent(&json!([{"id":"../job", "command":["bad"]}])).is_err());
     }
 }
