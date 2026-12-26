@@ -11,7 +11,7 @@
 TerraTerm brings local shells, SSH connections, and serial consoles into one workspace. Run a build in one tab, watch the logs in another, and reconnect to the same processes when you return. The interface uses Rust and [CPUI](https://github.com/DEEIX-AI/cpui). [ReConsole](https://github.com/rede97/ReConsole) hosts the terminal sessions independently of the window.
 
 - **Local shells:** Discover installed shells such as PowerShell, WSL, and Git Bash. Import Windows Terminal profiles or pair a custom command with any working folder.
-- **SSH and serial:** Choose Windows OpenSSH or built-in russh. Serial connections support Term, Log and AT modes.
+- **SSH and serial:** Choose Windows OpenSSH or built-in russh. Serial connections support Term and RAW text modes.
 - **Appearance and input:** Switch between English and Simplified Chinese, choose Cursor Mono or VS Code Dark, preview your font fallback order, and adjust the position of the Chinese IME candidate window.
 
 ## Quick start
@@ -45,13 +45,15 @@ TerraTerm opens Command Prompt on first launch. Click `+` to start another defau
 
 ## SSH and serial
 
-Use **Settings → SSH** to manage hosts, identity files and port forwards, or edit `%LOCALAPPDATA%\TerraTerm\ssh.json` and refresh. Copy an imported alias to make an editable profile. TerraTerm never writes `~/.ssh/config` or saves passwords. OpenSSH is the default. Hold **Shift** when selecting a host to use built-in russh instead. Verify its host key fingerprint on first connection. These connections cannot persist or detach. Use OpenSSH for advanced options such as ProxyJump.
+Choose **New SSH host** in the new tab menu or **Settings → SSH → TerraTerm · ssh.json** to enter an alias, address, user and port, plus optional identity and forwarding rules. You can also edit `%LOCALAPPDATA%\TerraTerm\ssh.json` and refresh. Copy an imported alias to make an editable profile. TerraTerm never writes `~/.ssh/config` or saves passwords. OpenSSH is the default. Hold **Shift** when selecting a host to use built-in russh instead. Verify its host key fingerprint on first connection. A hexagonal tab number identifies a temporary russh connection that cannot persist or detach. Use OpenSSH for advanced options such as ProxyJump.
 
 In a russh tab, press `Ctrl+Shift+L`, click the arrows left of Find, or click the tab number. Use `Tab` to switch between local and remote forwarding. Enter `8080:127.0.0.1:80` (or `8080:80`) and press `Enter` to add a rule. With the input empty, select with ↑ / ↓ and press `Del` twice to remove a rule. `Esc` cancels. Changes last until disconnect.
 
-Choose a default profile in **Settings → Serial**. Click a detected COM port in the new tab menu to connect with that profile. **Configure port…** lets you enter a device or adjust parameters without changing the default.
+Choose a default mode in **Settings → Serial**. Click a detected COM port in the new tab menu to connect. **Term** lets OpenConsole handle VT input, Enter and display for Linux, U-Boot and full-screen programs.
 
-**Term** lets the VT terminal handle input, Enter and output without extra echo or newline conversion. OpenConsole interprets VT sequences and keeps the screen for reattachment. Only plain text profiles offer input, Enter and output newline options. **Log** normalizes bare LF to CRLF. **AT** locally edits and echoes commands, sending CRLF on Enter. Both display types support baud rate, framing and flow control. Right-click a serial tab to reconfigure it live. Launch history reuses the original parameters, not recorded device traffic.
+Choose **RAW** to select **Log** (normalize bare LF to CRLF), **AT** (edit and echo lines locally, send CRLF on Enter) or a custom profile. RAW processes text without interpreting VT sequences. It is not binary passthrough. Shared templates appear as RAW profiles and load their communication settings when selected.
+
+In a serial tab, click the USB button left of Find or choose **Serial link settings** in the command palette to reconfigure the port live. Switching between Term and RAW keeps the baud rate, framing and flow control, and switching back restores your RAW input and newline settings. Temporary changes do not rewrite defaults, shared profiles or launch history. Reattachment restores the live screen; replay uses the original launch parameters, not recorded device traffic.
 
 ## Folders and profiles
 
@@ -74,6 +76,8 @@ ReConsole merges launches with identical arguments and initial directory, or ser
 ## Sessions and tabs
 
 Except for built-in russh, new terminals start as unmarked ReConsole sessions. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
+
+Right-click a tab to view details, duplicate, move to a new window, detach or end its session. **Move to new window** keeps the live screen, connection and persistence state. **Duplicate tab** starts the original command in its initial folder. Serial copies prompt for another device. A duplicate russh tab authenticates separately without copying occupied forwarding listeners. Built-in SSH cannot detach or persist.
 
 Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **window**, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
 

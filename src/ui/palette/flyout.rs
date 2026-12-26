@@ -203,7 +203,7 @@ impl Flyout {
                     title,
                     hint,
                     width,
-                    hosts.clone().count() + 1,
+                    hosts.clone().count() + 2,
                     |ui| {
                         for (index, host) in hosts {
                             ui.key(index, |ui| {
@@ -214,8 +214,12 @@ impl Flyout {
                                 }
                             });
                         }
-                        if item(ui, &t, Icon::Plus, tr("Connect by address…"), "").clicked() {
+                        if item(ui, &t, Icon::ArrowUpRight, tr("Connect by address…"), "").clicked()
+                        {
                             action = Some(Action::Show(Page::QuickSsh));
+                        }
+                        if item(ui, &t, Icon::Plus, tr("New SSH host…"), "ssh.json").clicked() {
+                            action = Some(Action::NewSsh);
                         }
                     },
                 );

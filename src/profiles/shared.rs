@@ -40,21 +40,32 @@ pub fn apply(runtime: &Runtime, old: &[Profile], new: &[Profile]) -> io::Result<
 pub fn migrate(runtime: &Runtime, settings: &mut Settings) -> io::Result<()> {
     let mut saved = runtime.profiles()?;
     if let Some(link) = settings.legacy_serial.take() {
-        use crate::serial::Choice;
-        settings.serial_profile = if let Some(i) = settings.serials.matching(&link, &Choice::Term) {
-            settings.serials.0[i].1.choice.clone()
-        } else {
-            let command = reconsole::serial::profile_command(&link)?;
-            if let Some(p) = saved.iter().find(|p| p.command == command) {
-                Choice::Shared(p.name.clone())
-            } else {
-                let p = Template {
-                    name: format!("Serial {}", link.baud),
-                    command,
-                };
-                Choice::Shared(import(runtime, &mut saved, p)?)
-            }
+        use crate::serial::{Choice, Kind, Mode};
+        let normal = crate::serial::Settings {
+            port: link.port.clone(),
+            mode: link.mode,
+            ..Default::default()
         };
+        settings.serial_profile.mode = if link.mode.vt { Kind::Term } else { Kind::Raw };
+        settings.serial_profile.raw =
+            if normal == link && matches!(link.mode, Mode::TERM | Mode::LOG | Mode::AT) {
+                if link.mode == Mode::AT {
+                    Choice::At
+                } else {
+                    Choice::Log
+                }
+            } else {
+                let command = reconsole::serial::profile_command(&link)?;
+                if let Some(p) = saved.iter().find(|p| p.command == command) {
+                    Choice::Shared(p.name.clone())
+                } else {
+                    let p = Template {
+                        name: format!("Serial {}", link.baud),
+                        command,
+                    };
+                    Choice::Shared(import(runtime, &mut saved, p)?)
+                }
+            };
     }
     for original in &settings.profiles {
         let name = import(runtime, &mut saved, template(original))?;

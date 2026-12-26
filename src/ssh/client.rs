@@ -80,6 +80,9 @@ pub struct Connection {
     events: mpsc::Receiver<Event>,
     _cancel: oneshot::Sender<()>,
     pub endpoint: String,
+    // Connection parameters only. A duplicate authenticates independently and
+    // cannot claim the original tab's existing listener ports.
+    pub destination: Arc<Host>,
     pub question: Option<Question>,
     pub rules: Vec<Forward>,
     pub busy: bool,
@@ -88,9 +91,18 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn open(host: Host, known: PathBuf, cols: u16, rows: u16, wake: Waker) -> io::Result<Self> {
+    pub fn open(
+        mut host: Host,
+        known: PathBuf,
+        cols: u16,
+        rows: u16,
+        wake: Waker,
+    ) -> io::Result<Self> {
         host.validate()?;
         let endpoint = host.endpoint();
+        let forwards = std::mem::take(&mut host.forwards);
+        let destination = Arc::new(host);
+        let host = destination.clone();
         let (commands, input) = mpsc::channel(64);
         let (tx, events) = mpsc::channel(64);
         let (cancel, stopped) = oneshot::channel();
@@ -102,7 +114,7 @@ impl Connection {
                 let output = Output {tx,wake};
                 tokio::select! {
                     _ = stopped => {},
-                    result = run(host,known,cols,rows,input,&output) => {
+                    result = run(&host,forwards,known,cols,rows,input,&output) => {
                         let _ = output.send(Event::Closed(result.err().map(|e| e.to_string()))).await;
                     }
                 }
@@ -113,6 +125,7 @@ impl Connection {
             events,
             _cancel: cancel,
             endpoint,
+            destination,
             question: None,
             rules: Vec::new(),
             busy: false,
@@ -376,7 +389,8 @@ async fn authenticate(
 }
 
 async fn run(
-    host: Host,
+    host: &Host,
+    initial_forwards: Vec<Forward>,
     known: PathBuf,
     cols: u16,
     rows: u16,
@@ -403,7 +417,7 @@ async fn run(
     .await??;
     tcp.set_nodelay(true)?;
     let mut handle = client::connect_stream(Arc::new(config), tcp, handler).await?;
-    authenticate(&mut handle, &host, output).await?;
+    authenticate(&mut handle, host, output).await?;
     let mut channel = handle.channel_open_session().await?;
     channel
         .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
@@ -411,7 +425,7 @@ async fn run(
     channel.request_shell(true).await?;
     let handle = Arc::new(handle);
     let mut forwards = Forwards::new(routes);
-    for rule in host.forwards {
+    for rule in initial_forwards {
         forwards.add(&handle, rule).await?;
     }
     output.send(Event::Rules(forwards.list(), None)).await?;

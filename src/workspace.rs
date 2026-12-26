@@ -79,6 +79,7 @@ impl StopTarget {
 
 pub enum Job {
     Start(Profile, LaunchHistory, usize, Size),
+    Duplicate(Bookmark, usize, Size),
     Replay(String, Size),
     Join(String, Option<Bookmark>, Size),
     Sessions,
@@ -87,7 +88,7 @@ pub enum Job {
     Ssh(PathBuf),
     Ports,
     Serial(serial::Settings, usize, Size),
-    ConfigureSerial(Bookmark, serial::Settings),
+    ConfigureSerial(Bookmark, serial::Draft),
     Terminate(StopTarget),
 }
 
@@ -104,7 +105,7 @@ pub enum Event {
     Sessions(Vec<SessionInfo>),
     Local(Vec<Profile>, Arc<[Profile]>),
     Ssh(Vec<profiles::SshHost>, Option<String>),
-    SerialChanged(Bookmark, serial::Settings),
+    SerialChanged(Bookmark, serial::Draft),
     Ports(Vec<String>),
     Stopping(StopTarget),
 }
@@ -129,6 +130,30 @@ fn detached(info: &SessionInfo, saved: Option<&Bookmark>) -> io::Result<u32> {
     Err(io::Error::other(format!("{} · {reason}", info.name)))
 }
 
+fn launch(
+    runtime: &Runtime,
+    command: &[String],
+    cwd: Option<&std::path::Path>,
+    remember: bool,
+    budget: usize,
+) -> io::Result<reconsole::Session> {
+    let (exe, args) = command
+        .split_first()
+        .ok_or_else(|| io::Error::other(tr("No executable was given")))?;
+    let mut builder = runtime.launch().remember(remember).history(budget);
+    if let Some(cwd) = cwd {
+        if !cwd.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: {}", tr("Folder not found"), cwd.display()),
+            ));
+        }
+        builder = builder.cwd(cwd);
+    }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    builder.start(exe, &args)
+}
+
 fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Event> {
     let mut refresh_recent = false;
     // Any existing session we join is already running in the background.
@@ -150,14 +175,15 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             refresh_recent = true;
             (runtime.launch_serial(&settings, budget)?, None, None, size)
         }
-        Job::ConfigureSerial(mark, settings) => {
+        Job::ConfigureSerial(mark, mut draft) => {
             let session = runtime.get(&mark.name)?;
             let info = session.info()?;
             if info.status != Status::Attached || info.host.is_none_or(|h| h.pid != mark.pid) {
                 return Err(io::Error::other(tr("The session was disconnected")));
             }
-            session.configure_serial(&settings)?;
-            return Ok(Event::SerialChanged(mark, session.serial_settings()?));
+            session.configure_serial(&draft.link)?;
+            draft.link = session.serial_settings()?;
+            return Ok(Event::SerialChanged(mark, draft));
         }
         Job::Ports => return serial::ports().map(Event::Ports),
         Job::Terminate(target) => {
@@ -176,28 +202,39 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             (runtime.replay(&id)?, None, None, size)
         }
         Job::Start(profile, policy, budget, size) => {
-            let (exe, args) = profile
-                .command
-                .split_first()
-                .ok_or_else(|| io::Error::other(tr("No executable was given")))?;
             refresh_recent = policy == LaunchHistory::Record;
-            let mut builder = runtime.launch().remember(refresh_recent).history(budget);
-            let mut label = profile.name;
-            if let Some(cwd) = profile.cwd {
-                if !cwd.is_dir() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("{}: {}", tr("Folder not found"), cwd.display()),
-                    ));
+            let session = launch(
+                runtime,
+                &profile.command,
+                profile.cwd.as_deref(),
+                refresh_recent,
+                budget,
+            )?;
+            let label = match profile.cwd {
+                Some(cwd) if refresh_recent => {
+                    format!("{} - {}", recent::folder_name(&cwd), profile.name)
                 }
-                builder = builder.cwd(&cwd);
-                if refresh_recent {
-                    label = format!("{} - {label}", recent::folder_name(&cwd));
-                }
-            }
-            let args: Vec<_> = args.iter().map(String::as_str).collect();
-            let session = builder.start(exe, &args)?;
+                _ => profile.name,
+            };
             (session, None, Some(label), size)
+        }
+        Job::Duplicate(mark, budget, size) => {
+            // Duplicate the actual launch, never the volatile OSC title or a
+            // possibly renamed or deleted profile with a similar name.
+            let info = runtime.get(&mark.name)?.info()?;
+            if info.status != Status::Attached || info.host.is_none_or(|host| host.pid != mark.pid)
+            {
+                return Err(io::Error::other(tr("The session was disconnected")));
+            }
+            refresh_recent = info.remember;
+            let session = launch(
+                runtime,
+                &info.command,
+                info.cwd.as_deref(),
+                info.remember,
+                budget,
+            )?;
+            (session, None, Some(mark.label), size)
         }
     };
     let info = session.info()?;

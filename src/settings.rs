@@ -101,7 +101,7 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub default_profile: String,
     pub disabled: Disabled,
-    pub serial_profile: serial::Choice,
+    pub serial_profile: serial::Defaults,
     #[serde(skip)]
     pub serials: serial::Catalog,
     #[serde(rename = "serial", skip_serializing)]

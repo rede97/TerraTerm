@@ -6,7 +6,7 @@ use crate::{
     terminal::Screen,
     text::{self, Point, Span},
 };
-use cpui::{CursorIcon, IconName, Key, MotionEffect, Rect, Response, Shortcut, Ui};
+use cpui::{CursorIcon, IconName, Key, Rect, Response, Shortcut, Ui};
 use std::time::{Duration, Instant};
 use winc_pty::{
     input::{self as vt, Button, Mods, MouseAction},
@@ -232,54 +232,51 @@ impl Action {
 }
 
 fn menu(ui: &mut Ui<'_>, area: &Response, selected: bool, keys: &Keymap) -> Option<Option<Action>> {
-    let theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
-    ui.with_theme(theme, |ui| {
-        ui.context_menu(area).children(|ui| {
-            let mut action = None;
-            for (item, label, icon, key) in [
-                (
-                    Action::Copy,
-                    tr("Copy"),
-                    Some(IconName::Copy),
-                    keys.get(Command::Copy),
-                ),
-                (
-                    Action::Paste,
-                    tr("Paste"),
-                    Some(IconName::Clipboard),
-                    Some(Shortcut::command('v')),
-                ),
-                (
-                    Action::All,
-                    tr("Select all"),
-                    None,
-                    keys.get(Command::SelectAll),
-                ),
-                (
-                    Action::Find,
-                    tr("Find"),
-                    Some(IconName::Search),
-                    keys.get(Command::Find),
-                ),
-            ] {
-                if item == Action::All {
-                    ui.menu_separator();
-                }
-                let mut row = ui
-                    .menu_item(label)
-                    .disabled(item == Action::Copy && !selected);
-                if let Some(icon) = icon {
-                    row = row.icon(icon);
-                }
-                if let Some(key) = key {
-                    row = row.shortcut(key);
-                }
-                if row.clicked() {
-                    action = Some(item);
-                }
+    ui.context_menu(area).children(|ui| {
+        let mut action = None;
+        for (item, label, icon, key) in [
+            (
+                Action::Copy,
+                tr("Copy"),
+                Some(IconName::Copy),
+                keys.get(Command::Copy),
+            ),
+            (
+                Action::Paste,
+                tr("Paste"),
+                Some(IconName::Clipboard),
+                Some(Shortcut::command('v')),
+            ),
+            (
+                Action::All,
+                tr("Select all"),
+                None,
+                keys.get(Command::SelectAll),
+            ),
+            (
+                Action::Find,
+                tr("Find"),
+                Some(IconName::Search),
+                keys.get(Command::Find),
+            ),
+        ] {
+            if item == Action::All {
+                ui.menu_separator();
             }
-            action
-        })
+            let mut row = ui
+                .menu_item(label)
+                .disabled(item == Action::Copy && !selected);
+            if let Some(icon) = icon {
+                row = row.icon(icon);
+            }
+            if let Some(key) = key {
+                row = row.shortcut(key);
+            }
+            if row.clicked() {
+                action = Some(item);
+            }
+        }
+        action
     })
 }
 

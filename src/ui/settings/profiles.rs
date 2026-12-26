@@ -22,7 +22,7 @@ pub(super) struct Profiles {
 
 enum Dialog {
     Edit(Editor),
-    Serial(Editor, serial::Settings),
+    Serial(Editor, serial::Draft),
     Remove(Profile),
 }
 
@@ -55,8 +55,9 @@ fn remove(settings: &mut Settings, original: &Profile) -> io::Result<()> {
     let pos = index(settings, original)?;
     settings.profiles.remove(pos);
     if serial::from_command(&original.command).is_some() {
-        if matches!(&settings.serial_profile,serial::Choice::Shared(name) if name==&original.name) {
-            settings.serial_profile = Default::default();
+        if matches!(&settings.serial_profile.raw,serial::Choice::Shared(name) if name==&original.name)
+        {
+            settings.serial_profile.raw = serial::Choice::Log;
         }
     } else {
         settings.disabled.shells.remove(&original.name);
@@ -135,7 +136,7 @@ impl Editor {
                 return Ok(false);
             }
             if serial::from_command(&old.command).is_some() {
-                if let serial::Choice::Shared(name) = &mut settings.serial_profile
+                if let serial::Choice::Shared(name) = &mut settings.serial_profile.raw
                     && *name == old.name
                 {
                     name.clone_from(&profile.name);
@@ -314,10 +315,13 @@ impl Profiles {
 
     pub(super) fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens, settings: &Settings) {
         for shared in [false, true] {
+            if !shared && settings.serial_profile.mode == serial::Kind::Term {
+                continue;
+            }
             let title = if shared {
-                tr("Shared serial profiles · ReConsole")
+                tr("Shared RAW profiles · ReConsole")
             } else {
-                tr("Classic profiles")
+                tr("Built-in RAW profiles")
             };
             Page::group(ui, t, title, |ui| {
                 if shared {
@@ -325,7 +329,7 @@ impl Profiles {
                         if kit::button(
                             ui,
                             t,
-                            tr("New serial profile"),
+                            tr("New RAW profile"),
                             ButtonKind::Primary,
                             0.,
                             Some(Icon::Plus),
@@ -333,13 +337,13 @@ impl Profiles {
                         ) {
                             let index = settings
                                 .serials
-                                .index(&settings.serial_profile)
+                                .index(&settings.serial_profile.raw)
                                 .unwrap_or(0);
                             self.show(
                                 ui,
                                 Dialog::Serial(
                                     Editor::default(),
-                                    settings.serials.0[index].1.link.clone(),
+                                    serial::Draft::from_preset(&settings.serials.0[index].1),
                                 ),
                             );
                         }
@@ -393,12 +397,18 @@ impl Profiles {
                                         original: Some(p.clone()),
                                         ..Default::default()
                                     };
-                                    self.show(ui, Dialog::Serial(editor, preset.link.clone()));
+                                    self.show(
+                                        ui,
+                                        Dialog::Serial(editor, serial::Draft::from_preset(preset)),
+                                    );
                                 }
                                 if button(ui, Icon::Copy, tr("Copy as custom profile")) {
                                     self.show(
                                         ui,
-                                        Dialog::Serial(Editor::default(), preset.link.clone()),
+                                        Dialog::Serial(
+                                            Editor::default(),
+                                            serial::Draft::from_preset(preset),
+                                        ),
                                     );
                                 }
                                 if let Some(index) = preset.source
@@ -533,18 +543,22 @@ impl Profiles {
                     }
                 }
             }
-            Dialog::Serial(editor, link) => {
+            Dialog::Serial(editor, draft) => {
                 let title = if editor.original.is_some() {
-                    tr("Edit serial profile")
+                    tr("Edit RAW profile")
                 } else {
-                    tr("New serial profile")
+                    tr("New RAW profile")
                 };
                 let save = ui.dialog(MODAL).title(title).children(|ui| {
-                    ui.text_input(&mut editor.name)
-                        .w_fill()
-                        .autofocus()
-                        .placeholder(tr("Profile name"));
-                    crate::ui::palette::Palette::serial_fields(ui, &t, link);
+                    kit::editors(ui, |ui| {
+                        ui.text_input(&mut editor.name)
+                            .w_fill()
+                            .autofocus()
+                            .placeholder(tr("Profile name"));
+                    });
+                    crate::ui::palette::Palette::link_fields(ui, &t, &mut draft.link);
+                    kit::hairline(ui, &t);
+                    crate::ui::palette::Palette::raw_fields(ui, &t, draft, &settings.serials);
                     if !editor.error.is_empty() {
                         ui.text(&editor.error).w_fill().text_color(t.bad);
                     }
@@ -557,17 +571,18 @@ impl Profiles {
                     })
                 });
                 if save == Some(true) {
-                    let result = reconsole::serial::profile_command(link).and_then(|command| {
-                        editor.save(
-                            settings,
-                            local,
-                            Profile {
-                                name: editor.name.trim().into(),
-                                command,
-                                cwd: None,
-                            },
-                        )
-                    });
+                    let result =
+                        reconsole::serial::profile_command(&draft.link).and_then(|command| {
+                            editor.save(
+                                settings,
+                                local,
+                                Profile {
+                                    name: editor.name.trim().into(),
+                                    command,
+                                    cwd: None,
+                                },
+                            )
+                        });
                     match result {
                         Ok(applied) => {
                             changed = applied;
@@ -628,7 +643,10 @@ mod tests {
             cwd: None,
         };
         settings.replace_profiles(vec![p.clone()]);
-        settings.serial_profile = serial::Choice::Shared("Term".into());
+        settings.serial_profile = serial::Defaults {
+            mode: serial::Kind::Raw,
+            raw: serial::Choice::Shared("Term".into()),
+        };
         assert_eq!(
             settings
                 .serials
@@ -644,14 +662,14 @@ mod tests {
         edit.save(&mut settings, &[], p.clone()).unwrap();
         assert_eq!(settings.serial_profile.name(), "Board");
         remove(&mut settings, &p).unwrap();
-        assert_eq!(settings.serial_profile, serial::Choice::Term);
+        assert_eq!(settings.serial_profile.raw, serial::Choice::Log);
         assert_eq!(
             settings
                 .serials
                 .for_device(&settings.serial_profile, "COM7".into())
                 .unwrap()
                 .mode,
-            serial::Mode::TERM
+            serial::Mode::LOG
         );
         assert!(!serde_json::to_string(&settings).unwrap().contains("COM41"));
     }

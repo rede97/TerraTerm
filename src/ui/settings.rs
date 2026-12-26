@@ -18,6 +18,7 @@ use super::{
 use crate::{
     i18n::{Lang, tr},
     profiles::{Profile, SshHost},
+    serial::Kind,
     settings::{Alignment, ImeMode, MAX_PADDING, Settings, UI_FONT_SIZES},
 };
 use cpui::{Bitmap, IconName as Icon, Key, LineCap, Path, Rect, StrokeStyle, Style, Theme, Ui};
@@ -104,6 +105,7 @@ enum Setting {
     Alignment,
     PartialHistory,
     DefaultProfile,
+    SerialMode,
     SerialProfile,
 }
 
@@ -131,7 +133,7 @@ fn segments<V: PartialEq, const N: usize>(
 }
 
 impl Setting {
-    const ALL: [Setting; 14] = [
+    const ALL: [Setting; 15] = [
         Setting::Language,
         Setting::Restore,
         Setting::InlineTabConfirm,
@@ -145,6 +147,7 @@ impl Setting {
         Setting::Alignment,
         Setting::PartialHistory,
         Setting::DefaultProfile,
+        Setting::SerialMode,
         Setting::SerialProfile,
     ];
 
@@ -161,7 +164,7 @@ impl Setting {
             | Self::Alignment
             | Self::PartialHistory => Panel::Appearance,
             Self::DefaultProfile => Panel::Profile,
-            Self::SerialProfile => Panel::Serial,
+            Self::SerialMode | Self::SerialProfile => Panel::Serial,
         }
     }
 
@@ -174,7 +177,7 @@ impl Setting {
             Self::Fonts | Self::Size => tr("Terminal font"),
             Self::Padding | Self::Alignment | Self::PartialHistory => tr("Terminal layout"),
             Self::DefaultProfile => tr("Default terminal"),
-            Self::SerialProfile => tr("Quick connect"),
+            Self::SerialMode | Self::SerialProfile => tr("Quick connect"),
         }
     }
 
@@ -193,7 +196,8 @@ impl Setting {
             Self::Alignment => tr("Terminal alignment"),
             Self::PartialHistory => tr("Fill top gap"),
             Self::DefaultProfile => tr("Default terminal for new tabs"),
-            Self::SerialProfile => tr("Default serial profile"),
+            Self::SerialMode => tr("Default serial mode"),
+            Self::SerialProfile => tr("Default RAW profile"),
         }
     }
 
@@ -216,7 +220,8 @@ impl Setting {
                 tr("When bottom-aligned, fill the gap above the first row with scrollback.")
             }
             Self::DefaultProfile => tr("Used by the + button and the command palette."),
-            Self::SerialProfile => tr("Used when you click a detected COM port in the new tab menu."),
+            Self::SerialMode => tr("Used when you click a detected COM port in the new tab menu."),
+            Self::SerialProfile=>tr("RAW processes text without interpreting VT sequences."),
         })
         .filter(|text| !text.is_empty())
     }
@@ -244,9 +249,16 @@ impl Setting {
             Self::Alignment => "terminal-alignment",
             Self::PartialHistory => "terminal-partial-history",
             Self::DefaultProfile => "default-profile",
+            Self::SerialMode => "serial-mode",
             Self::SerialProfile => "serial-profile",
         }
     }
+}
+
+pub(super) enum ProfilePanel {
+    Manage,
+    NewShell,
+    NewSsh,
 }
 
 pub enum Event {
@@ -283,14 +295,21 @@ impl Page {
         }
     }
 
-    pub fn show_profiles(&mut self, ui: &mut Ui<'_>, create: bool) {
+    pub(super) fn show_profiles(&mut self, ui: &mut Ui<'_>, target: ProfilePanel) {
         if self.picker.is_none() && !self.colors.open() && !self.profiles.open() && !self.ssh.open()
         {
-            self.panel = Panel::Profile;
             self.query.clear();
-            if create {
-                self.profiles.new_profile(ui);
-            }
+            self.panel = match target {
+                ProfilePanel::Manage => Panel::Profile,
+                ProfilePanel::NewShell => {
+                    self.profiles.new_profile(ui);
+                    Panel::Profile
+                }
+                ProfilePanel::NewSsh => {
+                    self.ssh.new_host(ui);
+                    Panel::Ssh
+                }
+            };
         }
     }
 
@@ -321,7 +340,8 @@ impl Page {
                 d.terminal_layout.partial_history != s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile != s.default_profile,
-            Setting::SerialProfile => d.serial_profile != s.serial_profile,
+            Setting::SerialMode => d.serial_profile.mode != s.serial_profile.mode,
+            Setting::SerialProfile => d.serial_profile.raw != s.serial_profile.raw,
         }
     }
 
@@ -344,7 +364,8 @@ impl Page {
                 d.terminal_layout.partial_history = s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile.clone_from(&s.default_profile),
-            Setting::SerialProfile => d.serial_profile = Default::default(),
+            Setting::SerialMode => d.serial_profile.mode = Kind::Term,
+            Setting::SerialProfile => d.serial_profile.raw = Default::default(),
         }
     }
 
@@ -601,27 +622,38 @@ impl Page {
                 } else {
                     options[0].0
                 };
-                let changed = kit::editors(ui, |ui| {
-                    ui.combobox(&mut selected, &options)
-                        .placeholder(tr("Choose a profile again"))
-                        .w(width)
-                        .changed()
-                });
+                let changed = kit::combobox(
+                    ui,
+                    &mut selected,
+                    &options,
+                    tr("Choose a profile again"),
+                    width,
+                );
                 if changed {
                     d.default_profile = selected.to_owned();
                 }
                 changed
             }
+            Setting::SerialMode => segments(
+                ui,
+                t,
+                setting,
+                &mut d.serial_profile.mode,
+                [(Kind::Term, "Term"), (Kind::Raw, "RAW")],
+            ),
             Setting::SerialProfile => {
-                let mut index = d.serials.index(&d.serial_profile).unwrap_or(usize::MAX);
-                let changed = kit::editors(ui, |ui| {
-                    ui.combobox(&mut index, &d.serials.0)
-                        .placeholder(tr("Choose a profile again"))
-                        .w(width)
-                        .changed()
-                });
+                let mut index = d.serials.index(&d.serial_profile.raw).unwrap_or(usize::MAX);
+                let changed = kit::combobox(
+                    ui,
+                    &mut index,
+                    &d.serials.0,
+                    tr("Choose a profile again"),
+                    width,
+                );
                 if changed {
-                    d.serial_profile = d.serials.0[index].1.choice.clone();
+                    d.serial_profile
+                        .raw
+                        .clone_from(&d.serials.0[index].1.choice);
                 }
                 changed
             }
@@ -874,11 +906,13 @@ impl Page {
                 continue;
             }
             let all = !searching || panel.label().to_lowercase().contains(query);
+            let raw = self.draft.serial_profile.mode == Kind::Raw;
             let mut rows = group
                 .iter()
                 .copied()
                 .filter(|row| {
-                    all || row.group().to_lowercase().contains(query) || row.matches(query)
+                    (*row != Setting::SerialProfile || raw)
+                        && (all || row.group().to_lowercase().contains(query) || row.matches(query))
                 })
                 .peekable();
             if rows.peek().is_none() {

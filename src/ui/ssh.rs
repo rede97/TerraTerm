@@ -189,17 +189,18 @@ pub(super) fn prompt(ui: &mut Ui<'_>, t: &Tokens, client: &mut Connection) -> bo
                                 }
                                 _ => {}
                             }
-                            accept = ui
-                                .text_input(&mut q.answer)
-                                .password()
-                                .autofocus()
-                                .placeholder(if matches!(kind, Prompt::Passphrase(_)) {
-                                    tr("Key passphrase")
-                                } else {
-                                    tr("Password")
-                                })
-                                .w_fill()
-                                .submitted();
+                            accept = kit::editors(ui, |ui| {
+                                ui.text_input(&mut q.answer)
+                                    .password()
+                                    .autofocus()
+                                    .placeholder(if matches!(kind, Prompt::Passphrase(_)) {
+                                        tr("Key passphrase")
+                                    } else {
+                                        tr("Password")
+                                    })
+                                    .w_fill()
+                                    .submitted()
+                            });
                         }
                     }
                 });
@@ -259,6 +260,58 @@ impl Profiles {
         ui.open_dialog(MODAL);
     }
 
+    pub(super) fn new_host(&mut self, ui: &mut Ui<'_>) {
+        self.show(ui, None, Host::default(), false);
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui<'_>, t: &Tokens, path: &Path, invalid: bool) -> bool {
+        let mut reload = false;
+        ui.row()
+            .w_fill()
+            .items_center()
+            .gap(8.)
+            .px(12.)
+            .py(10.)
+            .children(|ui| {
+                if kit::button(
+                    ui,
+                    t,
+                    tr("New SSH host"),
+                    ButtonKind::Primary,
+                    0.,
+                    Some(Icon::Plus),
+                    invalid,
+                ) {
+                    self.new_host(ui);
+                }
+                ui.spacer();
+                if kit::button(
+                    ui,
+                    t,
+                    tr("Edit ssh.json"),
+                    ButtonKind::Ghost,
+                    0.,
+                    Some(Icon::Edit),
+                    false,
+                ) && let Err(e) = open_json(path)
+                {
+                    ui.toast(e.to_string()).danger();
+                }
+                if kit::button(
+                    ui,
+                    t,
+                    tr("Refresh"),
+                    ButtonKind::Ghost,
+                    0.,
+                    Some(Icon::Refresh),
+                    false,
+                ) {
+                    reload = true;
+                }
+            });
+        reload
+    }
+
     pub fn section(
         &mut self,
         ui: &mut Ui<'_>,
@@ -270,43 +323,6 @@ impl Profiles {
         changed: &mut bool,
     ) -> bool {
         let mut reload = false;
-        ui.row().w_fill().items_center().gap(8.).children(|ui| {
-            if kit::button(
-                ui,
-                t,
-                tr("New SSH host"),
-                ButtonKind::Primary,
-                0.,
-                Some(Icon::Plus),
-                error.is_some(),
-            ) {
-                self.show(ui, None, Host::default(), false);
-            }
-            if kit::button(
-                ui,
-                t,
-                tr("Edit ssh.json"),
-                ButtonKind::Ghost,
-                0.,
-                Some(Icon::Edit),
-                false,
-            ) && let Err(e) = open_json(path)
-            {
-                ui.toast(e.to_string()).danger();
-            }
-            if kit::button(
-                ui,
-                t,
-                tr("Refresh"),
-                ButtonKind::Ghost,
-                0.,
-                Some(Icon::Refresh),
-                false,
-            ) {
-                reload = true;
-            }
-        });
-        ui.text(tr("Your hosts and forwards are saved in ssh.json. OpenSSH config is read-only. Shift + connect uses temporary russh.")).w_fill().text_size(FS_LABEL).text_color(t.muted);
         ui.text(tr(
             "Switch off a profile to hide it from the new tab menu and palette on this client.",
         ))
@@ -323,13 +339,16 @@ impl Profiles {
                 "TerraTerm · ssh.json"
             };
             super::settings::Page::group(ui, t, title, |ui| {
+                if !imported {
+                    reload = self.toolbar(ui, t, path, error.is_some());
+                }
                 let mut any = false;
                 for (i, h) in hosts
                     .iter()
                     .enumerate()
                     .filter(|(_, h)| h.imported == imported)
                 {
-                    if any {
+                    if any || !imported {
                         kit::hairline(ui, t);
                     }
                     any = true;
@@ -411,12 +430,20 @@ impl Profiles {
                         if imported {
                             tr("~/.ssh/config has no Host entries.")
                         } else {
-                            tr("No saved hosts")
+                            tr(
+                                "Add a host here to save it in ssh.json. OpenSSH config stays unchanged.",
+                            )
                         },
                     );
                 }
             });
         }
+        ui.text(tr(
+            "Hold Shift when connecting to use temporary russh instead of OpenSSH.",
+        ))
+        .w_fill()
+        .text_size(FS_LABEL)
+        .text_color(t.muted);
         reload
     }
 

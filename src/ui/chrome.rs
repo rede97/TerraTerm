@@ -48,6 +48,7 @@ pub(super) struct Chrome {
     strip: Strip,
     button_press: Option<(Hit, Option<TabClick>)>,
     confirming: Option<usize>,
+    menu_target: Option<u32>,
     divider: Option<usize>,
     last_frame: Duration,
 }
@@ -127,8 +128,13 @@ fn choice_button(ui: &mut Ui<'_>, t: &Tokens, choice: TabClick, over: bool, gap:
 
 impl Chrome {
     pub fn reset(&mut self) {
+        self.menu_target = None;
         self.strip.reset();
         self.cancel();
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_target.is_some()
     }
 
     pub fn confirming(&self) -> bool {
@@ -254,7 +260,10 @@ impl Chrome {
                 );
             }
             if surface.secondary_clicked() {
-                return Some(Action::Details(tabs[i].mark.name.clone()));
+                // The strip is one hit surface. Pin to the pane, not to the
+                // active tab or the index which may shift while the menu is open.
+                self.menu_target = Some(tabs[i].pane.id());
+                return None;
             }
             if input.pressed && (surface.pressed() || surface.clicked()) {
                 match target {
@@ -369,6 +378,68 @@ impl Chrome {
         choice
     }
 
+    fn tab_menu(ui: &mut Ui<'_>, tab: &Tab, index: usize, keys: &Keymap) -> Option<Action> {
+        let mut chosen = None;
+        let id = tab.pane.id();
+        let name = &tab.mark.name;
+        if ui
+            .menu_item(if tab.serial.is_some() {
+                tr("Duplicate to another port…")
+            } else {
+                tr("Duplicate tab")
+            })
+            .icon(Icon::Copy)
+            .clicked()
+        {
+            chosen = Some(Action::Duplicate(id));
+        }
+        if ui
+            .menu_item(tr("Move to new window"))
+            .icon(Icon::FloatingWindow)
+            .clicked()
+        {
+            chosen = Some(Action::MoveToWindow(id));
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(tr("Session details"))
+            .icon(Icon::Info)
+            .clicked()
+        {
+            chosen = Some(Action::Details(name.clone()));
+        }
+        if !tab.embedded() {
+            if ui
+                .menu_item(tr("Keep in background"))
+                .checked(tab.resident)
+                .clicked()
+            {
+                chosen = Some(Action::ToggleResident(index));
+            }
+            let mut detach = ui.menu_item(tr("Detach")).icon(Icon::Unlink);
+            if let Some(key) = keys.get(Command::Detach) {
+                detach = detach.shortcut(key);
+            }
+            if detach.clicked() {
+                chosen = Some(Action::Detach(name.clone()));
+            }
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item(if tab.embedded() {
+                tr("Disconnect…")
+            } else {
+                tr("Abort…")
+            })
+            .icon(Icon::Stop)
+            .danger()
+            .clicked()
+        {
+            chosen = Some(Action::CloseTab(name.clone()));
+        }
+        chosen
+    }
+
     fn tabs(
         &mut self,
         ui: &mut Ui<'_>,
@@ -382,7 +453,7 @@ impl Chrome {
         let t = skin.tokens();
         let space = strip_space(
             ui.window_size().0
-                - if tabs[active].embedded() {
+                - if tabs[active].embedded() || tabs[active].serial.is_some() {
                     COMPACT_W
                 } else {
                     0.
@@ -410,6 +481,22 @@ impl Chrome {
                 ui.grab(&surface);
                 if enabled {
                     action = self.input(ui, &surface, tabs, active, settings);
+                    let menu = ui.context_menu(&surface).children(|ui| {
+                        let id = self.menu_target?;
+                        let (index, tab) =
+                            tabs.iter().enumerate().find(|(_, t)| t.pane.id() == id)?;
+                        Self::tab_menu(ui, tab, index, &settings.keybindings)
+                    });
+                    match menu {
+                        Some(Some(choice)) => {
+                            action = Some(choice);
+                            self.menu_target = None;
+                        }
+                        None => self.menu_target = None,
+                        Some(None) => {}
+                    }
+                } else {
+                    self.menu_target = None;
                 }
                 let moving = self.strip.dragging();
                 let hover = ui
@@ -484,7 +571,7 @@ impl Chrome {
                                         ui,
                                         &t,
                                         i + 1,
-                                        tab.resident,
+                                        tab,
                                         hover == Some(Hit::Badge(i)),
                                     );
                                 }
@@ -697,6 +784,16 @@ impl Chrome {
                 )
             {
                 action = Some(Action::Forwards(String::new()));
+            } else if active.is_some_and(|i| tabs[i].serial.is_some())
+                && kit::chrome_button(
+                    ui,
+                    t,
+                    Icon::Usb,
+                    Command::SerialSettings.label(),
+                    keys.label(Command::SerialSettings),
+                )
+            {
+                action = Some(Action::SerialEdit(String::new()));
             }
             if kit::chrome_button(ui, t, Icon::Search, tr("Find"), keys.label(Command::Find)) {
                 action = Some(Action::Find);

@@ -8,7 +8,7 @@ use super::{
     SPLIT_PANES, Tab,
     kit::{self, ButtonKind, CLEAR, white},
     pane::render::{CHROME_MONO, TAB_FONT},
-    theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, FS_MD, Tokens, WEIGHT_TITLE, WEIGHT_UI},
+    theme::{FS_BODY, FS_CAPTION, FS_CTRL, FS_LABEL, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{
     i18n::tr,
@@ -109,6 +109,8 @@ pub enum Action {
     CloseTab(String),
     Default,
     ToggleResident(usize),
+    Duplicate(u32),
+    MoveToWindow(u32),
     EndUnmarked,
     DetachAll,
     Select(String),
@@ -127,6 +129,7 @@ pub enum Action {
     Fullscreen,
     Zen,
     NewProfile,
+    NewSsh,
     OpenFolder(Option<Profile>),
     SerialPort(String),
     SerialRecipe(serial::Settings),
@@ -181,6 +184,7 @@ pub fn shortcut(command: Command, recent: &[String]) -> Option<Action> {
         Command::QuickSsh => Show(Page::QuickSsh),
         Command::Forwards => Forwards(String::new()),
         Command::Serial => Show(Page::Serial),
+        Command::SerialSettings => SerialEdit(String::new()),
         Command::Details => Details(String::new()),
         // The focused pane owns selection, clipboard and the find field.
         Command::Find | Command::Copy | Command::SelectAll => return None,
@@ -282,8 +286,7 @@ pub struct Palette {
     folder: Option<PathBuf>,
     target: String,
     pub ports: Vec<String>,
-    pub serial: serial::Settings,
-    serial_choice: serial::Choice,
+    pub serial: serial::Draft,
     pub live_serial: Option<Bookmark>,
     pub embedded: bool,
     pub ssh_error: Option<String>,
@@ -317,14 +320,15 @@ impl Palette {
     pub fn show(&mut self, page: Page, tabs: &[Tab], settings: &Settings) {
         self.begin(page);
         if page == Page::Serial {
-            self.serial_choice.clone_from(&settings.serial_profile);
-            self.serial = settings
+            let link = settings
                 .serials
-                .for_device(&self.serial_choice, String::new())
+                .for_device(&settings.serial_profile, String::new())
                 .unwrap_or_else(|_| serial::Settings {
                     port: String::new(),
+                    mode: serial::Mode::LOG,
                     ..Default::default()
                 });
+            self.serial = settings.serials.draft(&settings.serial_profile, link);
         }
         if page == Page::Forwards {
             self.forwards = Default::default();
@@ -430,19 +434,27 @@ impl Palette {
                 ] {
                     add(command.label(), icon, group, action, keys.label(command));
                 }
-                if tabs
-                    .iter()
-                    .any(|tab| tab.mark.name == self.target && tab.embedded())
-                {
-                    add(
-                        Command::Forwards.label(),
-                        Icon::ArrowLeftRight,
-                        session,
-                        Forwards(self.target.clone()),
-                        keys.label(Command::Forwards),
-                    );
+                if let Some(tab) = tabs.iter().find(|tab| tab.mark.name == self.target) {
+                    if tab.embedded() {
+                        add(
+                            Command::Forwards.label(),
+                            Icon::ArrowLeftRight,
+                            session,
+                            Forwards(self.target.clone()),
+                            keys.label(Command::Forwards),
+                        );
+                    } else if tab.serial.is_some() {
+                        add(
+                            Command::SerialSettings.label(),
+                            Icon::Usb,
+                            session,
+                            SerialEdit(self.target.clone()),
+                            keys.label(Command::SerialSettings),
+                        );
+                    }
                 }
                 add(tr("New profile…"), Icon::Plus, session, NewProfile, "");
+                add(tr("New SSH host…"), Icon::Plus, session, NewSsh, "");
                 if SPLIT_PANES {
                     add(
                         tr("Move to a new column"),
@@ -523,7 +535,7 @@ impl Palette {
                 self.items.push(Item::new(
                     tr("Connect by address…"),
                     "",
-                    Some(Icon::Plus),
+                    Some(Icon::ArrowUpRight),
                     Some(Show(Page::QuickSsh)),
                 ));
                 for (index, host) in settings.disabled.hosts(&self.hosts) {
@@ -534,6 +546,12 @@ impl Palette {
                         Some(StartSsh(index)),
                     ));
                 }
+                self.items.push(Item::new(
+                    tr("New SSH host…"),
+                    "ssh.json",
+                    Some(Icon::Plus),
+                    Some(NewSsh),
+                ));
             }
             Some(Page::Sessions) => {
                 for tab in tabs.iter().filter(|tab| tab.embedded()) {
@@ -562,6 +580,7 @@ impl Palette {
                             .iter()
                             .find(|tab| tab.mark.name == s.name)
                             .and_then(|tab| tab.serial.as_ref())
+                            .map(|draft| &draft.link)
                             .unwrap_or(&link);
                         (serial::title(current), hint.to_owned())
                     } else if s.auto_remove
@@ -810,7 +829,7 @@ impl Palette {
             .items_center()
             .bg(t.inset)
             .px(12.)
-            .py(11.)
+            .py(7.)
             .rounded_t(t.radius_sm)
             .children(|ui| {
                 if page == Page::Commands {
@@ -821,15 +840,9 @@ impl Palette {
                         .mr(8.)
                         .text_color(t.accent);
                 }
-                let theme = Theme {
-                    muted_foreground: t.faint,
-                    font_size: ui.theme().text_size(FS_MD),
-                    ..ui.theme()
-                };
-                ui.with_theme(theme, |ui| {
+                kit::editors(ui, |ui| {
                     let search = ui
                         .text_input(&mut self.query)
-                        .unframed()
                         .placeholder(page.placeholder())
                         .autofocus()
                         .w_fill()
@@ -1043,7 +1056,7 @@ impl Palette {
     }
 
     fn serial(&mut self, ui: &mut Ui<'_>, t: &Tokens, catalog: &serial::Catalog) {
-        let s = &mut self.serial;
+        let s = &mut self.serial.link;
         field(ui, t, tr("Device"), |ui| {
             if self.live_serial.is_some() {
                 ui.text(&s.port).text_color(t.text);
@@ -1051,37 +1064,55 @@ impl Palette {
             }
             kit::editors(ui, |ui| {
                 ui.text_input(&mut s.port).w_fill().placeholder("COM1");
-                if !self.ports.is_empty() {
-                    let options: Vec<(String, String)> = self
-                        .ports
-                        .iter()
-                        .map(|port| (port.clone(), port.clone()))
-                        .collect();
-                    ui.combobox(&mut s.port, &options)
-                        .placeholder(tr("Choose a device"))
-                        .w(138.);
+            });
+            if !self.ports.is_empty() {
+                let options: Vec<_> = self
+                    .ports
+                    .iter()
+                    .map(|port| (port.as_str(), port.as_str()))
+                    .collect();
+                let mut selected = s.port.as_str();
+                if kit::combobox(ui, &mut selected, &options, tr("Choose a device"), 138.) {
+                    s.port = selected.to_owned();
                 }
-            })
-        });
-        field(ui, t, tr("Serial profile"), |ui| {
-            let mut index = catalog
-                .matching(s, &self.serial_choice)
-                .unwrap_or(usize::MAX);
-            if kit::editors(ui, |ui| {
-                ui.combobox(&mut index, &catalog.0)
-                    .placeholder(tr("Custom"))
-                    .w_fill()
-                    .changed()
-            }) {
-                let preset = &catalog.0[index].1;
-                self.serial_choice.clone_from(&preset.choice);
-                *s = preset.on(std::mem::take(&mut s.port));
             }
         });
-        Self::serial_fields(ui, t, s);
+        Self::link_fields(ui, t, s);
+        kit::hairline(ui, t);
+        let mut kind = if s.mode.vt {
+            serial::Kind::Term
+        } else {
+            serial::Kind::Raw
+        };
+        field(ui, t, tr("Mode"), |ui| {
+            let theme = Theme {
+                muted: t.inset,
+                surface: t.btn_solid,
+                ..ui.theme()
+            };
+            if ui.with_theme(theme, |ui| {
+                ui.segmented(&mut kind)
+                    .w_fill()
+                    .aria_label(tr("Mode"))
+                    .children(|group| {
+                        group.item(serial::Kind::Term, "Term");
+                        group.item(serial::Kind::Raw, "RAW");
+                    })
+            }) {
+                self.serial.switch(kind);
+            }
+        });
+        if self.serial.link.mode.vt {
+            ui.text(serial::description(serial::Mode::TERM))
+                .w_fill()
+                .text_size(FS_CAPTION)
+                .text_color(t.muted);
+        } else {
+            Self::raw_fields(ui, t, &mut self.serial, catalog);
+        }
     }
 
-    pub(super) fn serial_fields(ui: &mut Ui<'_>, t: &Tokens, s: &mut serial::Settings) {
+    pub(super) fn link_fields(ui: &mut Ui<'_>, t: &Tokens, s: &mut serial::Settings) {
         field(ui, t, tr("Baud rate"), |ui| {
             kit::editors(ui, |ui| {
                 ui.number_input(&mut s.baud, 1..=u32::MAX).no_steppers();
@@ -1118,54 +1149,52 @@ impl Palette {
                 Sizing::FILL,
             );
         });
-        field(ui, t, tr("Display"), |ui| {
-            let mut vt = s.mode.vt;
-            if kit::select(
-                ui,
-                &mut vt,
-                &[(true, tr("VT terminal")), (false, tr("Plain text"))],
-                Sizing::FILL,
-            ) {
-                s.mode = if vt {
-                    serial::Mode::TERM
-                } else {
-                    serial::Mode::LOG
-                };
+    }
+
+    pub(super) fn raw_fields(
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        draft: &mut serial::Draft,
+        catalog: &serial::Catalog,
+    ) {
+        field(ui, t, tr("RAW profile"), |ui| {
+            let mut selected = draft.selected(catalog).unwrap_or(usize::MAX);
+            if kit::combobox(ui, &mut selected, &catalog.0, tr("Custom"), Sizing::FILL) {
+                draft.choose(&catalog.0[selected].1);
             }
         });
-        if !s.mode.vt {
-            field(ui, t, tr("Input / Enter"), |ui| {
-                kit::select(
-                    ui,
-                    &mut s.mode.input,
-                    &[
-                        (Input::Direct, tr("Direct")),
-                        (Input::Echo, tr("Local echo")),
-                        (Input::Line, tr("Line editing")),
-                    ],
-                    Sizing::FILL,
-                );
-                kit::select(
-                    ui,
-                    &mut s.mode.enter,
-                    &[(Enter::Cr, "CR"), (Enter::Lf, "LF"), (Enter::CrLf, "CRLF")],
-                    90.,
-                );
-            });
-            field(ui, t, tr("Output newline"), |ui| {
-                let options = [
-                    Newline::Keep,
-                    Newline::CrInLf,
-                    Newline::LfInCr,
-                    Newline::CrLf,
-                    Newline::Lf,
-                    Newline::Cr,
-                    Newline::Strip,
-                ]
-                .map(|n| (n, serial::newline(n)));
-                kit::select(ui, &mut s.mode.newline, &options, Sizing::FILL);
-            });
-        }
+        let s = &mut draft.link;
+        field(ui, t, tr("Input / Enter"), |ui| {
+            kit::select(
+                ui,
+                &mut s.mode.input,
+                &[
+                    (Input::Direct, tr("Direct")),
+                    (Input::Echo, tr("Local echo")),
+                    (Input::Line, tr("Line editing")),
+                ],
+                Sizing::FILL,
+            );
+            kit::select(
+                ui,
+                &mut s.mode.enter,
+                &[(Enter::Cr, "CR"), (Enter::Lf, "LF"), (Enter::CrLf, "CRLF")],
+                90.,
+            );
+        });
+        field(ui, t, tr("Output newline"), |ui| {
+            let options = [
+                Newline::Keep,
+                Newline::CrInLf,
+                Newline::LfInCr,
+                Newline::CrLf,
+                Newline::Lf,
+                Newline::Cr,
+                Newline::Strip,
+            ]
+            .map(|n| (n, serial::newline(n)));
+            kit::select(ui, &mut s.mode.newline, &options, Sizing::FILL);
+        });
         ui.text(serial::description(s.mode))
             .w_fill()
             .text_size(FS_CAPTION)
@@ -1204,7 +1233,8 @@ impl Palette {
                 }
                 Page::Serial => {
                     let available=ui.window_size().1-168.;
-                    if available<375.*ui.theme().text_scale.max(1.) {
+                    let content=if self.serial.link.mode.vt {270.}else{390.};
+                    if available<content*ui.theme().text_scale.max(1.) {
                         ui.scroll().w_fill().h(available).children(|ui|ui.column().w_fill().gap(10.).pr(8.).children(|ui|self.serial(ui,t,catalog)));
                     }else{self.serial(ui,t,catalog);}
                 }
@@ -1318,21 +1348,7 @@ impl Palette {
                 );
             }
             Page::Details => {
-                if let Some(tab) = current
-                    && tab.serial.is_some()
-                {
-                    if kit::button(
-                        ui,
-                        t,
-                        tr("Configure port…"),
-                        ButtonKind::Link,
-                        0.,
-                        Some(Icon::Usb),
-                        false,
-                    ) {
-                        action = Some(Action::SerialEdit(tab.mark.name.clone()));
-                    }
-                } else if kit::button(
+                if kit::button(
                     ui,
                     t,
                     tr("Copy name"),
@@ -1397,8 +1413,8 @@ impl Palette {
                 });
             }
             Page::Serial if primary => {
-                self.serial.port.make_ascii_uppercase();
-                self.serial.validate()?;
+                self.serial.link.port.make_ascii_uppercase();
+                self.serial.link.validate()?;
                 action = Some(Action::ConnectSerial);
             }
             Page::Details if secondary => action = Some(Action::Show(Page::Terminate)),
@@ -1598,21 +1614,36 @@ mod tests {
         assert_eq!(palette.items[0].label, "tools");
         loaded.disabled.shells.insert("tools".into());
         assert!(loaded.default_shell(&palette.local).is_none());
+        let listed = |p: &Palette| {
+            p.items
+                .iter()
+                .filter_map(|item| match &item.action {
+                    Some(Action::StartSsh(i)) => Some(*i),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         palette.show(Page::Ssh, &[], &loaded);
-        assert_eq!(palette.items.len(), 2);
-        assert!(matches!(palette.items[1].action, Some(Action::StartSsh(1))));
+        assert_eq!(listed(&palette), [1]);
         loaded.disabled.ssh.clear();
         loaded.disabled.openssh.insert("router".into());
         palette.populate(&[], &loaded);
-        assert_eq!(palette.items.len(), 2);
-        assert!(matches!(palette.items[1].action, Some(Action::StartSsh(0))));
+        assert_eq!(listed(&palette), [0]);
         loaded.disabled.ssh.insert("router".into());
         palette.populate(&[], &loaded);
-        assert_eq!(palette.items.len(), 1);
-        assert!(matches!(
-            palette.items[0].action,
-            Some(Action::Show(Page::QuickSsh))
-        ));
+        assert!(listed(&palette).is_empty());
+        assert!(
+            palette
+                .items
+                .iter()
+                .any(|i| matches!(i.action, Some(Action::Show(Page::QuickSsh))))
+        );
+        assert!(
+            palette
+                .items
+                .iter()
+                .any(|i| matches!(i.action, Some(Action::NewSsh)))
+        );
     }
 
     #[test]

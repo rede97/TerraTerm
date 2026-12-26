@@ -20,7 +20,7 @@ struct Tab {
     mark: Bookmark,
     pane: Pane,
     resident: bool,
-    serial: Option<crate::serial::Settings>,
+    serial: Option<crate::serial::Draft>,
     unread: bool,
 }
 

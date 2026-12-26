@@ -120,14 +120,15 @@ impl Palette {
                     state.armed = None;
                     ui.request_repaint();
                 }
-                let input = ui
-                    .text_input(&mut self.query)
-                    .w_fill()
-                    .mono()
-                    .placeholder("8080:127.0.0.1:80")
-                    .autofocus()
-                    .disabled(client.busy)
-                    .response();
+                let input = kit::editors(ui, |ui| {
+                    ui.text_input(&mut self.query)
+                        .w_fill()
+                        .mono()
+                        .placeholder("8080:127.0.0.1:80")
+                        .autofocus()
+                        .disabled(client.busy)
+                        .response()
+                });
                 if std::mem::take(&mut self.focus_search) || up || down {
                     ui.focus(&input);
                 }

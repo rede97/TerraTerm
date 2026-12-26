@@ -156,7 +156,7 @@ mod tests {
         };
         let row = Entry::new(launch, &[]);
         assert_eq!(row.directory, Path::new("COM17"));
-        assert_eq!(row.profile, "AT · 9600 · 8N1 · RTS/CTS");
+        assert_eq!(row.profile, "RAW · AT · 9600 · 8N1 · RTS/CTS");
         assert_eq!(row.serial, Some(s));
     }
 

@@ -94,6 +94,12 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Open" => "打开",
         "Command palette" => "命令面板",
         "Switch tab" => "切换标签",
+        "Move to new window" => "移到新窗口",
+        "Could not open a new window" => "无法打开新窗口",
+        "Duplicate tab" => "复制标签",
+        "Duplicate to another port…" => "复制到其他串口…",
+        "Keep in background" => "常驻后台",
+        "Abort…" => "终止…",
         "Move to a new column" => "移到新分栏",
         "Move into this column" => "移入此栏",
         "Merge all columns" => "合并所有分栏",
@@ -151,8 +157,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "None" => "无",
         "Odd" => "奇",
         "Even" => "偶",
-        "Serial profile" => "串口配置",
-        "Classic profiles" => "经典配置",
+        "RAW profile" => "RAW 配置",
+        "Built-in RAW profiles" => "内置 RAW 配置",
         "Input / Enter" => "输入 / 回车",
         "Direct" => "直通",
         "Local echo" => "本地回显",
@@ -165,11 +171,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Force LF" => "统一为 LF",
         "Force CR" => "统一为 CR",
         "Remove CR and LF" => "移除 CR 和 LF",
-        "Display" => "显示方式",
-        "VT terminal" => "VT 终端",
-        "Plain text" => "纯文本",
-        "Plain text ignores terminal controls. Newline conversion applies only to output." => {
-            "纯文本不执行终端控制序列。输出换行只影响接收的数据。"
+        "RAW · Text processing without VT interpretation, not binary passthrough." => {
+            "RAW · 按配置处理文本，不解析 VT 控制序列，不是二进制透传。"
+        }
+        "RAW processes text without interpreting VT sequences." => {
+            "按配置处理输入和换行，不解析 VT 控制序列。"
         }
         "Switch off a profile to hide it from the new tab menu and palette on this client." => {
             "关闭开关后，该配置将从本机的新建标签菜单和命令面板中隐藏。"
@@ -177,9 +183,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Enable a shell below" => "请在下方启用 Shell",
         "Enable a shell in Settings" => "请在设置中启用 Shell",
         "Shared Shell profiles · ReConsole" => "共享 Shell 配置 · ReConsole",
-        "Shared serial profiles · ReConsole" => "共享串口配置 · ReConsole",
-        "New serial profile" => "新建串口配置",
-        "Edit serial profile" => "编辑串口配置",
+        "Shared RAW profiles · ReConsole" => "共享 RAW 配置 · ReConsole",
+        "New RAW profile" => "新建 RAW 配置",
+        "Edit RAW profile" => "编辑 RAW 配置",
         "No flow control" => "无流控",
         "Configure port…" => "配置串口…",
         "Serial link settings" => "串口参数",
@@ -236,12 +242,15 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Key passphrase" => "私钥口令",
         "Password" => "密码",
         "New SSH host" => "新增 SSH 主机",
+        "New SSH host…" => "新增 SSH 主机…",
         "Edit ssh.json" => "编辑 ssh.json",
-        "Your hosts and forwards are saved in ssh.json. OpenSSH config is read-only. Shift + connect uses temporary russh." => {
-            "主机和转发规则保存在 ssh.json，不修改 OpenSSH 配置。按住 Shift 连接时使用临时 russh 会话。"
+        "Hold Shift when connecting to use temporary russh instead of OpenSSH." => {
+            "连接时按住 Shift，可改用临时的内建 russh 会话。"
         }
         "OpenSSH · read only" => "OpenSSH · 只读",
-        "No saved hosts" => "尚未保存主机",
+        "Add a host here to save it in ssh.json. OpenSSH config stays unchanged." => {
+            "在这里添加主机并保存到 ssh.json，不会修改 OpenSSH 配置。"
+        }
         "Remove SSH host?" => "移除 SSH 主机？",
         "Edit SSH host" => "编辑 SSH 主机",
         "Alias" => "别名",
@@ -363,7 +372,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Bottom" => "向下对齐",
         "Default terminal" => "默认终端",
         "Quick connect" => "快速连接",
-        "Default serial profile" => "默认串口配置",
+        "Default serial mode" => "默认串口模式",
+        "Default RAW profile" => "默认 RAW 配置",
         "Input method" => "输入法",
         "Language" => "语言",
         "Search settings" => "搜索设置",

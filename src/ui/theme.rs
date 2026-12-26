@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TTerm design tokens (`src/ui/tokens.css`) as CPUI theme plus paint tokens.
 //! No frosted glass: every floating surface is opaque, as in TTerm's default.
-use cpui::{Color, FontWeight, Theme};
+use cpui::{Color, FontWeight, MotionEffects, Theme};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,7 +270,12 @@ impl Skin {
             row_height: 28.,
             spacing: 8.,
             motion: 0.16,
-            motion_effects: Theme::dark().motion_effects,
+            // Menu highlights use feedback; hover tooltips use popup motion.
+            motion_effects: MotionEffects {
+                feedback: false,
+                popup: false,
+                ..MotionEffects::all()
+            },
             disabled_opacity: 0.45,
         }
     }

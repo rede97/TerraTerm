@@ -41,6 +41,7 @@ commands! {
     Ssh, "tterm.newSshTab", tr("Local OpenSSH"), None;
     QuickSsh, "tterm.tempSsh", tr("Connect with local OpenSSH"), None;
     Serial, "tterm.newSerialTab", tr("New local serial terminal"), None;
+    SerialSettings, "terraterm.serial.settings", tr("Serial link settings"), None;
     Details, "tterm.sessionDetails", tr("Session details"), None;
     CloseTab, "workbench.action.closeTab", tr("Close tab"), Some(Shortcut::new('w').ctrl());
     Detach, "tterm.detach", tr("Detach the current tab"), Some(Shortcut::new(']').ctrl());

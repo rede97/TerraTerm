@@ -5,7 +5,7 @@ use super::theme::{
     BAR_H, COMPACT_W, CTRL_H, FS_BODY, FS_CAPTION, FS_CTRL, FS_MICRO, SETTINGS_CONTROL_H,
     SETTINGS_STEP_W, SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_VALUE_W, Tokens, WEIGHT_TITLE,
 };
-use cpui::{Color, Direction, IconName as Icon, MotionEffect, Response, Sizing, Style, Ui};
+use cpui::{Color, Direction, IconName as Icon, Response, Sizing, Style, Ui};
 use std::panic::Location;
 
 pub const CLEAR: Color = Color {
@@ -27,21 +27,64 @@ pub const fn white(a: f32) -> Color {
 /// CPUI already colors the 1px field border on focus. Skip the additional
 /// outer ring on editors, not on buttons that rely on it for keyboard focus.
 pub fn editors<R>(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>) -> R) -> R {
-    let mut theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
-    theme.accent = theme.ring;
+    let mut theme = ui.theme();
+    // Resolve translucent focus colors once, so a focused select opening
+    // on the same edge cannot make it brighter than a text field.
+    theme.accent = theme.surface.mix(theme.ring.alpha(1.), theme.ring.a);
     theme.ring = CLEAR;
     ui.with_theme(theme, body)
 }
 
-/// Keep the menu highlight on the hovered row, as in editable combo boxes.
+/// A closed select uses only CPUI's outer ring for keyboard focus. Paint
+/// that state on the same one-pixel edge used by open and editable fields.
 pub fn select<V: PartialEq + Clone>(
     ui: &mut Ui<'_>,
     value: &mut V,
     options: &[(V, &str)],
     width: impl Into<Sizing>,
 ) -> bool {
-    let theme = ui.theme().with_motion_effect(MotionEffect::Feedback, false);
-    ui.with_theme(theme, |ui| ui.select(value, options).w(width).changed())
+    editors(ui, |ui| {
+        ui.stack().w(width).children(|ui| {
+            let hit = ui.select(value, options).w_fill().response();
+            if hit.focused() {
+                let theme = ui.theme();
+                ui.column()
+                    .absolute()
+                    .inset(0.)
+                    .rounded(theme.radius)
+                    .border(1., theme.accent)
+                    .children(|_| {});
+            }
+            hit.changed()
+        })
+    })
+}
+
+pub fn combobox<V: PartialEq + Clone, T: std::fmt::Display>(
+    ui: &mut Ui<'_>,
+    value: &mut V,
+    options: &[(V, T)],
+    placeholder: &str,
+    width: impl Into<Sizing>,
+) -> bool {
+    let (changed, hit) = ui.column().w(width).children_with_response(|ui| {
+        editors(ui, |ui| {
+            ui.combobox(value, options)
+                .placeholder(placeholder)
+                .w_fill()
+                .changed()
+        })
+    });
+    // CPUI draws the indicator before it handles the option under the pointer.
+    // Settle a moved highlight once, without waiting for the caret to blink.
+    if hit.hovered()
+        && let Some((x, y)) = ui.pointer()
+        && !hit.rect().contains(x, y)
+        && ui.local_mut(hit.id(), || None, |last| last.replace(y) != Some(y))
+    {
+        ui.request_repaint();
+    }
+    changed
 }
 
 /// Open a built-in link with the user's browser, without invoking a shell.
@@ -344,16 +387,18 @@ pub fn group_title(ui: &mut Ui<'_>, text: &str, color: Color) {
         .text_color(color);
 }
 
-/// A switch, 32×18 as winc draws it: the knob slides and the track fades.
+/// A switch, 32×18 as winc draws it.
 pub fn switch(ui: &mut Ui<'_>, t: &Tokens, on: &mut bool, key: &str) -> bool {
     let (w, h) = (SETTINGS_SWITCH_W, SETTINGS_SWITCH_H);
     let knob = h - 4.;
     let mut clicked = false;
     let (_, hit) = interactive_keyed(ui, key, Style::column().size(w, h), |ui, _| {
-        let value = ui.animate(("switch", key), if *on { 1. } else { 0. });
-        let track = t.switch_off.mix(t.switch_on, value);
-        let border = t.switch_off_border.mix(t.switch_on_border, value);
         let inset = (h - knob) / 2.;
+        let (track, border, thumb, left) = if *on {
+            (t.switch_on, t.switch_on_border, t.knob_on, w - knob - inset)
+        } else {
+            (t.switch_off, t.switch_off_border, t.knob_off, inset)
+        };
         ui.column()
             .absolute()
             .inset(0.)
@@ -364,10 +409,10 @@ pub fn switch(ui: &mut Ui<'_>, t: &Tokens, on: &mut bool, key: &str) -> bool {
                 ui.column()
                     .absolute()
                     .top(inset)
-                    .left(inset + (w - knob - 2. * inset) * value)
+                    .left(left)
                     .size(knob, knob)
                     .rounded(knob)
-                    .bg(t.knob_off.mix(t.knob_on, value))
+                    .bg(thumb)
                     .children(|_| {});
             });
     });
@@ -499,16 +544,49 @@ pub fn dialog_footer(ui: &mut Ui<'_>, t: &Tokens, actions: impl FnOnce(&mut Ui<'
     });
 }
 
-pub fn tab_badge_size(number: usize) -> f32 {
+const BADGE_SIZES: [f32; 3] = [16., 18., 22.];
+
+fn badge_index(number: usize) -> usize {
     match number {
-        0..=9 => 16.,
-        10..=99 => 18.,
-        _ => 22.,
+        0..=9 => 0,
+        10..=99 => 1,
+        _ => 2,
     }
 }
 
-pub fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, resident: bool, over: bool) {
+pub fn tab_badge_size(number: usize) -> f32 {
+    BADGE_SIZES[badge_index(number)]
+}
+
+fn ssh_badge(ui: &mut Ui<'_>, number: usize, fill: Color) {
+    static HEX: std::sync::LazyLock<[cpui::Path; 3]> = std::sync::LazyLock::new(|| {
+        BADGE_SIZES.map(|s| {
+            let radius = s * 0.5;
+            let half_height = s * 0.25 * 3_f32.sqrt();
+            let top = radius - half_height;
+            let bottom = radius + half_height;
+            let mut path = cpui::Path::new();
+            path.move_to(0., radius)
+                .line_to(s * 0.25, top)
+                .line_to(s * 0.75, top)
+                .line_to(s, radius)
+                .line_to(s * 0.75, bottom)
+                .line_to(s * 0.25, bottom)
+                .close();
+            path
+        })
+    });
+    let index = badge_index(number);
+    let side = BADGE_SIZES[index];
+    ui.canvas(side, side)
+        .pointer_events_none()
+        .paint(|p| p.fill_path(&HEX[index], cpui::FillRule::NonZero, fill));
+}
+
+pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super::Tab, over: bool) {
     let side = tab_badge_size(number);
+    let resident = tab.resident;
+    let embedded = tab.embedded();
     ui.stack().size(side, side).mr(4.).children(|ui| {
         if resident {
             // The earth passes in front of the sun, as in the app icon.
@@ -521,21 +599,29 @@ pub fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, resident: bool, ove
                 .bg(white(1.))
                 .children(|_| {});
         }
-        let bg = if resident {
+        let mut bg = if embedded {
+            Color::hex(0x326b72)
+        } else if resident {
             Color::hex(0x536d86)
         } else {
             white(0.08)
         };
+        if over {
+            bg = bg.mix(white(1.), 0.18);
+        }
+        if embedded {
+            ssh_badge(ui, number, bg);
+        }
         ui.row()
             .size(side, side)
             .center()
             .rounded(if resident { side / 2. } else { 3. })
-            .bg(if over { bg.mix(white(1.), 0.18) } else { bg })
+            .bg(if embedded { CLEAR } else { bg })
             .children(|ui| {
                 ui.text(number)
                     .text_size(FS_MICRO)
                     .font_weight(WEIGHT_TITLE)
-                    .text_color(if resident || over {
+                    .text_color(if embedded || resident || over {
                         white(1.)
                     } else {
                         t.chrome_muted
