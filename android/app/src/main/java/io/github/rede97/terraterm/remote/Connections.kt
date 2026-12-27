@@ -27,15 +27,16 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal class Connections(application: Application) : AndroidViewModel(application) {
     val settings = LocalSettings(application)
+    val terminals = TerminalTabs(viewModelScope)
     private val active = mutableStateMapOf<String, Connection>()
 
     operator fun get(id: String) = active[id]
 
     fun open(host: Host) {
         if (active.containsKey(host.id)) return
-        val client = Connection(host, settings, viewModelScope, getApplication<Application>().contentResolver)
+        val client = Connection(host, settings, terminals, viewModelScope, getApplication<Application>().contentResolver)
         active[host.id] = client
-        if (host.pin == null) client.probe()
+        client.start()
     }
 
     fun disconnect(id: String) { active.remove(id)?.close() }
@@ -48,14 +49,14 @@ internal class Connections(application: Application) : AndroidViewModel(applicat
     override fun onCleared() { active.values.forEach { it.close() } }
 }
 
-internal enum class Stage {
-    Probing, Verify, Changed, Credentials, Authenticating, Invite, Submitting, Pending, Checking, Online, Failed,
-}
+internal enum class Stage { Probing, Verify, Changed, Credentials, Authenticating, Checking, Online, Failed }
+internal enum class Installation { Idle, Sending, Added, Existing, Failed }
 
-/** All state transitions run on Main; an SSH transport is never owned by a composable. */
+/** All state transitions run on Main; the transport and subscription outlive recomposition. */
 internal class Connection(
     target: Host,
     private val settings: LocalSettings,
+    val terminals: TerminalTabs,
     private val scope: CoroutineScope,
     private val resolver: ContentResolver,
 ) {
@@ -73,9 +74,21 @@ internal class Connection(
         private set
     var historyFailure by mutableStateOf<Failure?>(null)
         private set
+    var installation by mutableStateOf(Installation.Idle)
+        private set
+    var installationFailure by mutableStateOf<Failure?>(null)
+        private set
+    var catalog by mutableStateOf<ShellCatalog?>(null)
+        private set
+    var catalogFailure by mutableStateOf<Failure?>(null)
+        private set
+    internal val service = ReConsole(settings.deviceName)
     private var ssh: SshLink? = null
+    internal val transport get() = ssh.takeIf { stage == Stage.Online }
+    private var catalogJob: Job? = null
     private var action: Job? = null
     private var recent: Job? = null
+    private var upload: Job? = null
     private val pulse = AtomicLong()
 
     private fun persist(updated: Host) {
@@ -83,12 +96,16 @@ internal class Connection(
         host = updated
     }
 
-    fun probe() {
-        val transport = SshLink(host)
-        ssh = transport
-        start(Stage.Probing) {
-            withContext(Dispatchers.IO) { transport.connect(null, null, null) }
-            throw RemoteError(Failure.Protocol) // A probe must stop at host verification.
+    fun start() {
+        failure = null
+        stage = Stage.Credentials
+        if (host.pin == null) {
+            connect(Stage.Probing) { transport ->
+                withContext(Dispatchers.IO) { transport.connect(null, null, null) }
+                throw RemoteError(Failure.Protocol) // A probe must stop at host verification.
+            }
+        } else if (host.keyInstalled && host.authentication == Authentication.PrivateKey) {
+            login("", null, usePhoneKey = true)
         }
     }
 
@@ -98,30 +115,39 @@ internal class Connection(
         stage = Stage.Credentials
     }
 
-    fun login(password: String, uri: Uri?) {
+    fun login(password: String, uri: Uri?, usePhoneKey: Boolean = false) {
         if (stage != Stage.Credentials) return
-        val target = host
-        val pin = target.pin ?: return
-        val transport = SshLink(target)
-        ssh = transport
-        start(Stage.Authenticating) {
+        val pin = host.pin ?: return
+        connect(Stage.Authenticating) { transport ->
             withContext(Dispatchers.IO) {
-                val key = if (target.authentication == Authentication.PrivateKey) privateKey(uri) else null
-                val secret = password.encodeToByteArray()
+                val key = uri?.let { privateKey(it) }
+                val secret = if (usePhoneKey) null else password.encodeToByteArray()
                 try {
                     ensureActive()
-                    transport.connect(pin, secret, key)
+                    transport.connect(pin, secret, key, usePhoneKey)
                 } finally {
                     key?.fill(0)
-                    secret.fill(0)
+                    secret?.fill(0)
                 }
             }
-            if (target.device == null) stage = Stage.Invite else checkApproval()
+            stage = Stage.Checking
+            pulse.set(SystemClock.elapsedRealtime())
+            withContext(Dispatchers.IO) {
+                transport.openBridge().use { bridge ->
+                    service.watch(bridge, onRows = { rows ->
+                        scope.launch {
+                            if (ssh !== transport) return@launch
+                            sessions = rows
+                            stage = Stage.Online
+                        }
+                    }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) })
+                }
+            }
         }
     }
 
-    private fun privateKey(uri: Uri?): ByteArray {
-        if (uri?.scheme != ContentResolver.SCHEME_CONTENT) throw RemoteError(Failure.BadPrivateKey)
+    private fun privateKey(uri: Uri): ByteArray {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw RemoteError(Failure.BadPrivateKey)
         val buffer = ByteArray(256 * 1024 + 1)
         try {
             val input = resolver.openInputStream(uri) ?: throw RemoteError(Failure.BadPrivateKey)
@@ -144,96 +170,83 @@ internal class Connection(
         }
     }
 
-    fun submit(invite: String) {
-        val transport = ssh ?: return
-        if (stage != Stage.Invite || host.device != null || !validInvite(invite, host.service)) return
-        val name = settings.deviceName.lowercase()
-        val target = host
-        start(Stage.Submitting) {
-            val device = withContext(Dispatchers.IO) { DeviceVault.create(target, name) }
-            // Save before writing. If the reply is lost, check authorization with this key,
-            // never replay the invitation or silently generate a second identity.
-            val pending = target.copy(device = device)
-            persist(pending)
-            try {
-                withContext(Dispatchers.IO) {
-                    transport.openBridge().use { bridge ->
-                        DeviceVault.withSeed(pending) { ReConsole.submit(bridge, target.service, it, name, invite) }
-                    }
-                }
-                persist(pending.copy(device = device.copy(submitted = true)))
-                stage = Stage.Pending
-            } catch (error: RemoteError) {
-                ensureActive()
-                if (error.failure != Failure.Denied) throw error
-                persist(target)
-                failure = error.failure
-                stage = Stage.Invite
-            }
+    fun loadCatalog() {
+        if (stage != Stage.Online || catalogJob?.isActive == true) return
+        catalog = null
+        catalogFailure = null
+        catalogJob = request({ catalogFailure = it }) { link ->
+            catalog = withContext(Dispatchers.IO) { service.catalog(link::openBridge) }
         }
     }
 
-    fun checkApproval() {
-        val transport = ssh ?: return
-        if (stage != Stage.Authenticating && stage != Stage.Pending) return
-        val target = host
-        val device = target.device ?: return
-        start(Stage.Checking) {
-            try {
-                withContext(Dispatchers.IO) {
-                    transport.openBridge().use { bridge ->
-                        val input = DeviceVault.withSeed(target) { ReConsole.subscribe(bridge, target.service, it) }
-                        ReConsole.watch(input, onRows = { rows ->
-                            scope.launch {
-                                if (ssh !== transport) return@launch
-                                if (stage == Stage.Checking && !device.approved) {
-                                    persist(target.copy(device = device.copy(submitted = true, approved = true)))
-                                }
-                                sessions = rows
-                                stage = Stage.Online
-                            }
-                        }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) })
-                    }
-                }
-                throw RemoteError(Failure.Bridge)
-            } catch (error: RemoteError) {
-                ensureActive()
-                if (error.failure != Failure.Denied || device.approved || stage != Stage.Checking) throw error
-                failure = error.failure
-                stage = Stage.Pending
-            }
+    fun newShell(profile: ShellProfile, directory: String) {
+        val current = catalog ?: return
+        val link = transport ?: return
+        history = null
+        terminals.open(this, profile.name) {
+            service.launch(link::openBridge, current, profile, directory)
         }
+    }
+
+    fun attach(row: RemoteSession): Boolean {
+        if (stage != Stage.Online) return false
+        val target = SessionRef(row.name, row.pid ?: return false)
+        val existing = terminals.find(host.id, target)
+        if (existing != null) terminals.select(existing)
+        else if (sessions.any { it.name == row.name && it.pid == target.pid && it.status == "detached" }) {
+            terminals.open(this, row.title ?: row.name, target)
+        } else return false
+        return true
     }
 
     fun loadHistory() {
-        val transport = ssh ?: return
         if (stage != Stage.Online || recent?.isActive == true) return
-        val target = host
         history = null
         historyFailure = null
-        recent = scope.launch {
+        recent = request({ historyFailure = it }) { transport ->
+            history = withContext(Dispatchers.IO) { transport.openBridge().use(service::history) }
+        }
+    }
+
+    /** Only the confirm action may call this. A failed request never changes the login method. */
+    fun installPublicKey() {
+        if (stage != Stage.Online || upload?.isActive == true) return
+        installation = Installation.Sending
+        installationFailure = null
+        val target = host
+        upload = request({ installationFailure = it; installation = Installation.Failed }) { transport ->
+            val key = withContext(Dispatchers.IO) { LoginKeys.publicKey(target) }
+            // Keep the same key on an uncertain result; a manual retry is idempotent.
+            if (target.keyFingerprint == null) persist(target.copy(keyFingerprint = key.fingerprint))
+            val added = withContext(Dispatchers.IO) {
+                transport.openBridge().use { service.installKey(it, key) }
+            }
+            persist(host.copy(authentication = Authentication.PrivateKey, keyInstalled = true))
+            installation = if (added) Installation.Added else Installation.Existing
+        }
+    }
+
+    private fun request(onFailure: (Failure) -> Unit, block: suspend (SshLink) -> Unit): Job {
+        val transport = checkNotNull(ssh)
+        return scope.launch {
             val deadline = launch { delay(20_000); fail(Failure.Timeout) }
             try {
-                history = withContext(Dispatchers.IO) {
-                    transport.openBridge().use { bridge ->
-                        DeviceVault.withSeed(target) { ReConsole.history(bridge, target.service, it) }
-                    }
-                }
-            } catch (e: RemoteError) {
+                block(transport)
+            } catch (e: IOException) {
                 ensureActive()
-                if (e.failure == Failure.Revoked) fail(e.failure) else historyFailure = e.failure
-            } catch (_: IOException) {
-                ensureActive()
-                historyFailure = Failure.Bridge
+                onFailure((e as? RemoteError)?.failure ?: Failure.Bridge)
             } finally {
                 deadline.cancel()
             }
         }
     }
 
-    private fun start(next: Stage, block: suspend CoroutineScope.() -> Unit) {
+    private fun connect(next: Stage, block: suspend (SshLink) -> Unit) {
+        val transport = SshLink(host)
+        ssh = transport
         stage = next
         failure = null
+        installation = Installation.Idle
         pulse.set(SystemClock.elapsedRealtime())
         action = scope.launch {
             // Cancel the transport, not just the coroutine: an idle exec read is blocking.
@@ -246,7 +259,7 @@ internal class Connection(
                 }
             }
             try {
-                block()
+                block(transport)
             } catch (ex: Untrusted) {
                 ensureActive()
                 close()
@@ -257,7 +270,7 @@ internal class Connection(
                 fail(ex.failure)
             } catch (_: IOException) {
                 ensureActive()
-                fail(if (stage == Stage.Online) Failure.Network else Failure.Bridge)
+                fail(if (stage == Stage.Checking) Failure.Bridge else Failure.Network)
             } finally {
                 deadline.cancel()
             }
@@ -268,20 +281,17 @@ internal class Connection(
         close()
         failure = reason
         stage = when (reason) {
-            Failure.Login, Failure.BadPrivateKey -> Stage.Credentials
+            Failure.Login, Failure.BadPrivateKey, Failure.LocalKey -> Stage.Credentials
             else -> Stage.Failed
         }
     }
 
-    fun retry() {
-        if (stage != Stage.Failed) return
-        failure = null
-        if (host.pin == null) probe() else stage = Stage.Credentials
-    }
-
     fun close() {
+        terminals.disconnected(host.id)
+        catalogJob?.cancel()
         action?.cancel()
         recent?.cancel()
+        upload?.cancel()
         val transport = ssh
         ssh = null
         if (transport != null) Dispatchers.IO.asExecutor().execute { transport.close() }

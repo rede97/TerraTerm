@@ -6,6 +6,14 @@ https://github.com/ybblab/Jiumi, Apache License 2.0). Its ADB, root and
 monitoring components are not included. The Gradle wrapper is distributed
 under the Apache License 2.0; see LICENSE-Apache-2.0.
 
+TerraTerm for Android uses the VT parser and Canvas renderer from Termux
+terminal-emulator and terminal-view v0.118.3 (Termux contributors, GPL-3.0-only,
+https://github.com/termux/termux-app/tree/v0.118.3). These modules include
+code from Terminal Emulator for Android (Jack Palevich and contributors,
+Apache-2.0). See LICENSE and LICENSE-Apache-2.0. The local PTY library is
+not bundled. The Android app includes a subset of Symbols Nerd Font Mono
+v3.5.1; see android/app/src/main/res/raw/symbols_license.txt for credits.
+
 The CPUI terminal pane, text selection, input, scrollback and taskbar code
 are adapted from ConView (e7dc9dd). This independent distribution does not
 require ConView. TTerm's terminal color schemes, Windows profiles, SSH and serial interaction conventions

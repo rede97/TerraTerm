@@ -15,6 +15,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -26,6 +28,12 @@ import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
+import io.github.rede97.terraterm.remote.Failure
+import io.github.rede97.terraterm.remote.LoginKeys
+import io.github.rede97.terraterm.remote.RemoteError
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 @Composable
@@ -59,7 +67,7 @@ internal fun Field(
 
 private enum class Confirm(val title: Int, val body: Int) {
     Remove(R.string.remove_host, R.string.remove_confirm),
-    Device(R.string.forget_device, R.string.forget_device_detail),
+    Key(R.string.forget_key, R.string.forget_key_detail),
     Pin(R.string.forget_ssh, R.string.forget_ssh_detail),
     Change(R.string.change_target, R.string.change_target_detail),
 }
@@ -72,11 +80,16 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
     var port by rememberSaveable { mutableStateOf(original?.port?.toString() ?: "22") }
     var user by rememberSaveable { mutableStateOf(original?.user.orEmpty()) }
     var service by rememberSaveable { mutableStateOf(original?.service ?: "default") }
+    var program by rememberSaveable { mutableStateOf(original?.program?.takeUnless { it == "reconsole" }.orEmpty()) }
     var validate by rememberSaveable { mutableStateOf(false) }
     var auth by rememberSaveable { mutableStateOf(original?.authentication ?: Authentication.Password) }
     var confirm by rememberSaveable { mutableStateOf<Confirm?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var keyError by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val target = address.trim().let { if (':' in it) it.removeSurrounding("[", "]") else it }
-    val host = Host(id, alias.trim(), target, port.toIntOrNull() ?: 0, user.trim(), service.trim(), auth)
+    val host = Host(id, alias.trim(), target, port.toIntOrNull() ?: 0, user.trim(), service.trim(), auth,
+        program = program.trim().ifEmpty { "reconsole" })
     fun save() {
         val normalized = host.copy(service = host.service.lowercase())
         settings.save(if (original != null) normalized.edited(original) else normalized)
@@ -102,20 +115,28 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
                     Field(R.string.address, address, { address = it }, error(Host.Problem.Address, R.string.invalid_address), KeyboardType.Uri)
                     Field(R.string.port, port, { port = it }, error(Host.Problem.Port, R.string.invalid_port), KeyboardType.Number)
                     Field(R.string.user, user, { user = it }, error(Host.Problem.User, R.string.invalid_user), KeyboardType.Text)
-                    Field(R.string.service, service, { service = it }, error(Host.Problem.Service, R.string.invalid_service), last = true)
+                    Field(R.string.service, service, { service = it }, error(Host.Problem.Service, R.string.invalid_service))
+                    Field(R.string.remote_program, program, { program = it }, error(Host.Problem.Program, R.string.invalid_program),
+                        KeyboardType.Uri, last = true)
                     if (problem == Host.Problem.Duplicate) Text(stringResource(R.string.duplicate_host),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            SlidingBar(listOf(stringResource(R.string.password), stringResource(R.string.private_key)),
-                auth.ordinal, { auth = Authentication.entries[it] })
-            Hint(stringResource(R.string.host_help))
+            Column {
+                Hint(stringResource(R.string.auth_method))
+                AuthSelector(auth) { auth = it }
+                Hint(stringResource(when {
+                    auth == Authentication.Password -> R.string.password_help
+                    original?.keyInstalled == true && host.sameTarget(original) -> R.string.phone_key_help
+                    else -> R.string.key_help
+                }))
+            }
             if (original?.pin != null) Group {
                 Fingerprint(stringResource(R.string.ssh_fingerprint), original.pin)
-                original.device?.let {
-                    DeviceInfo(it)
-                    TextButton(onClick = { confirm = Confirm.Device }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.forget_device), color = MaterialTheme.colorScheme.error)
+                original.keyFingerprint?.let {
+                    Fingerprint(stringResource(R.string.phone_key), it)
+                    TextButton(onClick = { confirm = Confirm.Key }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.forget_key), color = MaterialTheme.colorScheme.error)
                     }
                 }
                 TextButton(onClick = { confirm = Confirm.Pin }, modifier = Modifier.fillMaxWidth()) {
@@ -131,19 +152,39 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
     }
     val action = confirm
     if (action != null && original != null) AlertDialog(
-        onDismissRequest = { confirm = null },
+        onDismissRequest = { if (!removing) confirm = null },
         title = { Text(stringResource(action.title)) },
-        text = { Text(stringResource(action.body, original.title, original.service)) },
-        dismissButton = { TextButton(onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) } },
+        text = {
+            Column {
+                Text(stringResource(action.body, original.title, original.service))
+                if (keyError) FailureText(Failure.LocalKey)
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !removing, onClick = { confirm = null }) { Text(stringResource(R.string.cancel)) }
+        },
         confirmButton = {
-            TextButton(onClick = {
-                when (action) {
-                    Confirm.Remove -> settings.remove(original)
-                    Confirm.Device -> settings.save(original.copy(device = null))
-                    Confirm.Pin -> settings.save(original.copy(pin = null, device = null))
-                    Confirm.Change -> { save(); return@TextButton }
+            TextButton(enabled = !removing, onClick = {
+                scope.launch {
+                    if (original.keyFingerprint != null) {
+                        removing = true
+                        try {
+                            withContext(Dispatchers.IO) { LoginKeys.remove(original) }
+                        } catch (_: RemoteError) {
+                            keyError = true
+                            return@launch
+                        } finally {
+                            removing = false
+                        }
+                    }
+                    when (action) {
+                        Confirm.Remove -> settings.remove(original)
+                        Confirm.Key -> settings.save(original.copy(keyFingerprint = null, keyInstalled = false))
+                        Confirm.Pin -> settings.save(original.copy(pin = null, keyFingerprint = null, keyInstalled = false))
+                        Confirm.Change -> { save(); return@launch }
+                    }
+                    back()
                 }
-                back()
             }) {
                 Text(stringResource(if (action == Confirm.Change) R.string.save else R.string.remove),
                     color = MaterialTheme.colorScheme.error)

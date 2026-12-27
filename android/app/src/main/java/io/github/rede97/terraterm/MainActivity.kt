@@ -85,16 +85,16 @@ private fun Workspace(connections: Connections) {
             Box(Modifier.weight(1f).fillMaxSize()) {
                 val current = section
                 when {
-                    client != null -> ConnectionPage(client, settings, back)
+                    client != null -> ConnectionPage(client, back)
                     editor != null -> EditHost(settings, settings.hosts.find { it.id == editor }, back)
                     current != null -> SettingsPage(current, settings, { section = it }, editHost, back)
                     else -> tabs.SaveableStateProvider(tab.name) {
                         when (tab) {
-                            Tab.Dashboard -> Dashboard(settings.hosts, editHost, connections) {
+                            Tab.Dashboard -> Dashboard(settings.hosts, editHost, connections, { tab = Tab.Terminal }) {
                                 connections.open(it)
                                 connecting = it.id
                             }
-                            Tab.Terminal -> Terminal { tab = Tab.Dashboard }
+                            Tab.Terminal -> Terminal(connections) { tab = Tab.Dashboard }
                             Tab.Settings -> Settings(settings) { section = it }
                         }
                     }

@@ -9,6 +9,9 @@ plugins {
 // Use the desktop artwork and license texts without maintaining Android copies.
 val sharedResources = tasks.register<Sync>("prepareSharedResources") {
     from(rootProject.file("../assets/terraterm.png")) { into("drawable-nodpi") }
+    from(rootProject.file("../assets/fonts/JetBrainsMono.ttf")) { into("font"); rename { "jetbrains_mono.ttf" } }
+    from(rootProject.file("../assets/fonts/OFL.txt")) { into("raw"); rename { "jetbrains_ofl.txt" } }
+    from(rootProject.file("../LICENSE-TTerm")) { into("raw"); rename { "tterm.txt" } }
     from(rootProject.file("../LICENSE")) { into("raw"); rename { "gpl.txt" } }
     from(rootProject.file("../LICENSE-Apache-2.0")) { into("raw"); rename { "apache.txt" } }
     into(layout.buildDirectory.dir("generated/terraRes"))
@@ -26,6 +29,8 @@ android {
         versionName = "0.1.0"
     }
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/terraRes"))
+    // Only the VT parser and renderer run here. The remote host owns the PTY.
+    packaging { jniLibs.excludes += "**/libtermux.so" }
     androidResources {
         localeFilters += listOf("en", "zh")
         generateLocaleConfig = true
@@ -64,8 +69,7 @@ dependencies {
     implementation(libs.jsch)
     implementation(libs.bouncycastle)
     implementation(libs.gson)
-    implementation(libs.scanner)
-    implementation(libs.zxing)
+    implementation(libs.terminal.view)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)

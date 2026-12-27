@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.rede97.terraterm.ui
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.InputType
+import android.text.Selection
+import android.view.GestureDetector
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.TextView
+import androidx.core.graphics.withClip
+import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TextStyle
+import com.termux.view.TerminalRenderer
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+internal class TerminalSurface(context: Context) : View(context) {
+    private lateinit var emulator: TerminalEmulator
+    private lateinit var renderer: TerminalRenderer
+    private lateinit var resize: (Int, Int, Int, Int) -> Unit
+    private lateinit var send: (ByteArray) -> Unit
+    private lateinit var modifiers: () -> Int
+    private lateinit var paste: (String) -> Unit
+    private val preedit = Paint(Paint.ANTI_ALIAS_FLAG).apply { isUnderlineText = true }
+    private var topInset = 0
+    private var columns = 0
+    private var rows = 0
+    private var topRow = 0
+    private var dragPixels = 0f
+    private val ime = context.getSystemService(InputMethodManager::class.java)!!
+    private var wantsIme = false
+    private var editor: TerminalEditor? = null
+    private var accent = 0
+    private val interactive get() = isEnabled && isShown && hasWindowFocus()
+
+    init {
+        isEnabled = false
+        importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+        importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO
+    }
+
+    fun bind(
+        emulator: TerminalEmulator,
+        typeface: Typeface,
+        textSizePx: Int,
+        enabled: Boolean,
+        resize: (cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) -> Unit,
+        send: (ByteArray) -> Unit,
+        modifiers: () -> Int,
+        paste: (String) -> Unit,
+    ) {
+        val changed = !this::emulator.isInitialized || this.emulator !== emulator
+        val fontChanged = !::renderer.isInitialized || preedit.typeface != typeface || preedit.textSize != textSizePx.toFloat()
+        val inputChanged = changed || isEnabled != enabled
+        if (inputChanged) stopEditing()
+        this.emulator = emulator
+        this.resize = resize
+        this.send = send
+        this.modifiers = modifiers
+        this.paste = paste
+        if (changed) {
+            topRow = 0
+            emulator.clearScrollCounter()
+        }
+        if (fontChanged) {
+            renderer = TerminalRenderer(textSizePx, typeface)
+            preedit.typeface = typeface
+            preedit.textSize = textSizePx.toFloat()
+            // TerminalRenderer starts the first cell at lineSpacing + ceil(ascent).
+            topInset = renderer.fontLineSpacing + ceil(preedit.ascent()).toInt()
+        }
+        if (inputChanged) {
+            isEnabled = enabled
+            isClickable = enabled
+            isFocusable = enabled
+            isFocusableInTouchMode = enabled
+            if (enabled && isAttachedToWindow) focusForTyping()
+        }
+        if (inputChanged || fontChanged) {
+            columns = 0
+            updateGrid()
+            invalidate()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = updateGrid()
+
+    private fun updateGrid() {
+        if (!::renderer.isInitialized) return
+        val w = width - paddingLeft - paddingRight
+        val h = height - paddingTop - paddingBottom - topInset
+        if (w <= 0 || h <= 0) return
+        val cols = (w / renderer.fontWidth).toInt().coerceIn(2, 500)
+        val lines = (h / renderer.fontLineSpacing).coerceIn(2, 300)
+        if (cols == columns && lines == rows) return
+        columns = cols
+        rows = lines
+        resize(cols, lines, renderer.fontWidth.roundToInt().coerceAtLeast(1), renderer.fontLineSpacing)
+        topRow = topRow.coerceAtLeast(-emulator.screen.activeTranscriptRows)
+    }
+
+    fun screenChanged() {
+        if (!::emulator.isInitialized) return
+        if (topRow < 0) topRow = (topRow - emulator.scrollCounter).coerceAtLeast(-emulator.screen.activeTranscriptRows)
+        emulator.clearScrollCounter()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!::renderer.isInitialized) return
+        val palette = emulator.mColors.mCurrentColors
+        // AndroidView shares its parent canvas. Clip even the initial clear and reverse-video fills.
+        canvas.withClip(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom) {
+            drawColor(palette[TextStyle.COLOR_INDEX_BACKGROUND])
+            translate(paddingLeft.toFloat(), paddingTop.toFloat())
+            renderer.render(emulator, this, topRow, 1, 0, 0, 0)
+            val text = editor?.editable
+            if (!text.isNullOrEmpty() && topRow == 0) {
+                val length = preedit.measureText(text, 0, text.length)
+                val x = minOf(emulator.cursorCol * renderer.fontWidth, this@TerminalSurface.width - paddingLeft - paddingRight - length)
+                val y = ((emulator.cursorRow + 1) * renderer.fontLineSpacing).toFloat()
+                preedit.color = palette[TextStyle.COLOR_INDEX_BACKGROUND]
+                drawRect(x, y + topInset - renderer.fontLineSpacing, x + length, y + topInset, preedit)
+                preedit.color = palette[TextStyle.COLOR_INDEX_FOREGROUND]
+                drawText(text, 0, text.length, x, y, preedit)
+            }
+        }
+    }
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean {
+            dragPixels = 0f
+            return true
+        }
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            clicked = true
+            return true
+        }
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            dragPixels += distanceY
+            val lines = (dragPixels / renderer.fontLineSpacing).toInt()
+            dragPixels -= lines * renderer.fontLineSpacing
+            val target = (topRow + lines).coerceIn(-emulator.screen.activeTranscriptRows, 0)
+            if (target != topRow) {
+                topRow = target
+                invalidate()
+            }
+            return true
+        }
+    }).apply { setIsLongpressEnabled(false) }
+
+    private var clicked = false
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        clicked = false
+        val handled = gestures.onTouchEvent(event)
+        return if (clicked) performClick() else handled
+    }
+
+    override fun performClick(): Boolean {
+        if (!interactive) return false
+        super.performClick()
+        wantsIme = true
+        requestFocus()
+        if (editor == null) ime.restartInput(this)
+        ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        return true
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = if (isEnabled) EditText::class.java.name else TextView::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isEditable = isEnabled
+        info.isMultiLine = true
+        if (isEnabled) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE)
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
+        if (action == AccessibilityNodeInfo.ACTION_PASTE) pasteClipboard() else super.performAccessibilityAction(action, arguments)
+
+    private fun bottom() {
+        if (topRow != 0) {
+            topRow = 0
+            invalidate()
+        }
+    }
+
+    private fun pasteClipboard(): Boolean {
+        if (!interactive) return false
+        val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return false
+        val text = clip.getItemAt(0).text ?: return false
+        if (text.isEmpty()) return false
+        bottom()
+        paste(text.toString())
+        return true
+    }
+
+    fun type(text: String) {
+        if (!interactive || text.isEmpty()) return
+        bottom()
+        if (text.needsPasteReview()) paste(text) else send(terminalText(text, modifiers()))
+    }
+
+    fun press(keyCode: Int) {
+        if (interactive) keyDown(keyCode, null)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!interactive || event.isSystem || event.isMetaPressed || KeyEvent.isModifierKey(keyCode)) return false
+        return keyDown(keyCode, event)
+    }
+
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean {
+        if (!interactive || keyCode != KeyEvent.KEYCODE_UNKNOWN) return false
+        type(event.characters ?: return false)
+        return true
+    }
+
+    private fun keyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK) return false
+        if (keyCode == KeyEvent.KEYCODE_PASTE || (event?.isShiftPressed == true &&
+                (keyCode == KeyEvent.KEYCODE_INSERT || (event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_V)))) {
+            return pasteClipboard()
+        }
+        val connection = editor
+        if (connection != null && !connection.editable.isNullOrEmpty()) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DEL -> return connection.deleteSurroundingText(1, 0)
+                KeyEvent.KEYCODE_ESCAPE -> return connection.commitText("", 1)
+                KeyEvent.KEYCODE_ENTER -> return connection.finishComposingText()
+            }
+        }
+        val physical = event?.metaState ?: 0
+        val meta = physical or modifiers()
+        val sequence = terminalKey(keyCode, meta, emulator.isCursorKeysApplicationMode, emulator.isKeypadApplicationMode)
+        if (sequence != null) {
+            accent = 0
+            bottom()
+            send(sequence.encodeToByteArray())
+            return true
+        }
+        // Let the keyboard layout handle Shift and AltGr, but encode terminal Ctrl/Alt ourselves.
+        val altGr = physical and KeyEvent.META_ALT_RIGHT_ON != 0
+        val layout = physical and (KeyEvent.META_SHIFT_ON or KeyEvent.META_CAPS_LOCK_ON or KeyEvent.META_NUM_LOCK_ON)
+        val unicode = event?.getUnicodeChar(if (altGr) layout or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON else layout)
+            ?: KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).get(keyCode, 0)
+        if (unicode == 0) return false
+        if (unicode and KeyCharacterMap.COMBINING_ACCENT != 0) {
+            accent = unicode and KeyCharacterMap.COMBINING_ACCENT_MASK
+            return true
+        }
+        val code = if (accent == 0) unicode else KeyCharacterMap.getDeadChar(accent, unicode)
+        val text = if (code in 1..0xffff) code.toChar().toString() else buildString {
+            if (code == 0) appendCodePoint(accent)
+            appendCodePoint(if (code == 0) unicode else code)
+        }
+        accent = 0
+        bottom()
+        send(terminalText(text, if (altGr) meta and KeyEvent.META_ALT_ON.inv() else meta))
+        return true
+    }
+
+    // A Compose popup still owns window focus while it swaps the active AndroidView.
+    // Wait for the new view to be laid out before routing hardware keys to it.
+    private fun focusForTyping() {
+        post { if (interactive && !isFocused) requestFocus() }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (isEnabled) focusForTyping()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && isEnabled) focusForTyping()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopEditing()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        if (!gainFocus) stopEditing()
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
+    private fun stopEditing() {
+        accent = 0
+        if (!wantsIme) return
+        wantsIme = false
+        editor = null
+        ime.hideSoftInputFromWindow(windowToken, 0)
+        if (isFocused) ime.restartInput(this)
+        invalidate()
+    }
+
+    override fun onCheckIsTextEditor() = isEnabled && wantsIme
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (!onCheckIsTextEditor()) return null
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        outAttrs.initialSelStart = 0
+        outAttrs.initialSelEnd = 0
+        return TerminalEditor().also { editor = it }
+    }
+
+    // Keep only preedit in the Editable. Never expose screen contents or previous commits to an IME.
+    private inner class TerminalEditor : BaseInputConnection(this@TerminalSurface, true) {
+        private val active get() = editor === this && interactive && isFocused
+        private val buffer get() = checkNotNull(editable)
+
+        private fun changed() {
+            val text = buffer
+            ime.updateSelection(this@TerminalSurface, Selection.getSelectionStart(text), Selection.getSelectionEnd(text),
+                BaseInputConnection.getComposingSpanStart(text), BaseInputConnection.getComposingSpanEnd(text))
+            invalidate()
+        }
+
+        override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (!active) return false
+            super.setComposingText(text, newCursorPosition)
+            bottom()
+            changed()
+            return true
+        }
+
+        override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (!active) return false
+            val committed = text.toString()
+            if (buffer.isNotEmpty()) {
+                buffer.clear()
+                changed()
+            }
+            type(committed)
+            return true
+        }
+
+        override fun finishComposingText() = active && (buffer.isEmpty() || commitText(buffer, 1))
+
+        override fun closeConnection() {
+            // BaseInputConnection closes by finishing composition; teardown is not a user commit.
+            if (editor === this) {
+                editor = null
+                invalidate()
+            }
+            super.closeConnection()
+        }
+
+        override fun sendKeyEvent(event: KeyEvent) = active && dispatchKeyEvent(event)
+
+        override fun performEditorAction(actionCode: Int): Boolean = active && keyDown(KeyEvent.KEYCODE_ENTER, null)
+
+        override fun performContextMenuAction(id: Int): Boolean = active &&
+            (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && pasteClipboard()
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) =
+            deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+            if (!active) return false
+            if (buffer.isNotEmpty()) {
+                super.finishComposingText()
+                super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                if (buffer.isNotEmpty()) setComposingRegion(0, buffer.length)
+                changed()
+            } else {
+                // IMEs sometimes ask to clear an entire field with Int.MAX_VALUE. There is no local field.
+                if (beforeLength !in 0..1024 || afterLength !in 0..1024) return false
+                repeat(beforeLength) { press(KeyEvent.KEYCODE_DEL) }
+                repeat(afterLength) { press(KeyEvent.KEYCODE_FORWARD_DEL) }
+            }
+            return true
+        }
+    }
+}

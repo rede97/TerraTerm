@@ -13,14 +13,16 @@ import java.io.InputStreamReader
 internal object ReConsoleJson {
     private const val MAX_SESSIONS = 4096
     private const val MAX_RECENT = 100
+    private const val MAX_PROFILES = 4096
+    private const val MAX_CATALOG_ARGS = 128 * 1024
     private const val MAX_ARGS = 4096
     private const val MAX_STRING_BYTES = 256 * 1024
 
     private fun invalid(): Nothing = throw RemoteError(Failure.Protocol)
 
-    private inline fun <T> decode(bytes: ByteArray, offset: Int = 0, read: JsonReader.() -> T): T {
+    private inline fun <T> decode(bytes: ByteArray, read: JsonReader.() -> T): T {
         if (bytes.size > MAX_STRING_BYTES) boundStrings(bytes)
-        val input = ByteArrayInputStream(bytes, offset, bytes.size - offset)
+        val input = ByteArrayInputStream(bytes)
         val json = JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder()))
         json.strictness = Strictness.STRICT
         json.nestingLimit = 32
@@ -84,40 +86,14 @@ internal object ReConsoleJson {
 
     private fun JsonReader.identifier() = text().also { if (!validDeviceName(it)) invalid() }
 
-    private fun JsonReader.reject(): Nothing = throw RemoteError(
-        when (text()) {
-            "device access denied" -> Failure.Denied
-            "device access revoked" -> Failure.Revoked
-            else -> Failure.Service
-        },
-    )
-
-    fun checkChallenge(bytes: ByteArray, offset: Int) {
-        // A JSON denial can be exactly 32 bytes. Conversely, a binary nonce may start with '{'.
-        var first = offset
-        while (first < bytes.size && bytes[first].toInt().toChar() in " \t\r\n") first++
-        if (first < bytes.size && bytes[first].toInt() == '{'.code) {
-            try {
-                decode(bytes, offset) {
-                    fields {
-                        if (it == "error" && peek() == JsonToken.STRING) reject()
-                        else skipValue()
-                    }
-                }
-            } catch (e: RemoteError) {
-                if (e.failure != Failure.Protocol || bytes.size - offset != 32) throw e
-                return // Not a JSON object; the challenge is opaque binary.
-            }
-            invalid()
-        }
-        if (bytes.size - offset != 32) invalid()
-    }
-
     private inline fun <T : Any> reply(bytes: ByteArray, read: JsonReader.() -> T): T = decode(bytes) {
         var result: T? = null
         fields {
             when (it) {
-                "error" -> reject()
+                "error" -> {
+                    if (peek() != JsonToken.STRING) invalid()
+                    throw RemoteError(Failure.Service)
+                }
                 "ok" -> result = read()
                 else -> skipValue()
             }
@@ -125,19 +101,18 @@ internal object ReConsoleJson {
         result ?: invalid()
     }
 
-    fun pending(bytes: ByteArray, name: String): Unit = reply(bytes) {
-        var pending = false
-        var manage = false
-        var unscoped = false
+    fun installation(bytes: ByteArray, fingerprint: String): Boolean = reply(bytes) {
+        var added: Boolean? = null
+        var matches = false
         fields {
             when (it) {
-                "pending" -> pending = text() == name
-                "role" -> manage = text() == "manage"
-                "session" -> { nextNull(); unscoped = true }
-                else -> skipValue() // In particular, never use the service's fingerprint.
+                "added" -> added = nextBoolean()
+                "fingerprint" -> matches = text() == fingerprint
+                else -> skipValue()
             }
         }
-        if (!pending || !manage || !unscoped) invalid()
+        if (!matches) invalid()
+        added ?: invalid()
     }
 
     fun acknowledge(bytes: ByteArray): Unit = reply(bytes) {
@@ -165,6 +140,114 @@ internal object ReConsoleJson {
         }
     }
 
+    // These strings are sent back verbatim. Reject unsafe values instead of applying display().
+    private val drive = Regex("^[a-zA-Z]:[/\\\\]")
+    private val unpairedSurrogate = Regex("\\p{Cs}")
+
+    fun validPath(path: String): Boolean =
+        (path.startsWith('/') || drive.containsMatchIn(path)) && !controls.containsMatchIn(path)
+
+    private fun JsonReader.pathText() = text().also { if (!validPath(it)) invalid() }
+
+    fun home(bytes: ByteArray): String = reply(bytes) {
+        var path: String? = null
+        fields { if (it == "path") path = pathText() else skipValue() }
+        path ?: invalid()
+    }
+
+    private fun JsonReader.profile(kind: ProfileKind): ShellProfile {
+        var name: String? = null
+        var command: List<String>? = null
+        fields {
+            when (it) {
+                "name" -> name = text()
+                "command" -> command = array(MAX_ARGS) {
+                    text().also { if ('\u0000' in it || unpairedSurrogate.containsMatchIn(it)) invalid() }
+                }
+                else -> skipValue()
+            }
+        }
+        val alias = name ?: invalid()
+        if (alias.isEmpty() || alias.trim() != alias || alias.codePointCount(0, alias.length) > 64 ||
+            controls.containsMatchIn(alias)) invalid()
+        val argv = command ?: invalid()
+        val program = argv.firstOrNull() ?: invalid()
+        if (program.isBlank() || controls.containsMatchIn(program) ||
+            argv.sumOf { it.length + 3 } > 30 * 1024) invalid()
+        return ShellProfile(alias, argv, kind)
+    }
+
+    fun catalog(bytes: ByteArray, legacyHome: () -> String): ShellCatalog {
+        var home: String? = null
+        var history: Boolean? = null
+        var remaining = MAX_PROFILES
+        var args = MAX_CATALOG_ARGS
+        fun JsonReader.entry(kind: ProfileKind): ShellProfile {
+            if (remaining == 0) invalid()
+            remaining--
+            val entry = profile(kind)
+            args -= entry.command.size
+            if (args < 0) invalid()
+            return entry
+        }
+        fun JsonReader.group(kind: ProfileKind): List<ShellProfile> {
+            val aliases = HashSet<String>()
+            return array(remaining) {
+                entry(kind).also { if (!aliases.add(it.name.lowercase())) invalid() }
+            }
+        }
+
+        val profiles = reply(bytes) {
+            if (peek() == JsonToken.BEGIN_ARRAY) return@reply group(ProfileKind.Saved).filterNot { it.serial }
+            var hasLogin = false
+            var login: ShellProfile? = null
+            var saved: List<ShellProfile>? = null
+            var discovered: List<ShellProfile>? = null
+            fields {
+                when (it) {
+                    "home" -> home = pathText()
+                    "history" -> history = nextBoolean()
+                    "login" -> {
+                        hasLogin = true
+                        if (peek() == JsonToken.NULL) nextNull() else login = entry(ProfileKind.Login)
+                    }
+                    "saved" -> saved = group(ProfileKind.Saved)
+                    "discovered" -> discovered = group(ProfileKind.Discovered)
+                    else -> skipValue()
+                }
+            }
+            val directory = home ?: invalid()
+            if (!hasLogin || history == null) invalid()
+            buildList<ShellProfile> {
+                login?.takeUnless { it.serial }?.let { add(it) }
+                (saved ?: invalid()).filterNotTo(this) { it.serial }
+                (discovered ?: invalid()).filterNotTo(this) { it.serial }
+                for (entry in this) {
+                    if (entry.kind == ProfileKind.Saved) continue
+                    val program = entry.command.first()
+                    if (!validPath(program) || program.startsWith('/') != directory.startsWith('/')) invalid()
+                }
+            }
+        }
+        // Only a complete, valid array response permits a second request, outside decode().
+        val directory = home ?: legacyHome()
+        val windows = !directory.startsWith('/')
+        val shells = if (home == null && profiles.isEmpty()) {
+            listOf(if (windows) {
+                ShellProfile("PowerShell", listOf("""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"""),
+                    ProfileKind.Discovered)
+            } else {
+                ShellProfile("sh", listOf("/bin/sh"), ProfileKind.Login)
+            })
+        } else profiles
+        return ShellCatalog(directory, history ?: windows, shells)
+    }
+
+    fun launched(bytes: ByteArray): SessionRef = reply(bytes) {
+        val session = row()
+        SessionRef(session.name, session.pid ?: throw RemoteError(Failure.Service))
+    }
+
     class Watch {
         private val rows = sortedMapOf<String, RemoteSession>()
         private var initialized = false
@@ -176,7 +259,7 @@ internal object ReConsoleJson {
             decode(bytes) {
                 fields {
                     when (it) {
-                        "error" -> reject()
+                        "error" -> throw RemoteError(Failure.Service)
                         "event" -> event = text()
                         "removed" -> removed = array(MAX_SESSIONS) { identifier() }
                         "sessions" -> sessions = array(MAX_SESSIONS) { row() }

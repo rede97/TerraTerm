@@ -13,7 +13,6 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal enum class Appearance { System, Light, Dark }
-internal enum class PairMethod(val label: Int) { Digits(R.string.code), Key(R.string.pair_key), Scan(R.string.qr) }
 
 internal class LocalSettings(context: Context) {
     private val prefs = context.getSharedPreferences("client", Context.MODE_PRIVATE)
@@ -23,11 +22,11 @@ internal class LocalSettings(context: Context) {
         }
     var deviceName by mutableStateOf(prefs.getString("deviceName", null) ?: defaultName)
         private set
-    var pairMethod by mutableStateOf(PairMethod.valueOf(prefs.getString("pairMethod", null) ?: PairMethod.Digits.name))
-        private set
     var appearance by mutableStateOf(Appearance.valueOf(prefs.getString("theme", null) ?: Appearance.System.name))
         private set
     var fontSize by mutableIntStateOf(prefs.getInt("fontSize", 14))
+        private set
+    var colorScheme by mutableStateOf(prefs.getString("colorScheme", null) ?: "Cursor Dark")
         private set
     var extraKeys by mutableStateOf(prefs.getBoolean("extraKeys", true))
         private set
@@ -40,14 +39,15 @@ internal class LocalSettings(context: Context) {
         prefs.edit { putString("deviceName", name) }
     }
 
-    fun preferPairing(method: PairMethod) {
-        pairMethod = method
-        prefs.edit { putString("pairMethod", method.name) }
-    }
-
     fun changeAppearance(value: Appearance) {
         appearance = value
         prefs.edit { putString("theme", value.name) }
+    }
+
+    fun changeScheme(name: String) {
+        if (colorScheme == name) return
+        colorScheme = name
+        prefs.edit { putString("colorScheme", name) }
     }
 
     fun changeFontSize(value: Int) {
@@ -64,14 +64,11 @@ internal class LocalSettings(context: Context) {
         val array = JSONArray(prefs.getString("hosts", "[]"))
         return List(array.length()) { index ->
             with(array.getJSONObject(index)) {
-                val device = optJSONObject("device")?.let {
-                    Device(it.getString("name"), it.getString("fingerprint"), it.getString("sealedSeed"),
-                        it.getBoolean("approved"), it.getBoolean("submitted"))
-                }
                 Host(getString("id"), getString("alias"), getString("address"), getInt("port"),
                     getString("user"), getString("service"),
                     Authentication.valueOf(optString("authentication", Authentication.Password.name)),
-                    optString("pin").ifEmpty { null }, device)
+                    optString("pin").ifEmpty { null }, optString("program", "reconsole"),
+                    optString("keyFingerprint").ifEmpty { null }, optBoolean("keyInstalled"))
             }
         }
     }
@@ -87,14 +84,11 @@ internal class LocalSettings(context: Context) {
     private fun store(updated: List<Host>) {
         val array = JSONArray()
         for (host in updated) {
-            val device = host.device?.let {
-                JSONObject().put("name", it.name).put("fingerprint", it.fingerprint)
-                    .put("sealedSeed", it.sealedSeed).put("approved", it.approved).put("submitted", it.submitted)
-            }
             array.put(JSONObject().put("id", host.id).put("alias", host.alias)
                 .put("address", host.address).put("port", host.port)
-                .put("user", host.user).put("service", host.service)
-                .put("authentication", host.authentication.name).put("pin", host.pin).put("device", device))
+                .put("user", host.user).put("service", host.service).put("program", host.program)
+                .put("authentication", host.authentication.name).put("pin", host.pin)
+                .put("keyFingerprint", host.keyFingerprint).put("keyInstalled", host.keyInstalled))
         }
         prefs.edit { putString("hosts", array.toString()) }
         hosts = updated

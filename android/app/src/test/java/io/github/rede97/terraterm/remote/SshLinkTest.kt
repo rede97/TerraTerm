@@ -33,10 +33,23 @@ class SshLinkTest {
         assertEquals(1, loads)
     }
 
+    @Test fun nonInteractiveSshAcceptsOnlyAReConsoleExecutableNotAShellFragment() {
+        val path = "/home/alice/.local/bin/reconsole"
+        assertEquals("$path bridge default", sshBridgeCommand(path, "default"))
+        assertEquals("C:\\Tools\\reconsole.exe bridge lab", sshBridgeCommand("C:/Tools/reconsole.exe", "lab"))
+        for (bad in listOf("reconsole;id", "bin/reconsole", "~/reconsole", "/bin/sh", "/../reconsole",
+            "//tmp/reconsole", "/a b/reconsole", "/a\\b/reconsole", "/a\nb/reconsole", "/$(id)/reconsole",
+            "C:/Tools/../reconsole.exe", "C:/%TEMP%/reconsole.exe", "C:/Tools/reconsole.exe & dir")) {
+            assertEquals(Failure.Bridge, assertThrows(RemoteError::class.java) {
+                sshBridgeCommand(bad, "default")
+            }.failure)
+        }
+    }
+
     @Test fun serviceIsCheckedBeforeCaseFoldingOrCommandConstruction() {
-        assertEquals("reconsole bridge lab_2-us", sshBridgeCommand("LAB_2-US"))
+        assertEquals("reconsole bridge lab_2-us", sshBridgeCommand("reconsole", "LAB_2-US"))
         for (bad in listOf("-x", "\u212A", "x\nwhoami", "$(id)", "%PATH%", "a".repeat(65))) {
-            val error = assertThrows(RemoteError::class.java) { sshBridgeCommand(bad) }
+            val error = assertThrows(RemoteError::class.java) { sshBridgeCommand("reconsole", bad) }
             assertEquals(Failure.Bridge, error.failure)
         }
     }

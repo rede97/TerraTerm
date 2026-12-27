@@ -18,7 +18,6 @@ import io.github.rede97.terraterm.Appearance
 import io.github.rede97.terraterm.MainActivity
 
 internal val Blue = Color(0xFF0A84FF)
-internal val TerminalBackground = Color(0xFF0B121D)
 private val Ink = Color(0xFF1D1D1F)
 private val Paper = Color(0xFFF5F5F7)
 private val Error = Color(0xFFE5484D)

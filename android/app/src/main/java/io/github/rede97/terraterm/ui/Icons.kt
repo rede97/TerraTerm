@@ -29,5 +29,8 @@ internal object Glyph {
     val Link = outline("Link", "M9 9L13 5A4.25 4.25 0 0 1 19 11L16 14M15 15L11 19A4.25 4.25 0 0 1 5 13L8 10M9 15L15 9")
     val Theme = outline("Theme", "M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5ZM12 3V21M15 6V18M18 9V15")
     val Info = outline("Info", "M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5ZM11 11H12V16H13M12 7.5V8")
+    val Close = outline("Close", "M6 6L18 18M6 18L18 6")
+    val Paste = outline("Paste", "M9 5H6Q4 5 4 7V20Q4 22 6 22H18Q20 22 20 20V7Q20 5 18 5H15M9 3H15V7H9ZM8 12H16M8 16H14")
+    val Keyboard = outline("Keyboard", "M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5ZM6 9H6.2M10 9H10.2M14 9H14.2M18 9H18.2M6 12H6.2M10 12H10.2M14 12H14.2M18 12H18.2M8 15H16")
     val Check = outline("Check", "M4 12L10 18L20 6")
 }

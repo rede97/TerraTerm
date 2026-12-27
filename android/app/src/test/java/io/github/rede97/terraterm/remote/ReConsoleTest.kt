@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm.remote
 
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.KeyFactory
-import java.security.MessageDigest
+import java.security.KeyPairGenerator
 import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
-import org.bouncycastle.util.encoders.Hex
+import org.bouncycastle.crypto.signers.StandardDSAEncoding
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,15 +23,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReConsoleTest {
-    // RFC 8032 section 7.1, test 1. Verify the actual signed wire bytes with the JDK provider.
-    private val seed = Hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-    private val publicKey = Hex.decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-    private val nonce = ByteArray(32) { it.toByte() }
-    private val wake = "ReConsole/wake/v1".encodeToByteArray()
-    private val hello = "ReConsole/device/v1".encodeToByteArray()
+    private val service = ReConsole("Pixel_7-test")
     private val ack = """{"ok":true}"""
     private val baseline = """{"event":"initial","sessions":[],"removed":[]}"""
-
     private fun length(n: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(n).array()
 
     private inner class Channel(vararg frames: Any, tail: ByteArray = byteArrayOf()) : Bridge {
@@ -44,25 +40,14 @@ class ReConsoleTest {
         override val output = ByteArrayOutputStream()
         override fun close() = error("Only the caller owns the channel")
 
-        fun sent(): ByteBuffer = ByteBuffer.wrap(output.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).apply {
-            assertEquals(hello.size, int)
-            assertArrayEquals(hello, ByteArray(hello.size).also { get(it) })
+        fun request(operation: String): JsonObject {
+            val frame = ByteBuffer.wrap(output.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(frame.int, frame.remaining())
+            val obj = JsonParser.parseString(ByteArray(frame.remaining()).also { frame.get(it) }.decodeToString()).asJsonObject
+            assertEquals(operation, obj["op"].asString)
+            assertEquals(JsonParser.parseString("""{"name":"Pixel_7-test","app":"terraterm","platform":"android"}"""), obj["client"])
+            return obj
         }
-    }
-
-    private fun ByteBuffer.proof(scope: String, challenge: ByteArray, request: String) {
-        val data = request.encodeToByteArray()
-        assertEquals(96 + data.size, int)
-        assertArrayEquals(publicKey, ByteArray(32).also { get(it) })
-        val signature = ByteArray(64).also { get(it) }
-        assertArrayEquals(data, ByteArray(data.size).also { get(it) })
-        val key = X509EncodedKeySpec(Hex.decode("302a300506032b6570032100") + publicKey)
-        val verifier = Signature.getInstance("Ed25519")
-        verifier.initVerify(KeyFactory.getInstance("Ed25519").generatePublic(key))
-        verifier.update("ReConsole/device/v1\u0000$scope\u0000".encodeToByteArray())
-        verifier.update(challenge)
-        verifier.update(data)
-        assertTrue(verifier.verify(signature))
     }
 
     private fun fails(failure: Failure, action: () -> Unit) {
@@ -72,97 +57,93 @@ class ReConsoleTest {
         assertNull(error.cause)
     }
 
-    @Test fun inviteMustBeExactAndBoundToTheNormalizedInstance() {
-        val key = "reconsole:pair:v1:lab-2:0123456789ABCDEF0123456789abcdef"
-        assertTrue(validInvite("00001234", "lab-2"))
-        assertTrue(validInvite(key, "Lab-2"))
-        assertFalse(validInvite(key, "other"))
-        for (bad in listOf("", "1234567", "012345678", "１２３４５６７８", "12345678\n", "+1234567",
-            key.replace("lab", "Lab"), key.replace('0', 'g'), key.dropLast(1), "$key ", "$key:other")) {
-            assertFalse(validInvite(bad, "lab-2"))
+    private fun newKey() = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+
+    private fun ByteBuffer.field(): ByteArray = ByteArray(int).also { get(it) }
+
+    @Test fun sshIdentityUsesStandardPublicBlobAndVerifiableSignatures() {
+        val pair = newKey()
+        val pub = pair.public as ECPublicKey
+        val identity = SshIdentity(pub, pair.private)
+        val blob = ByteBuffer.wrap(identity.publicKeyBlob)
+        assertEquals("ecdsa-sha2-nistp256", blob.field().decodeToString())
+        assertEquals("nistp256", blob.field().decodeToString())
+        val point = blob.field()
+        assertEquals(65, point.size)
+        assertEquals(4, point[0].toInt())
+        assertEquals(pub.w.affineX, java.math.BigInteger(1, point.copyOfRange(1, 33)))
+        assertEquals(pub.w.affineY, java.math.BigInteger(1, point.copyOfRange(33, 65)))
+        assertFalse(blob.hasRemaining())
+        val data = "session challenge".encodeToByteArray()
+        val signature = ByteBuffer.wrap(identity.getSignature(data, identity.algName)!!)
+        assertEquals(identity.algName, signature.field().decodeToString())
+        val parts = ByteBuffer.wrap(signature.field())
+        val der = StandardDSAEncoding.INSTANCE.encode(pub.params.order,
+            java.math.BigInteger(parts.field()), java.math.BigInteger(parts.field()))
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(pub)
+        verifier.update(data)
+        assertTrue(verifier.verify(der))
+        assertNull(identity.getSignature(data, "ssh-rsa"))
+        identity.clear()
+        assertNull(identity.getSignature(data))
+    }
+
+    @Test fun installingSendsOnlyThePublicKeyAndRequiresAMatchingReceipt() {
+        val key = SshPublicKey(newKey().public as ECPublicKey)
+        for (added in listOf(true, false)) {
+            val channel = Channel("""{"ok":{"added":$added,"fingerprint":"${key.fingerprint}"}}""")
+            assertEquals(added, service.installKey(channel, key))
+            val request = channel.request("ssh.install_key")
+            assertEquals(setOf("client", "op", "public_key"), request.keySet())
+            val line = request["public_key"].asString.split(' ')
+            assertEquals(2, line.size)
+            assertEquals("ecdsa-sha2-nistp256", line.first())
+            assertArrayEquals(key.blob, Base64.getDecoder().decode(line.last()))
         }
-        for (bad in listOf("", "-lab", "wake/lab", "lab;exit", "x".repeat(65))) {
-            assertFalse(validInvite(key.replace("lab-2", bad), bad))
+        for (wrong in listOf("""{"added":true,"fingerprint":"another"}""", """{"added":true}""",
+            """{"fingerprint":"${key.fingerprint}"}""", """{"added":"true","fingerprint":"${key.fingerprint}"}""")) {
+            fails(Failure.Protocol) { service.installKey(Channel("""{"ok":$wrong}"""), key) }
         }
     }
 
-    @Test fun submitSignsBothScopesAndUsesTheLocalFingerprint() {
-        val first = ByteArray(32) { 9 }
-        val channel = Channel(wake + first, nonce,
-            """{"ok":{"pending":"phone_a","role":"manage","session":null,"fingerprint":"not ours"}}""")
-        ReConsole.submit(channel, "Lab", seed, "Phone_A", "00001234")
-        val request = """{"op":"pair.submit","name":"phone_a","invite":"00001234"}"""
-        with(channel.sent()) {
-            proof("wake/lab", first, request)
-            proof("lab", nonce, request)
-            assertFalse(hasRemaining())
+    @Test fun unsupportedBridgeOrRefusedRequestDoesNotRetryOrStartASecondHandshake() {
+        val old = Channel()
+        assertThrows(EOFException::class.java) { watchWithoutUpdates(old) }
+        assertEquals(setOf("op", "client"), old.request("watch").keySet())
+        for (error in listOf("""{"error":"service refused"}""", """{"code":"refused","error":"private server text"}""")) {
+            val channel = Channel(error)
+            fails(Failure.Service) { watchWithoutUpdates(channel) }
+            assertEquals(setOf("op", "client"), channel.request("watch").keySet())
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(publicKey)
-        assertEquals("SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest), ReConsole.fingerprint(seed))
-    }
-
-    @Test fun submitRejectsWrongNameRoleOrMissingExplicitNullScope() {
-        for (body in listOf(
-            """{"pending":"other","role":"manage","session":null}""",
-            """{"pending":"phone","role":"control","session":null}""",
-            """{"pending":"phone","role":"manage"}""",
-            """{"pending":"phone","role":"manage","session":"null"}""",
-        )) {
-            fails(Failure.Protocol) {
-                ReConsole.submit(Channel(nonce, """{"ok":$body}"""), "lab", seed, "phone", "01234567")
-            }
-        }
-    }
-
-    @Test fun preflightIsNeverASubstituteForTheManagerChallenge() {
-        val denied = """{"error":"device access denied"}""" // exactly 32 bytes
-        for (bad in listOf(nonce.copyOf(31), nonce.copyOf(33), wake + nonce.copyOf(31))) {
-            val channel = Channel(bad)
-            fails(Failure.Protocol) { ReConsole.history(channel, "lab", seed) }
-            assertFalse(channel.sent().hasRemaining())
-        }
-        for (prefix in listOf(byteArrayOf(), wake)) {
-            val channel = Channel(prefix + denied.encodeToByteArray())
-            fails(Failure.Denied) { ReConsole.history(channel, "lab", seed) }
-            assertFalse(channel.sent().hasRemaining())
-        }
-        val channel = Channel(wake + nonce, wake + nonce)
-        fails(Failure.Protocol) { ReConsole.history(channel, "lab", seed) }
-        with(channel.sent()) {
-            proof("wake/lab", nonce, """{"op":"recent.list"}""")
-            assertFalse(hasRemaining())
+        for (invalid in listOf("", "a b", "a/host", "设备", "x".repeat(65))) {
+            assertThrows(IllegalArgumentException::class.java) { ReConsole(invalid) }
         }
     }
 
     @Test fun historyPreservesArgumentBoundariesButNotDisplayControls() {
-        val challenge = nonce.clone().also { it[0] = '{'.code.toByte() }
-        val channel = Channel(challenge,
-            """{"ok":[{"id":"A_b-2","cwd":"/a\u001bdir","command":["tool","a b","","x\u202ey"]}]}""")
-        assertEquals(listOf(Recent("/a dir", listOf("tool", "a b", "", "x y"))),
-            ReConsole.history(channel, "lab", seed))
-        with(channel.sent()) {
-            proof("lab", challenge, """{"op":"recent.list"}""")
-            assertFalse(hasRemaining())
-        }
+        val channel = Channel("""{"ok":[{"id":"A_b-2","cwd":"/a\u001bdir","command":["tool","a b","","x\u202ey"]}]}""")
+        assertEquals(listOf(Recent("/a dir", listOf("tool", "a b", "", "x y"))), service.history(channel))
+        assertEquals(setOf("op", "client"), channel.request("recent.list").keySet())
         for (command in listOf("[12]", "[]", "[\"\"]", "[\"ok\",null]")) {
             fails(Failure.Protocol) {
-                ReConsole.history(Channel(nonce, """{"ok":[{"id":"a","cwd":"/","command":$command}]}"""), "lab", seed)
+                service.history(Channel("""{"ok":[{"id":"a","cwd":"/","command":$command}]}"""))
             }
         }
     }
 
     @Test fun watchPublishesOnlySnapshotsAndReplacesWholeRows() {
-        val channel = Channel(nonce, ack, "",
+        val channel = Channel(ack, "",
             """{"event":"initial","sessions":[{"name":"old","status":"unavailable"},
                 {"name":"job","status":"attached","host":{"title":"ab\u001bcd","pid":4294967295}}],"removed":[]}""",
             "", """{"sessions":[{"name":"job","status":"detached","host":{"pid":7}}],"removed":["old"],"event":"change"}""",
             """{"event":"change","sessions":[{"name":"job","status":"exited"}],"removed":[]}""",
-            baseline, """{"error":"device access revoked"}""")
+            baseline, """{"error":"service stopped"}""")
         var pulses = 0
         val snapshots = mutableListOf<List<RemoteSession>>()
-        fails(Failure.Revoked) {
-            ReConsole.watch(ReConsole.subscribe(channel, "lab", seed), { snapshots.add(it) }, { pulses++ })
-        }
+        fails(Failure.Service) { service.watch(channel, { snapshots.add(it) }, { pulses++ }) }
         assertEquals(6, pulses)
         assertEquals(listOf(
             listOf(RemoteSession("job", "attached", "ab cd", 4294967295L), RemoteSession("old", "unavailable", null, null)),
@@ -170,19 +151,16 @@ class ReConsoleTest {
             listOf(RemoteSession("job", "exited", null, null)),
             emptyList(),
         ), snapshots)
-        with(channel.sent()) {
-            proof("lab", nonce, """{"op":"watch"}""")
-            assertFalse(hasRemaining())
-        }
+        assertEquals(setOf("op", "client"), channel.request("watch").keySet())
     }
 
-    private fun watchWithoutUpdates(channel: Channel) = ReConsole.watch(ReConsole.subscribe(channel, "lab", seed),
+    private fun watchWithoutUpdates(channel: Channel) = service.watch(channel,
         { error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
 
     @Test fun watchRejectsIncompleteOrAmbiguousFramesWithoutPublishing() {
         for (bad in listOf("""{"ok":"true"}""", """{"ok":false}""", """{"ok":true,"ok":true}""",
             "{ok:true}", "$ack{}", """{"ok":true,"error":null}""")) {
-            fails(Failure.Protocol) { watchWithoutUpdates(Channel(nonce, bad, baseline)) }
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(bad, baseline)) }
         }
         val live = """{"name":"a","status":"attached","host":{"pid":1}}"""
         val initial = baseline.replace("\"sessions\":[]", "\"sessions\":[$live]")
@@ -193,20 +171,19 @@ class ReConsoleTest {
             initial.replace("pid", "shell_pid"), initial.replace(":1", ":0"), initial.replace(":1", ":4294967296"),
             initial.replace(":1", ":1.0"), initial.replace(":1", ":\"1\""), "$initial trailing",
         )) {
-            fails(Failure.Protocol) { watchWithoutUpdates(Channel(nonce, ack, bad)) }
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, bad)) }
         }
-        fails(Failure.Service) { watchWithoutUpdates(Channel(nonce, ack, """{"error":"private\u001btext"}""")) }
+        fails(Failure.Service) { watchWithoutUpdates(Channel(ack, """{"error":"private\u001btext"}""")) }
     }
 
     @Test fun rejectedDeltaDoesNotPublishPartialChangesOrExtendTheIdleDeadline() {
         val initial = """{"event":"initial","sessions":[{"name":"old","status":"exited"}],"removed":[]}"""
         val delta = """{"event":"change","removed":["old"],"sessions":[
             {"name":"new","status":"exited"},{"name":"bad","status":"attached","host":{"pid":-1}}]}"""
-        val snapshots = mutableListOf<List<RemoteSession>>()
         var pulses = 0
+        val snapshots = mutableListOf<List<RemoteSession>>()
         fails(Failure.Protocol) {
-            val input = ReConsole.subscribe(Channel(nonce, ack, initial, delta), "lab", seed)
-            ReConsole.watch(input, { snapshots.add(it) }, { pulses++ })
+            service.watch(Channel(ack, initial, delta), { snapshots.add(it) }, { pulses++ })
         }
         assertEquals(listOf(listOf(RemoteSession("old", "exited", null, null))), snapshots)
         assertEquals(1, pulses)
@@ -214,17 +191,17 @@ class ReConsoleTest {
 
     @Test fun framesAreBoundedAndTruncationCannotPublishABaseline() {
         for (size in listOf(-1, 16 * 1024 * 1024 + 1)) {
-            fails(Failure.Protocol) { watchWithoutUpdates(Channel(nonce, ack, tail = length(size))) }
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, tail = length(size))) }
         }
         val truncated = length(baseline.length + 1) + baseline.encodeToByteArray()
-        assertThrows(EOFException::class.java) { watchWithoutUpdates(Channel(nonce, ack, tail = truncated)) }
+        assertThrows(EOFException::class.java) { watchWithoutUpdates(Channel(ack, tail = truncated)) }
         val deep = "[".repeat(64) + "]".repeat(64)
         val huge = "x".repeat(256 * 1024 + 1)
         for (value in listOf(deep, "\"$huge\"")) {
             val bad = baseline.dropLast(1) + ""","extra":$value}"""
-            fails(Failure.Protocol) { watchWithoutUpdates(Channel(nonce, ack, bad)) }
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, bad)) }
         }
         val malformed = """{"ok":true,"extra":"""".encodeToByteArray() + 0xff.toByte() + "\"}".encodeToByteArray()
-        fails(Failure.Protocol) { watchWithoutUpdates(Channel(nonce, malformed)) }
+        fails(Failure.Protocol) { watchWithoutUpdates(Channel(malformed)) }
     }
 }

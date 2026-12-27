@@ -30,17 +30,22 @@ private fun validAddress(address: String): Boolean {
     return address.length <= 254 && labels.all(dnsLabel::matches)
 }
 
+// SSH exec takes a shell command, not argv. Match the CLI's restricted --remote paths.
+private val programComponent = Regex("[A-Za-z0-9._-]+")
+internal fun validProgram(program: String): Boolean {
+    if (program == "reconsole" || program.equals("reconsole.exe", ignoreCase = true)) return true
+    val unix = program.startsWith('/')
+    if (!unix && (program.length < 4 || program[0] !in 'A'..'Z' && program[0] !in 'a'..'z' ||
+            program[1] != ':' || program[2] !in "/\\")) return false
+    val parts = if (unix) program.drop(1).split('/') else program.drop(3).split('/', '\\')
+    if (unix && parts.last() != "reconsole" ||
+        !unix && !parts.last().equals("reconsole.exe", ignoreCase = true)) return false
+    return parts.all { programComponent.matches(it) && !it.endsWith('.') }
+}
+
 internal enum class Authentication { Password, PrivateKey }
 
-internal data class Device(
-    val name: String,
-    val fingerprint: String,
-    val sealedSeed: String,
-    val approved: Boolean = false,
-    val submitted: Boolean = approved,
-)
-
-/** A pin authenticates SSH. A device key separately identifies this client to one service. */
+/** The pin identifies the server. The optional key fingerprint identifies this phone's SSH key. */
 internal data class Host(
     val id: String,
     val alias: String,
@@ -50,26 +55,32 @@ internal data class Host(
     val service: String,
     val authentication: Authentication = Authentication.Password,
     val pin: String? = null,
-    val device: Device? = null,
+    val program: String = "reconsole",
+    val keyFingerprint: String? = null,
+    val keyInstalled: Boolean = false,
 ) {
     val title get() = alias.ifEmpty { address }
     val destination: String get() = if (':' in address) "$user@[$address]:$port" else "$user@$address:$port"
 
-    fun sameTarget(other: Host) = address.equals(other.address, ignoreCase = true) &&
+    private fun sameService(other: Host) = address.equals(other.address, ignoreCase = true) &&
         port == other.port && user == other.user && service.equals(other.service, ignoreCase = true)
 
-    fun edited(original: Host): Host = if (id == original.id && sameTarget(original)) {
-        copy(address = original.address, service = original.service, pin = original.pin, device = original.device)
-    } else copy(pin = null, device = null)
+    fun sameTarget(other: Host) = sameService(other) && program == other.program
 
-    enum class Problem { Address, Port, User, Service, Duplicate }
+    fun edited(original: Host): Host = if (id == original.id && sameTarget(original)) {
+        copy(address = original.address, service = original.service, pin = original.pin,
+            keyFingerprint = original.keyFingerprint, keyInstalled = original.keyInstalled)
+    } else copy(pin = null, keyFingerprint = null, keyInstalled = false)
+
+    enum class Problem { Address, Port, User, Service, Program, Duplicate }
 
     fun problem(others: List<Host>): Problem? = when {
         !validAddress(address) -> Problem.Address
         port !in 1..65535 -> Problem.Port
         user.isEmpty() || user.any { it.isWhitespace() || it.isISOControl() || it in "@:" } -> Problem.User
         !identifier.matches(service) || service.startsWith('-') -> Problem.Service
-        others.any { it.id != id && sameTarget(it) } -> Problem.Duplicate
+        !validProgram(program) -> Problem.Program
+        others.any { it.id != id && sameService(it) } -> Problem.Duplicate
         else -> null
     }
 }

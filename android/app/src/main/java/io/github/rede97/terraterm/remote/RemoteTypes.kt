@@ -7,7 +7,7 @@ import java.io.InputStream
 import java.io.OutputStream
 
 internal enum class Failure {
-    Network, Login, BadPrivateKey, Bridge, Protocol, Denied, Revoked, Service, LocalKey, Timeout,
+    Network, Login, BadPrivateKey, Bridge, Protocol, Service, LocalKey, Timeout,
 }
 
 internal class RemoteError(val failure: Failure) : IOException()

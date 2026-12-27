@@ -39,6 +39,7 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.Stage
+import io.github.rede97.terraterm.remote.SessionRef
 
 @Composable
 internal fun AddHostButton(add: () -> Unit) {
@@ -46,7 +47,9 @@ internal fun AddHostButton(add: () -> Unit) {
 }
 
 @Composable
-internal fun Dashboard(hosts: List<Host>, edit: (Host?) -> Unit, links: Connections?, connect: (Host) -> Unit) {
+internal fun Dashboard(
+    hosts: List<Host>, edit: (Host?) -> Unit, links: Connections?, showTerminal: () -> Unit, connect: (Host) -> Unit,
+) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.dashboard)) {
@@ -98,13 +101,11 @@ internal fun Dashboard(hosts: List<Host>, edit: (Host?) -> Unit, links: Connecti
                     val status = when {
                         connected -> R.string.connected
                         client?.failure != null -> R.string.connection_error
-                        host.device?.submitted == false -> R.string.unconfirmed
-                        host.device?.approved == false -> R.string.pending
                         else -> R.string.disconnected
                     }
                     Group {
                         Item(Glyph.Computer, host.title, "${host.destination}\n${host.service}", {
-                            if (expanded) links?.disconnect(host.id)
+                            if (expanded && links?.terminals?.hasLive(host.id) != true) links?.disconnect(host.id)
                             expanded = !expanded
                         }) {
                             Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
@@ -114,8 +115,11 @@ internal fun Dashboard(hosts: List<Host>, edit: (Host?) -> Unit, links: Connecti
                         AnimatedVisibility(expanded) {
                             Column {
                                 Divider()
-                                if (connected) LiveRows(client, filter == 1)
-                                else client?.failure?.let { FailureText(it) }
+                                if (connected) {
+                                    NewSession(client, showTerminal)
+                                    LiveRows(client, filter == 1, showTerminal)
+                                    InstallKey(client)
+                                } else client?.failure?.let { FailureText(it) }
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween) {
                                     if (connected) {
@@ -127,7 +131,7 @@ internal fun Dashboard(hosts: List<Host>, edit: (Host?) -> Unit, links: Connecti
                                         }
                                     } else {
                                         TextButton(onClick = { connect(host) }) {
-                                            Text(stringResource(if (host.device == null) R.string.connect_pair else R.string.connect), color = Blue)
+                                            Text(stringResource(R.string.connect), color = Blue)
                                         }
                                         TextButton(onClick = { edit(host) }) { Text(stringResource(R.string.edit), color = Blue) }
                                     }
@@ -142,7 +146,7 @@ internal fun Dashboard(hosts: List<Host>, edit: (Host?) -> Unit, links: Connecti
 }
 
 @Composable
-private fun LiveRows(client: Connection, history: Boolean) {
+private fun LiveRows(client: Connection, history: Boolean, showTerminal: () -> Unit) {
     if (history) {
         LaunchedEffect(client) {
             if (client.history == null && client.historyFailure == null) client.loadHistory()
@@ -161,16 +165,22 @@ private fun LiveRows(client: Connection, history: Boolean) {
     } else {
         if (client.sessions.isEmpty()) Hint(stringResource(R.string.empty_sessions))
         client.sessions.forEach { session ->
-            val status = when (session.status) {
-                "attached" -> R.string.occupied
-                "detached" -> R.string.available
-                "exited" -> R.string.exited
+            val local = session.pid?.let { client.terminals.find(client.host.id, SessionRef(session.name, it)) }
+            val status = when {
+                local != null -> R.string.control_here
+                session.status == "attached" -> R.string.occupied
+                session.status == "detached" -> R.string.available
+                session.status == "exited" -> R.string.exited
                 else -> R.string.unknown
             }
-            val title = session.title ?: session.name
+            val title = session.title ?: local?.title ?: session.name
             val detail = listOfNotNull(session.name.takeUnless { it == title }, session.pid?.let { "PID $it" })
-            Item(Glyph.Terminal, title, detail.joinToString(" · ")) {
-                Text(stringResource(status), style = MaterialTheme.typography.labelSmall)
+            val open: (() -> Unit)? = if (local != null || status == R.string.available) {
+                { if (client.attach(session)) showTerminal() }
+            } else null
+            Item(Glyph.Terminal, title, detail.joinToString(" · "), open) {
+                Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
+                    color = if (open != null) Blue else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -186,7 +196,7 @@ internal fun Preparation() {
             Divider()
             Item(Glyph.Terminal, stringResource(R.string.prepare_ssh), stringResource(R.string.prepare_ssh_body))
             Divider()
-            Item(Glyph.Link, stringResource(R.string.prepare_pair), stringResource(R.string.prepare_pair_body))
+            Item(Glyph.Link, stringResource(R.string.prepare_path), stringResource(R.string.prepare_path_body))
         }
     }
 }
@@ -194,5 +204,5 @@ internal fun Preparation() {
 @Preview(locale = "zh", showBackground = true, backgroundColor = 0xFFF0F0F3)
 @Composable
 private fun FirstRunPreview() {
-    TerraTheme(Appearance.Light) { Dashboard(emptyList(), {}, null) {} }
+    TerraTheme(Appearance.Light) { Dashboard(emptyList(), {}, null, {}) {} }
 }

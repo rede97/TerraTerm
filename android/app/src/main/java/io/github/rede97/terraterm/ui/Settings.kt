@@ -44,7 +44,9 @@ import io.github.rede97.terraterm.validDeviceName
 internal enum class Section(val title: Int, val parent: Section? = null) {
     Device(R.string.device), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
     Appearance(R.string.appearance), About(R.string.about),
+    Schemes(R.string.color_scheme, Keyboard),
     Gpl(R.string.gpl, About), Apache(R.string.apache, About), Ssh(R.string.ssh_licenses, About),
+    Fonts(R.string.font_licenses, About), TTerm(R.string.tterm, About),
 }
 
 @Composable
@@ -82,12 +84,15 @@ internal fun SettingsPage(
         when (section) {
             Section.Device -> Device(settings)
             Section.Hosts -> SavedHosts(settings.hosts, edit)
-            Section.Keyboard -> TerminalPreferences(settings)
+            Section.Keyboard -> TerminalPreferences(settings) { open(Section.Schemes) }
+            Section.Schemes -> ColorSchemes(settings)
             Section.Appearance -> AppearanceSettings(settings)
             Section.About -> About(open)
             Section.Gpl -> License(R.raw.gpl)
             Section.Apache -> License(R.raw.apache)
             Section.Ssh -> License(R.raw.ssh_licenses)
+            Section.Fonts -> License(R.raw.jetbrains_ofl, R.raw.symbols_license)
+            Section.TTerm -> License(R.raw.tterm)
         }
     }
 }
@@ -111,21 +116,14 @@ private fun Device(settings: LocalSettings) {
             }
         }
         Hint(stringResource(R.string.name_help))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Hint(stringResource(R.string.default_pair_method))
-            PairMethodBar(settings.pairMethod, settings::preferPairing)
-            Hint(stringResource(R.string.pair_method_help))
-        }
         settings.hosts.forEach { host ->
-            host.device?.let { device ->
+            host.keyFingerprint?.let { fingerprint ->
                 Group {
-                    Item(Glyph.Computer, host.title, "${host.destination}\n${host.service}")
-                    Divider()
-                    DeviceInfo(device)
+                    Item(Glyph.Computer, host.title, host.destination)
+                    Fingerprint(stringResource(R.string.phone_key), fingerprint)
                 }
             }
         }
-        Preparation()
     }
 }
 
@@ -184,19 +182,32 @@ private fun About(open: (Section) -> Unit) {
             Divider()
             Item(Glyph.Info, stringResource(R.string.gpl), "TerraTerm", { open(Section.Gpl) })
             Divider()
-            Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle · ZXing · Gson", { open(Section.Apache) })
+            Item(Glyph.Terminal, "Termux · v0.118.3", "terminal-emulator · terminal-view · GPL-3.0", { open(Section.Gpl) })
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle · Gson · Android Terminal Emulator", { open(Section.Apache) })
             Divider()
             Item(Glyph.Info, stringResource(R.string.ssh_licenses), "JSch · Bouncy Castle", { open(Section.Ssh) })
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.font_licenses), "JetBrains Mono · Symbols Nerd Font Mono",
+                { open(Section.Fonts) })
+            Divider()
+            Item(Glyph.Info, stringResource(R.string.tterm), stringResource(R.string.color_scheme), { open(Section.TTerm) })
         }
         Hint(stringResource(R.string.credits))
     }
 }
 
 @Composable
-private fun License(resource: Int) {
+private fun License(vararg resources: Int) {
     val context = LocalContext.current
-    val license = remember(resource) { context.resources.openRawResource(resource).bufferedReader().use { it.readText() } }
     SelectionContainer(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text(license, style = MaterialTheme.typography.bodySmall)
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            for (resource in resources) {
+                val license = remember(resource) {
+                    context.resources.openRawResource(resource).bufferedReader().use { it.readText() }
+                }
+                Text(license, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
