@@ -373,12 +373,14 @@ impl Workspace {
         mut pane: Pane,
         resident: bool,
         serial: Option<crate::serial::Settings>,
+        openssh: Option<String>,
     ) {
         pane.set_appearance(self.settings.skin, self.settings.colors());
         self.add_tab(Tab {
             mark,
             pane,
             resident,
+            openssh,
             serial: serial.map(|link| {
                 self.settings
                     .serials
@@ -414,7 +416,7 @@ impl Workspace {
             pid: 0,
             session_id: None,
         };
-        self.insert(mark, pane, false, None);
+        self.insert(mark, pane, false, None, None);
         Ok(())
     }
 
@@ -435,6 +437,7 @@ impl Workspace {
                     size,
                     resident,
                     serial,
+                    openssh,
                     refresh_recent,
                 }) => {
                     let pane = Pane::new(Terminal::open(view, size, ui.waker())?, size);
@@ -446,7 +449,7 @@ impl Workspace {
                     {
                         self.remove(i);
                     }
-                    self.insert(mark, pane, resident, serial);
+                    self.insert(mark, pane, resident, serial, openssh);
                     self.dashboard.next_sample = None;
                     if refresh_recent {
                         self.send(Job::History(Change::Refresh))?;
@@ -647,6 +650,7 @@ impl Workspace {
         }
         if settings.terminal_layout != self.settings.terminal_layout
             || settings.size != self.settings.size
+            || settings.show_terminal_source != self.settings.show_terminal_source
         {
             ui.waker().wake();
         }

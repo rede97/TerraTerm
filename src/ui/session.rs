@@ -50,6 +50,40 @@ impl Tab {
         }
     }
 
+    // A local read-only tab is also a participant, but not a remote host.
+    pub fn remote_target(&self) -> Option<&remote::Target> {
+        match self.pane.shared()? {
+            crate::shared::Connection::Remote(client) => Some(&client.target),
+            crate::shared::Connection::Local(_) => None,
+        }
+    }
+
+    pub fn source_hint(&self) -> impl std::fmt::Display + '_ {
+        struct Hint<'a>(&'static str, &'a str);
+        impl std::fmt::Display for Hint<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)?;
+                if !self.1.is_empty() {
+                    write!(f, " · {}", self.1)?;
+                }
+                Ok(())
+            }
+        }
+        if let Some(target) = self.remote_target() {
+            Hint(tr("Remote"), &target.host.alias)
+        } else if let Some(ssh) = self.pane.ssh() {
+            Hint(tr("Built-in russh"), &ssh.destination.alias)
+        } else if let Some(serial) = &self.serial {
+            Hint(tr("Local Serial"), &serial.link.port)
+        } else if let Some(host) = &self.openssh {
+            Hint(tr("Local OpenSSH"), host)
+        } else if self.shared() {
+            Hint(tr("Local ReConsole"), tr("Read only"))
+        } else {
+            Hint(tr("Local Shell"), crate::settings::computer_name())
+        }
+    }
+
     pub fn embedded(&self) -> bool {
         self.kind() == Kind::Russh
     }

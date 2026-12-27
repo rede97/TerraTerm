@@ -167,10 +167,11 @@ pub fn interactive_keyed<R>(
             let over = ui.local("hover", || false);
             let drawn = draw(ui, over);
             let (_, hit) = ui.key("hit", |ui| {
+                let pressed = ui.theme().foreground.alpha(0.08);
                 ui.column()
                     .absolute()
                     .inset(0.)
-                    .active(|s| s.bg(white(0.08)))
+                    .active(|s| s.bg(pressed))
                     .children_with_response(|_| {})
             });
             hover(ui, over, &hit);
@@ -435,9 +436,9 @@ pub fn confirm_actions(
 /// `.pal-kbd`: a key chip; `lit` is the selected-row variant.
 pub fn kbd(ui: &mut Ui<'_>, t: &Tokens, text: &str, icon: Option<Icon>, lit: bool) {
     let (color, border, background) = if lit {
-        (white(0.70), white(0.20), white(0.08))
+        (t.text.alpha(0.78), t.text.alpha(0.20), t.text.alpha(0.08))
     } else {
-        (t.faint, white(0.14), white(0.06))
+        (t.faint, t.text.alpha(0.14), t.text.alpha(0.06))
     };
     ui.row()
         .items_center()
@@ -470,7 +471,11 @@ pub fn badge(ui: &mut Ui<'_>, t: &Tokens, text: &str, lit: bool) {
         .items_center()
         .justify_center()
         .rounded(t.radius_ctrl)
-        .bg(if lit { white(0.16) } else { t.switch_off })
+        .bg(if lit {
+            t.text.alpha(0.12)
+        } else {
+            t.switch_off
+        })
         .children(|ui| {
             ui.text(text)
                 .mono()
@@ -714,6 +719,8 @@ pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super:
     let side = tab_badge_size(number);
     let resident = tab.resident;
     let embedded = tab.embedded();
+    let remote = tab.remote_target().is_some();
+    let colored = embedded || remote || resident;
     ui.stack().size(side, side).mr(4.).children(|ui| {
         if resident {
             // The earth passes in front of the sun, as in the app icon.
@@ -724,17 +731,18 @@ pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super:
                 .size(7., 7.)
                 .rounded(3.5)
                 .bg(white(1.))
+                .border(1., t.line_strong)
                 .children(|_| {});
         }
-        let mut bg = if embedded {
+        let mut bg = if embedded || remote {
             Color::hex(0x326b72)
         } else if resident {
             Color::hex(0x536d86)
         } else {
-            white(0.08)
+            t.text.alpha(0.08)
         };
         if over {
-            bg = bg.mix(white(1.), 0.18);
+            bg = bg.mix(if colored { white(1.) } else { t.text }, 0.18);
         }
         if embedded {
             ssh_badge(ui, number, bg);
@@ -742,14 +750,16 @@ pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super:
         ui.row()
             .size(side, side)
             .center()
-            .rounded(if resident { side / 2. } else { 3. })
+            .rounded(if resident || remote { side / 2. } else { 3. })
             .bg(if embedded { CLEAR } else { bg })
             .children(|ui| {
                 ui.text(number)
                     .text_size(FS_MICRO)
                     .font_weight(WEIGHT_TITLE)
-                    .text_color(if embedded || resident || over {
+                    .text_color(if colored {
                         white(1.)
+                    } else if over {
+                        t.text
                     } else {
                         t.chrome_muted
                     });

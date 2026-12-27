@@ -44,6 +44,7 @@ struct Tab {
     pane: Pane,
     resident: bool,
     serial: Option<crate::serial::Draft>,
+    openssh: Option<String>,
     unread: bool,
 }
 

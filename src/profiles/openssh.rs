@@ -67,6 +67,33 @@ fn parse(destination: &str) -> io::Result<(Option<&str>, &str, Option<u16>)> {
     Ok((user, host, port))
 }
 
+/// None is a non-SSH command. For an unrecognized invocation show just
+/// “OpenSSH”, never a key filename, option value or remote command.
+pub(crate) fn openssh_host(command: &[String]) -> Option<&str> {
+    let (program, args) = command.split_first()?;
+    let exe = Path::new(program).file_name()?.to_str()?;
+    if !exe.eq_ignore_ascii_case("ssh.exe") && !exe.eq_ignore_ascii_case("ssh") {
+        return None;
+    }
+    let mut args = args.iter().map(String::as_str);
+    let destination = loop {
+        match args.next() {
+            Some("--") => break args.next(),
+            Some("-F" | "-p" | "-l" | "-i" | "-o" | "-L" | "-R" | "-D" | "-J") => {
+                args.next();
+            }
+            Some("-4" | "-6" | "-A" | "-a" | "-C" | "-t" | "-T" | "-v") => {}
+            Some(s) if !s.starts_with('-') => break Some(s),
+            _ => break None,
+        }
+    };
+    Some(
+        destination
+            .and_then(|d| parse(d).ok())
+            .map_or("", |(_, host, _)| host),
+    )
+}
+
 pub fn embedded_host(destination: &str, hosts: &[SshHost]) -> io::Result<Host> {
     if let Some(saved) = hosts
         .iter()
@@ -509,6 +536,32 @@ pub fn ssh_hosts() -> Vec<SshHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_identifies_the_ssh_host_without_exposing_options_or_remote_commands() {
+        let quick = ssh("ssh://user@lab:2200").unwrap();
+        assert_eq!(openssh_host(&quick.command), Some("lab"));
+        let saved = Host {
+            alias: "gateway".into(),
+            hostname: "2001:db8::3".into(),
+            user: "dev".into(),
+            identity_file: r"C:\keys\private".into(),
+            forwards: vec![Default::default()],
+            ..Host::default()
+        };
+        assert_eq!(
+            openssh_host(&saved.openssh().unwrap().command),
+            Some("2001:db8::3")
+        );
+        let remote = ["SSH.EXE", "-J", "jump", "team@lab", "secret"].map(String::from);
+        assert_eq!(openssh_host(&remote), Some("lab"));
+        let unknown = ["ssh", "-unknown", "secret"].map(String::from);
+        assert_eq!(openssh_host(&unknown), Some(""));
+        assert_eq!(
+            openssh_host(&["cmd.exe", "/c", "ssh"].map(String::from)),
+            None
+        );
+    }
 
     #[test]
     fn ssh_uses_one_destination_and_a_separate_numeric_port() {

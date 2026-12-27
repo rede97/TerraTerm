@@ -71,7 +71,11 @@ pub(super) fn launch_text(ui: &mut Ui<'_>, t: &Tokens, name: &str, detail: &str,
         }
         RowStyle::Palette(selected) => {
             name.font_weight(WEIGHT_UI).text_color(t.text);
-            if selected { kit::white(0.72) } else { t.muted }
+            if selected {
+                t.text.alpha(0.75)
+            } else {
+                t.muted
+            }
         }
     };
     if !detail.is_empty() {

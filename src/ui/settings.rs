@@ -95,6 +95,7 @@ enum Setting {
     History,
     Ime,
     Skin,
+    TerminalSource,
     UiFontSize,
     Fonts,
     Size,
@@ -198,6 +199,16 @@ impl SettingRow {
             description: Some("Applies to settings, menus, the command palette and the tab bar."),
         },
         Self {
+            setting: Setting::TerminalSource,
+            panel: Panel::Appearance,
+            group: "Interface",
+            key: "terminal-source",
+            label: "Show terminal source",
+            description: Some(
+                "Show the connection type and host or port in the tab bar’s drag area.",
+            ),
+        },
+        Self {
             setting: Setting::UiFontSize,
             panel: Panel::Appearance,
             group: "Interface",
@@ -274,7 +285,11 @@ impl SettingRow {
     ];
 
     fn matches(&self, query: &str) -> bool {
-        tr(self.group).to_lowercase().contains(query)
+        (self.setting == Setting::Skin
+            && Skin::ALL
+                .iter()
+                .any(|s| tr(s.name()).to_lowercase().contains(query)))
+            || tr(self.group).to_lowercase().contains(query)
             || tr(self.label).to_lowercase().contains(query)
             || self
                 .description
@@ -367,6 +382,7 @@ impl Page {
             Setting::History => d.history_mib != s.history_mib,
             Setting::Ime => d.ime != s.ime,
             Setting::Skin => d.skin != s.skin,
+            Setting::TerminalSource => d.show_terminal_source != s.show_terminal_source,
             Setting::UiFontSize => d.ui_font_size != s.ui_font_size,
             Setting::Fonts => d.fonts != s.fonts,
             Setting::Size => d.size != s.size,
@@ -392,6 +408,7 @@ impl Page {
             Setting::History => d.history_mib = s.history_mib,
             Setting::Ime => d.ime = s.ime,
             Setting::Skin => d.skin = s.skin,
+            Setting::TerminalSource => d.show_terminal_source = s.show_terminal_source,
             Setting::UiFontSize => d.ui_font_size = s.ui_font_size,
             Setting::Fonts => d.fonts.clone_from(&s.fonts),
             Setting::Size => d.size = s.size,
@@ -607,6 +624,7 @@ impl Page {
             }
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
             Setting::InlineTabConfirm => kit::switch(ui, t, &mut d.inline_tab_confirm, key),
+            Setting::TerminalSource => kit::switch(ui, t, &mut d.show_terminal_source, key),
             Setting::History => kit::stepper(ui, t, &mut d.history_mib, 0..=64, key),
             Setting::Ime => kit::select(
                 ui,
@@ -620,7 +638,7 @@ impl Page {
             ),
             Setting::Skin => {
                 let mut changed = false;
-                for skin in [Skin::Cursor, Skin::VsCode] {
+                for skin in Skin::ALL {
                     if Self::skin_tile(ui, t, skin, d.skin == skin) && d.skin != skin {
                         d.skin = skin;
                         changed = true;
@@ -713,15 +731,12 @@ impl Page {
     }
 
     fn skin_tile(ui: &mut Ui<'_>, t: &Tokens, skin: Skin, selected: bool) -> bool {
-        let title = match skin {
-            Skin::Cursor => "Cursor Mono",
-            Skin::VsCode => "VS Code Dark",
-        };
+        let title = tr(skin.name());
         let sample = skin.tokens();
         // Clipping removes the sample's intrinsic height from CPUI layout.
         // Reserve the canvas, caption and both border pixels in the hit box.
         let (_, hit) =
-            kit::interactive_keyed(ui, title, Style::column().size(174., 106.), |ui, over| {
+            kit::interactive_keyed(ui, title, Style::column().w_fill().h(106.), |ui, over| {
                 let stroke = if selected {
                     t.accent
                 } else if over {
@@ -735,19 +750,26 @@ impl Page {
                     .border(1., stroke)
                     .overflow_hidden()
                     .children(|ui| {
-                        ui.canvas(172., 72.).paint(|p| {
-                            p.rect(Rect::new(0., 0., 172., 72.), sample.page);
-                            p.rect(Rect::new(0., 0., 172., 14.), sample.tab_bar);
-                            p.rect(Rect::new(6., 3., 52., 11.), sample.page);
-                            p.rect(Rect::new(6., 2., 52., 1.), sample.accent);
-                            p.rect(Rect::new(12., 7., 31., 3.), sample.muted);
-                            p.rect(Rect::new(66., 7., 23., 3.), sample.faint);
-                            p.rect(Rect::new(11., 25., 25., 4.), sample.ok);
-                            p.rect(Rect::new(40., 25., 33., 4.), sample.accent);
-                            p.rect(Rect::new(11., 36., 79., 4.), sample.muted);
-                            p.rect(Rect::new(11., 47., 56., 4.), sample.muted);
-                            p.rect(Rect::new(11., 58., 5., 7.), sample.text);
-                        });
+                        ui.canvas(cpui::Sizing::FILL, 72.)
+                            .pointer_events_none()
+                            .paint(|p| {
+                                let width = p.response().rect().w;
+                                p.rect(Rect::new(0., 0., width, 72.), sample.page);
+                                p.rect(Rect::new(0., 0., width, 14.), sample.tab_bar);
+                                if skin == Skin::VsCode {
+                                    p.rect(Rect::new(6., 3., 52., 11.), sample.page);
+                                    p.rect(Rect::new(6., 2., 52., 1.), sample.accent);
+                                } else {
+                                    p.rounded(Rect::new(6., 2., 52., 10.), 3., sample.tab_active);
+                                }
+                                p.rect(Rect::new(12., 7., 31., 3.), sample.muted);
+                                p.rect(Rect::new(66., 7., 23., 3.), sample.faint);
+                                p.rect(Rect::new(11., 25., 25., 4.), sample.ok);
+                                p.rect(Rect::new(40., 25., 33., 4.), sample.accent);
+                                p.rect(Rect::new(11., 36., 79., 4.), sample.muted);
+                                p.rect(Rect::new(11., 47., 56., 4.), sample.muted);
+                                p.rect(Rect::new(11., 58., 5., 7.), sample.text);
+                            });
                         ui.row()
                             .w_fill()
                             .h(32.)
@@ -762,7 +784,11 @@ impl Page {
                                 CLEAR
                             })
                             .children(|ui| {
-                                ui.text(title).text_size(FS_CTRL).text_color(t.text);
+                                ui.text(title)
+                                    .w_fill()
+                                    .truncate()
+                                    .text_size(FS_CTRL)
+                                    .text_color(t.text);
                                 if selected {
                                     ui.icon(Icon::Check).size(14.).text_color(t.accent);
                                 }

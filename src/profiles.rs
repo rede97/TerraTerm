@@ -16,6 +16,7 @@ mod openssh;
 pub mod shared;
 mod wt;
 
+pub(crate) use openssh::openssh_host;
 pub use openssh::{SshHost, embedded_host, ssh, ssh_hosts};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

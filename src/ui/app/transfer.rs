@@ -546,6 +546,7 @@ mod tests {
                 Pane::new(Terminal::open(view, size, wake.clone())?, size),
                 true,
                 None,
+                None,
             );
         }
         let ids = |w: &Workspace| {

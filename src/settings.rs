@@ -99,6 +99,7 @@ pub struct Settings {
     pub ime: ImeMode,
     pub restore: bool,
     pub inline_tab_confirm: bool,
+    pub show_terminal_source: bool,
     // Read legacy custom shells once. The live snapshot belongs to ReConsole.
     #[serde(skip_serializing)]
     pub profiles: Vec<Profile>,
@@ -128,6 +129,7 @@ impl Default for Settings {
             ime: ImeMode::Auto,
             restore: true,
             inline_tab_confirm: false,
+            show_terminal_source: false,
             profiles: Vec::new(),
             default_profile: String::new(),
             disabled: Default::default(),
@@ -161,11 +163,16 @@ fn desktop_name(host: &str) -> String {
     name
 }
 
+pub(crate) fn computer_name() -> &'static str {
+    static NAME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| env::var("COMPUTERNAME").unwrap_or_default());
+    &NAME
+}
+
 impl Settings {
     pub fn device_name(&self) -> &str {
-        static DEFAULT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            desktop_name(&env::var("COMPUTERNAME").unwrap_or_default())
-        });
+        static DEFAULT: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| desktop_name(computer_name()));
         if self.device_name.is_empty() {
             &DEFAULT
         } else {
@@ -365,6 +372,23 @@ mod tests {
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert_eq!(restored.device_name(), "living-room");
+    }
+
+    #[test]
+    fn light_skin_and_source_preference_survive_a_terminal_palette_override() {
+        let mut settings: Settings = serde_json::from_str(r#"{"skin":"light"}"#).unwrap();
+        assert!(!settings.show_terminal_source);
+        assert!(!settings.skin.ui().is_dark());
+        assert!(!winc_pty::protocol::Theme::from(settings.colors()).is_dark());
+        settings.show_terminal_source = true;
+        settings.color_scheme = "Cursor Dark".into();
+        let mut saved: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(saved.show_terminal_source);
+        assert!(saved.skin == Skin::Light);
+        assert!(winc_pty::protocol::Theme::from(saved.colors()).is_dark());
+        saved.color_scheme.clear();
+        assert!(!winc_pty::protocol::Theme::from(saved.colors()).is_dark());
     }
 
     #[test]

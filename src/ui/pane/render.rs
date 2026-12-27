@@ -383,6 +383,7 @@ impl Layout {
         if reverse {
             std::mem::swap(&mut fg, &mut bg);
         }
+        let dark_background = theme.is_dark() != reverse;
         let (caret, cursor_text) = if reverse {
             (fg, bg)
         } else {
@@ -461,10 +462,11 @@ impl Layout {
             };
             if let Some(find) = &controls.find {
                 for (span, current) in find.highlights(absolute) {
-                    let fill = if current {
-                        Color::hex(0x9e541c)
-                    } else {
-                        Color::hex(0x624f21)
+                    let fill = match (dark_background, current) {
+                        (true, true) => Color::hex(0x9e541c),
+                        (true, false) => Color::hex(0x624f21),
+                        (false, true) => Color::hex(0xffb966),
+                        (false, false) => Color::hex(0xffedaa),
                     };
                     mark(span, fill.alpha(0.92));
                 }
@@ -556,7 +558,11 @@ impl Layout {
             frame.rect_clipped(
                 Rect::new(at.x, at.bottom() - 1., at.w, 1.),
                 0.,
-                screen.skin.highlight(),
+                if dark_background && screen.skin != crate::ui::theme::Skin::Light {
+                    screen.skin.highlight()
+                } else {
+                    fg
+                },
                 clip,
             );
         } else if visible {

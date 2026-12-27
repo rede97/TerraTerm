@@ -37,11 +37,7 @@ pub(super) fn icon(command: &[String]) -> Icon {
     if serial::from_command(command).is_some() {
         return Icon::Usb;
     }
-    if command
-        .first()
-        .and_then(|s| std::path::Path::new(s).file_stem())
-        .is_some_and(|s| s.eq_ignore_ascii_case("ssh"))
-    {
+    if profiles::openssh_host(command).is_some() {
         Icon::Globe
     } else {
         Icon::Terminal
@@ -443,7 +439,7 @@ impl Palette {
                                 .text_size(FS_CAPTION)
                                 .w(Sizing::Percent(0.5))
                                 .truncate()
-                                .text_color(if picked { white(0.72) } else { t.muted });
+                                .text_color(if picked { t.text.alpha(0.75) } else { t.muted });
                         }
                     });
             });

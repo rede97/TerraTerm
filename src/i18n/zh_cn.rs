@@ -316,6 +316,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
 
         // ---- New terminal flyout. ----
         "Local Shell" => "本地 Shell",
+        "Remote" => "远程",
+        "Local ReConsole" => "本地 ReConsole",
+        "Built-in russh" => "内建 russh",
         "Local OpenSSH" => "本地 OpenSSH",
         "Local Serial" => "本地串口",
 
@@ -581,6 +584,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Not yet available" => "暂未开放",
         "Could not open link" => "无法打开链接",
         "Interface skin" => "界面皮肤",
+        "Terra Light" => "Terra 浅色",
+        "Show terminal source" => "显示终端来源",
+        "Show the connection type and host or port in the tab bar’s drag area." => {
+            "在标签栏的空白拖动区显示连接类型和主机名或串口号。"
+        }
         "Color scheme" => "配色方案",
         "Changes terminal colors only." => "仅更改终端配色，不影响界面皮肤。",
         "Follow skin" => "跟随皮肤",

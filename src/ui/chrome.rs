@@ -517,7 +517,8 @@ impl Chrome {
                     0.
                 },
         );
-        let gap = if skin == Skin::Cursor { TAB_GAP } else { 0. };
+        let rounded = skin != Skin::VsCode;
+        let gap = if rounded { TAB_GAP } else { 0. };
         // TTerm uses equal boxes: scale the label budget, never measure individual titles.
         let preferred = TAB_CHROME + (TAB_W_MAX - TAB_CHROME) * ui.theme().text_scale.max(1.);
         let tab_width = (space - OVERFLOW_W - 16.).clamp(TAB_W_MIN, preferred.ceil());
@@ -601,8 +602,7 @@ impl Chrome {
                             || hover == Some(Hit::Choice(i, TabClick::Abort));
                         let over = hover.is_some_and(|hit| hit.index() == i);
                         let confirming = self.confirming == Some(i);
-                        let cursor = skin == Skin::Cursor;
-                        let h = if cursor { TAB_H } else { BAR_H };
+                        let h = if rounded { TAB_H } else { BAR_H };
                         let bg = if carried {
                             t.chrome
                         } else if focused {
@@ -622,7 +622,7 @@ impl Chrome {
                             .items_center()
                             .pl(BADGE_INSET)
                             .pr(CLOSE_INSET)
-                            .rounded(if cursor { t.radius_ctrl } else { 0. })
+                            .rounded(if rounded { t.radius_ctrl } else { 0. })
                             .bg(bg)
                             .children(|ui| {
                                 if !confirming || w >= 100. {
@@ -647,7 +647,7 @@ impl Chrome {
                                     .truncate();
                                 let boundary =
                                     group + 1 < groups.len() && groups.range(group).end == i + 1;
-                                if !cursor || boundary {
+                                if !rounded || boundary {
                                     ui.column()
                                         .absolute()
                                         .right(0.)
@@ -657,7 +657,7 @@ impl Chrome {
                                         .bg(if boundary { t.line_strong } else { t.tab_seam })
                                         .children(|_| {});
                                 }
-                                if marked || focused && !cursor || visible && groups.len() > 1 {
+                                if marked || focused && !rounded || visible && groups.len() > 1 {
                                     ui.row()
                                         .absolute()
                                         .left(0.)
@@ -695,7 +695,11 @@ impl Chrome {
                                     .ml(6.)
                                     .center()
                                     .rounded(t.radius_opt)
-                                    .bg(if over_close { white(0.14) } else { CLEAR })
+                                    .bg(if over_close {
+                                        t.text.alpha(0.14)
+                                    } else {
+                                        CLEAR
+                                    })
                                     .children(|ui| {
                                         if (focused || over) && !moving {
                                             ui.canvas(10., 10.).pointer_events_none().paint(|p| {
@@ -818,8 +822,26 @@ impl Chrome {
             if hit.clicked() {
                 action = Some(Action::Flyout);
             }
-            ui.row().w_fill().h(BAR_H).children(|_| {});
             let current = active.map(|i| &tabs[i]);
+            // Passive text in the existing caption gap: never reserve space
+            // from the strip or steal the native drag/double-click target.
+            ui.row()
+                .w_fill()
+                .h(BAR_H)
+                .items_center()
+                .overflow_hidden()
+                .children(|ui| {
+                    if settings.show_terminal_source
+                        && let Some(tab) = current
+                    {
+                        ui.text(tab.source_hint())
+                            .w_fill()
+                            .truncate()
+                            .text_align(cpui::Align::Center)
+                            .text_size(super::theme::FS_LABEL)
+                            .text_color(t.chrome_muted);
+                    }
+                });
             let tool = match current.map(Tab::kind) {
                 Some(Kind::Russh) => Some((Command::Forwards, Icon::ArrowLeftRight)),
                 Some(Kind::Serial) => Some((Command::SerialSettings, Icon::Usb)),
@@ -1190,14 +1212,18 @@ fn window_controls(ui: &mut Ui<'_>, t: &Tokens) -> bool {
                 let hit = ui.canvas(WIN_BTN, BAR_H).paint(|p| {
                     let over = p.response().hovered();
                     if over {
-                        let bg = if i == 2 { t.bad } else { white(0.10) };
+                        let bg = if i == 2 { t.bad } else { t.text.alpha(0.10) };
                         p.rounded(
                             Rect::new(0., (BAR_H - WIN_BTN) / 2., WIN_BTN, WIN_BTN),
                             6.,
                             bg,
                         );
                     }
-                    let color = if over { white(1.) } else { t.chrome_text };
+                    let color = match (over, i) {
+                        (true, 2) => white(1.),
+                        (true, _) => t.text,
+                        _ => t.chrome_text,
+                    };
                     let (cx, cy) = (WIN_BTN / 2., BAR_H / 2.);
                     let mut line = |a: f32, b: f32, c: f32, d: f32| {
                         p.line((cx + a, cy + b), (cx + c, cy + d), 1.25, color)
@@ -1258,15 +1284,16 @@ mod tests {
 }
 
 pub fn home(ui: &mut Ui<'_>) {
+    let ink = ui.theme().foreground;
     ui.column().fill().center().gap(0.).children(|ui| {
         ui.text("TerraTerm")
             .text_size(72.)
             .font_weight(WEIGHT_UI)
             .letter_spacing(4.)
-            .text_color(Color::hex(0xd4d4d4).alpha(0.08));
+            .text_color(ink.alpha(0.08));
         ui.text(crate::VERSION)
             .text_size(FS_MD)
             .font_weight(WEIGHT_UI)
-            .text_color(Color::hex(0xd4d4d4).alpha(0.06));
+            .text_color(ink.alpha(0.06));
     });
 }

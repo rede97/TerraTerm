@@ -112,6 +112,7 @@ pub enum Event {
         size: Size,
         resident: bool,
         serial: Option<serial::Settings>,
+        openssh: Option<String>,
         refresh_recent: bool,
     },
     Recent(Arc<[Entry]>),
@@ -311,6 +312,9 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
                 info.name.clone()
             }
         });
+    // Recompute from the registered argv for joins, duplicates and replay.
+    // A remote program can change the window title but not the destination.
+    let openssh = profiles::openssh_host(&info.command).map(str::to_owned);
     let mark = Bookmark {
         name: info.name,
         label,
@@ -323,6 +327,7 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
         size,
         resident,
         serial,
+        openssh,
         refresh_recent,
     })
 }

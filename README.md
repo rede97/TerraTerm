@@ -12,7 +12,7 @@ TerraTerm brings local shells, SSH connections, and serial consoles into one wor
 
 - **Local shells:** Discover installed shells such as PowerShell, WSL, and Git Bash. Import Windows Terminal profiles or pair a custom command with any working folder.
 - **SSH and serial:** Choose Windows OpenSSH or built-in russh. Serial connections support Term and RAW text modes.
-- **Appearance and input:** Switch between English and Simplified Chinese, choose Cursor Mono or VS Code Dark, preview your font fallback order, and adjust the position of the Chinese IME candidate window.
+- **Appearance and input:** Switch between English and Simplified Chinese, choose Cursor Mono, VS Code Dark or Terra Light, preview your font fallback order, and adjust the position of the Chinese IME candidate window.
 
 ## Quick start
 
@@ -121,7 +121,9 @@ Enable **Settings → General → Inline tab confirmation** to replace the tab�
 
 ## Terminal fonts
 
-**Settings → Appearance → Color scheme** includes all 13 TTerm palettes. Choose **Follow skin** to match the interface, or select a terminal palette independently. Duplicate a palette or create one from the current colors. Edit the foreground, background, cursor, cursor text, selection and 16 ANSI colors, then save to apply it to open tabs.
+In **Settings → Appearance**, choose **Terra Light** for a warm white interface. Enable **Show terminal source** to see the active connection type and host or serial port in the draggable part of the tab bar. Remote ReConsole tabs have a teal circle around the number; built-in russh tabs use a hexagon in the same color.
+
+**Color scheme** includes Terra Light and all 13 TTerm palettes. Choose **Follow skin** to match the interface, or select a terminal palette independently. Duplicate a palette or create one from the current colors. Edit the foreground, background, cursor, cursor text, selection and 16 ANSI colors, then save to apply it to open tabs.
 
 In **Settings → Appearance**, **Interface font size** changes tabs, menus and settings without resizing terminal cells. Reset it to follow the system. **Terminal font size** changes the terminal grid and its preview independently.
 

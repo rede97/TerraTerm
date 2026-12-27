@@ -10,6 +10,7 @@ pub enum Skin {
     #[default]
     Cursor,
     VsCode,
+    Light,
 }
 
 // ---- Type scale: the only UI font sizes (tokens.css --tt-fs-*). ----
@@ -211,11 +212,63 @@ const VSCODE_TOKENS: Tokens = Tokens {
     radius_opt: 3.,
 };
 
+// Warm paper behind white cards, with neutral selections and ink-colored actions.
+const LIGHT_TOKENS: Tokens = Tokens {
+    page: Color::hex(0xf6f5f2),
+    sidebar: Color::hex(0xfbfaf8),
+    well: Color::hex(0xffffff),
+    inset: Color::hex(0xf0efec),
+    hover: black(0.045),
+    line: black(0.09),
+    line_strong: black(0.17),
+    text: Color::hex(0x202124),
+    muted: Color::hex(0x606164),
+    faint: Color::hex(0x75767a),
+    accent: Color::hex(0x17181a),
+    accent_fill: Color::hex(0x252629),
+    accent_text: white(1.),
+    focus: black(0.50),
+    selected: Color::hex(0xe9e8e5),
+    ok: Color::hex(0x247254),
+    bad: Color::hex(0xbb3440),
+    close_confirm: Color::hex(0xb83a43),
+    warn: Color::hex(0x94570e),
+    switch_off: Color::hex(0xd5d5d3),
+    switch_off_border: black(0.09),
+    switch_on: Color::hex(0x252629),
+    switch_on_border: Color::hex(0x252629),
+    knob_off: white(1.),
+    knob_on: white(1.),
+    btn_solid: white(1.),
+    shadow: black(0.18),
+    scrim: black(0.16),
+    chrome: Color::hex(0xffffff),
+    chrome_hover: Color::hex(0xe8e7e4),
+    chrome_text: Color::hex(0x45474a),
+    chrome_muted: Color::hex(0x686b70),
+    tab_bar: Color::hex(0xf1f0ed),
+    tab_idle: Color::hex(0xf1f0ed),
+    tab_active: white(1.),
+    tab_seam: black(0.09),
+    ..CURSOR_TOKENS
+};
+
 impl Skin {
+    pub const ALL: [Self; 3] = [Self::Cursor, Self::VsCode, Self::Light];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cursor => "Cursor Mono",
+            Self::VsCode => "VS Code Dark",
+            Self::Light => "Terra Light",
+        }
+    }
+
     pub fn tokens(self) -> Tokens {
         match self {
             Self::Cursor => CURSOR_TOKENS,
             Self::VsCode => VSCODE_TOKENS,
+            Self::Light => LIGHT_TOKENS,
         }
     }
 
@@ -247,9 +300,17 @@ impl Skin {
             danger_active: t.bad,
             danger_foreground: Color::hex(0xffffff),
             success: t.ok,
-            success_foreground: Color::hex(0x052e16),
+            success_foreground: if self == Self::Light {
+                white(1.)
+            } else {
+                Color::hex(0x052e16)
+            },
             warning: t.warn,
-            warning_foreground: Color::hex(0x451a03),
+            warning_foreground: if self == Self::Light {
+                white(1.)
+            } else {
+                Color::hex(0x451a03)
+            },
             ring: t.focus,
             shadow: t.shadow,
             scrim: t.scrim,

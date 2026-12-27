@@ -75,7 +75,7 @@ impl TerraTerm {
             pid: 0,
             session_id: None,
         };
-        workspace.insert(mark, pane, false, None);
+        workspace.insert(mark, pane, false, None, None);
         Ok(())
     }
 

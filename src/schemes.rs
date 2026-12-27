@@ -32,6 +32,7 @@ pub fn resolve(name: &str, custom: &[Scheme], skin: Skin) -> Colors {
     match skin {
         Skin::Cursor => CURSOR_DARK,
         Skin::VsCode => TTERM_DARK,
+        Skin::Light => TERRA_LIGHT,
     }
 }
 
@@ -39,8 +40,7 @@ const fn rgb(hex: u32) -> [u8; 3] {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
 }
 
-// TTerm src/util/themes.ts, in gallery order. Only Cursor Dark specifies
-// cursorAccent; the other schemes use TTerm's theme editor fallback, black.
+// Background, foreground, cursor, cursor text, selection, then ANSI 0–15.
 const fn builtin(
     [background, foreground, cursor, cursor_text, selection]: [u32; 5],
     palette: [u32; 16],
@@ -75,6 +75,13 @@ const CURSOR_DARK: Colors = builtin(
         0xfc6b83, 0x70b489, 0xf1b467, 0x87a6c4, 0xb48ead, 0x88c0d0, 0xffffff,
     ],
 );
+const TERRA_LIGHT: Colors = builtin(
+    [0xfbfaf8, 0x242528, 0x252629, 0xffffff, 0xd4e1e6],
+    [
+        0x242528, 0xb33140, 0x226b48, 0x865800, 0x2859a5, 0x8a3e85, 0x09696e, 0xe6e5e1, 0x6a6c70,
+        0xc13643, 0x267a51, 0x996306, 0x2b67be, 0x974491, 0x14777b, 0xffffff,
+    ],
+);
 const SOLARIZED: [u32; 16] = [
     0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36,
     0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
@@ -83,6 +90,7 @@ const SOLARIZED: [u32; 16] = [
 pub const BUILTINS: &[(&str, Colors)] = &[
     ("TTerm Dark", TTERM_DARK),
     ("Cursor Dark", CURSOR_DARK),
+    ("Terra Light", TERRA_LIGHT),
     (
         "Campbell",
         builtin(
