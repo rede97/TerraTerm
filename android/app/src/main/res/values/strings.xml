@@ -24,8 +24,9 @@
 
     <string name="add_host">Add host</string>
     <string name="edit_host">Edit host</string>
+    <string name="host_details">Host details</string>
     <string name="remove_host">Remove host</string>
-    <string name="remove_confirm">Remove %1$s (%2$s) and its local SSH key? Sessions and public keys on the host are not removed.</string>
+    <string name="remove_confirm">Remove %1$s (%2$s)? Sessions and public keys on the host are not removed.</string>
     <string name="alias">Alias (optional)</string>
     <string name="address">Hostname or IP address</string>
     <string name="port">SSH port</string>

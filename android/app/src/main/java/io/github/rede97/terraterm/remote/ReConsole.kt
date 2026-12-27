@@ -2,6 +2,7 @@
 package io.github.rede97.terraterm.remote
 
 import com.google.gson.JsonObject
+import io.github.rede97.terraterm.HostPlatform
 import io.github.rede97.terraterm.validDeviceName
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -36,10 +37,17 @@ internal class ReConsole(name: String) {
         return ReConsoleJson.installation(reply, key.fingerprint)
     }
 
-    fun watch(bridge: Bridge, onRows: (List<RemoteSession>) -> Unit, onPulse: () -> Unit) {
+    fun labels(bridge: Bridge) = ReConsoleJson.labels(request(bridge, "list").frame())
+
+    fun watch(
+        bridge: Bridge,
+        onRows: (List<RemoteSession>, HostPlatform?) -> Unit,
+        onPulse: () -> Unit,
+        platformHint: HostPlatform? = null,
+    ) {
         val input = request(bridge, "watch")
         ReConsoleJson.acknowledge(input.frame(64 * 1024))
-        val state = ReConsoleJson.Watch()
+        val state = ReConsoleJson.Watch(platformHint)
         while (true) {
             val event = input.frame()
             if (event.isEmpty()) {
@@ -47,7 +55,7 @@ internal class ReConsole(name: String) {
             } else {
                 val rows = state.apply(event)
                 onPulse()
-                onRows(rows)
+                onRows(rows, state.platform)
             }
         }
     }

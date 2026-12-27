@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rede97.terraterm.Authentication
@@ -33,13 +34,30 @@ internal class Connections(application: Application) : AndroidViewModel(applicat
     operator fun get(id: String) = active[id]
 
     fun open(host: Host) {
-        if (active.containsKey(host.id)) return
+        active[host.id]?.let {
+            if (it.stage != Stage.Failed) return
+            disconnect(host.id)
+        }
         val client = Connection(host, settings, terminals, viewModelScope, getApplication<Application>().contentResolver)
         active[host.id] = client
         client.start()
     }
 
     fun disconnect(id: String) { active.remove(id)?.close() }
+
+    fun edited(id: String) {
+        val client = active[id] ?: return
+        val saved = settings.hosts.find { it.id == id }
+        if (saved == null || !client.host.sameTarget(saved) || client.host.pin != saved.pin) disconnect(id)
+        else client.updateHost(saved)
+    }
+
+    fun resumeTerminal(client: Connection): Boolean {
+        val tab = terminals.current ?: return false
+        if (!tab.canReconnect(client.host)) return false
+        val row = client.sessions.find { it.target == tab.target } ?: return false
+        return client.attach(row)
+    }
 
     fun background() {
         // The system document picker also stops the activity, before a login has begun.
@@ -85,15 +103,21 @@ internal class Connection(
     internal val service = ReConsole(settings.deviceName)
     private var ssh: SshLink? = null
     internal val transport get() = ssh.takeIf { stage == Stage.Online }
+    private var labels by mutableStateOf<Map<SessionRef, SessionLabel>>(emptyMap())
+    private var labelJob: Job? = null
     private var catalogJob: Job? = null
     private var action: Job? = null
     private var recent: Job? = null
     private var upload: Job? = null
     private val pulse = AtomicLong()
 
+    fun updateHost(updated: Host) {
+        host = updated
+    }
+
     private fun persist(updated: Host) {
         settings.save(updated)
-        host = updated
+        updateHost(updated)
     }
 
     fun start() {
@@ -104,8 +128,8 @@ internal class Connection(
                 withContext(Dispatchers.IO) { transport.connect(null, null, null) }
                 throw RemoteError(Failure.Protocol) // A probe must stop at host verification.
             }
-        } else if (host.keyInstalled && host.authentication == Authentication.PrivateKey) {
-            login("", null, usePhoneKey = true)
+        } else if (host.authentication.storedKey) {
+            login("", null, host.authentication)
         }
     }
 
@@ -113,18 +137,19 @@ internal class Connection(
         if (stage != Stage.Verify || host.pin != null) return
         persist(host.copy(pin = presented))
         stage = Stage.Credentials
+        if (host.authentication.storedKey) login("", null, host.authentication)
     }
 
-    fun login(password: String, uri: Uri?, usePhoneKey: Boolean = false) {
+    fun login(password: String, uri: Uri?, method: Authentication) {
         if (stage != Stage.Credentials) return
         val pin = host.pin ?: return
         connect(Stage.Authenticating) { transport ->
             withContext(Dispatchers.IO) {
-                val key = uri?.let { privateKey(it) }
-                val secret = if (usePhoneKey) null else password.encodeToByteArray()
+                val key = if (method == Authentication.PrivateKey) uri?.let { privateKey(it) } else null
+                val secret = if (method.storedKey) null else password.encodeToByteArray()
                 try {
                     ensureActive()
-                    transport.connect(pin, secret, key, usePhoneKey)
+                    transport.connect(pin, secret, key, method)
                 } finally {
                     key?.fill(0)
                     secret?.fill(0)
@@ -132,19 +157,47 @@ internal class Connection(
             }
             stage = Stage.Checking
             pulse.set(SystemClock.elapsedRealtime())
+            labelJob = scope.launch { followLabels(transport) }
             withContext(Dispatchers.IO) {
                 transport.openBridge().use { bridge ->
-                    service.watch(bridge, onRows = { rows ->
+                    service.watch(bridge, onRows = { rows, platform ->
                         scope.launch {
                             if (ssh !== transport) return@launch
+                            if (platform != host.platform) persist(host.copy(platform = platform))
                             sessions = rows
                             stage = Stage.Online
                         }
-                    }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) })
+                    }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) }, platformHint = transport.platformHint)
                 }
             }
         }
     }
+
+    // One independent list RPC for new identities, not one per row or telemetry update.
+    // Its failure must not tear down the watch or a user's interactive channels.
+    private suspend fun followLabels(link: SshLink) {
+        snapshotFlow { sessions.mapNotNullTo(HashSet()) { it.target } }.collect { targets ->
+            labels = labels.filterKeys { it in targets }
+            if (labels.size == targets.size) return@collect
+            val fetched = try {
+                withContext(Dispatchers.IO) {
+                    link.openBridge().use { bridge ->
+                        val timeout = launch { delay(20_000); bridge.close() }
+                        try {
+                            service.labels(bridge)
+                        } finally {
+                            timeout.cancel()
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                return@collect
+            }
+            if (ssh === link) labels = fetched.filterKeys { it in targets }
+        }
+    }
+
+    fun label(row: RemoteSession) = row.label(labels)
 
     private fun privateKey(uri: Uri): ByteArray {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw RemoteError(Failure.BadPrivateKey)
@@ -183,18 +236,18 @@ internal class Connection(
         val current = catalog ?: return
         val link = transport ?: return
         history = null
-        terminals.open(this, profile.name) {
+        terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) {
             service.launch(link::openBridge, current, profile, directory)
         }
     }
 
     fun attach(row: RemoteSession): Boolean {
         if (stage != Stage.Online) return false
-        val target = SessionRef(row.name, row.pid ?: return false)
+        val target = row.target ?: return false
         val existing = terminals.find(host.id, target)
         if (existing != null) terminals.select(existing)
-        else if (sessions.any { it.name == row.name && it.pid == target.pid && it.status == "detached" }) {
-            terminals.open(this, row.title ?: row.name, target)
+        else if (sessions.any { it.target == target && it.status == "detached" }) {
+            terminals.open(this, label(row), target)
         } else return false
         return true
     }
@@ -213,15 +266,12 @@ internal class Connection(
         if (stage != Stage.Online || upload?.isActive == true) return
         installation = Installation.Sending
         installationFailure = null
-        val target = host
         upload = request({ installationFailure = it; installation = Installation.Failed }) { transport ->
-            val key = withContext(Dispatchers.IO) { LoginKeys.publicKey(target) }
-            // Keep the same key on an uncertain result; a manual retry is idempotent.
-            if (target.keyFingerprint == null) persist(target.copy(keyFingerprint = key.fingerprint))
             val added = withContext(Dispatchers.IO) {
+                val key = LoginKeys.devicePublicKey(create = true) ?: throw RemoteError(Failure.LocalKey)
                 transport.openBridge().use { service.installKey(it, key) }
             }
-            persist(host.copy(authentication = Authentication.PrivateKey, keyInstalled = true))
+            persist(host.copy(authentication = Authentication.DeviceKey))
             installation = if (added) Installation.Added else Installation.Existing
         }
     }
@@ -288,6 +338,8 @@ internal class Connection(
 
     fun close() {
         terminals.disconnected(host.id)
+        labelJob?.cancel()
+        labels = emptyMap()
         catalogJob?.cancel()
         action?.cancel()
         recent?.cancel()

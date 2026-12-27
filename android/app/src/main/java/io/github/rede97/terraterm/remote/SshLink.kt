@@ -8,7 +8,9 @@ import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.JSchSessionDisconnectException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
+import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
+import io.github.rede97.terraterm.HostPlatform
 import io.github.rede97.terraterm.validDeviceName
 import io.github.rede97.terraterm.validProgram
 import java.io.Closeable
@@ -19,6 +21,20 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicReference
 
 private const val CONNECT_MS = 10_000
+
+// Legacy managers don't identify their OS. Use only explicit SSH product/vendor
+// markers, never the host alias, username, home path or a generic OpenSSH version.
+internal fun sshPlatformHint(version: String): HostPlatform? {
+    if (!version.startsWith("SSH-2.0-")) return null
+    if (version.startsWith("SSH-2.0-OpenSSH_for_Windows_")) return HostPlatform.Windows
+    val vendor = version.substringAfter(' ', "").substringBefore(' ').substringBefore('-').lowercase()
+    return when (vendor) {
+        "windows" -> HostPlatform.Windows
+        "darwin", "macos" -> HostPlatform.MacOS
+        "linux" -> HostPlatform.Linux
+        else -> HostPlatform.linux(vendor).takeUnless { it == HostPlatform.Linux }
+    }
+}
 
 internal fun sshBridgeCommand(program: String, service: String): String {
     if (!validProgram(program) || !validDeviceName(service) || service.startsWith('-')) {
@@ -66,7 +82,12 @@ internal class SshLink(private val host: Host) : Closeable {
     private val transport = Transport()
     private val established = AtomicReference<Session>()
 
-    fun connect(expected: String?, password: ByteArray?, privateKey: ByteArray?, usePhoneKey: Boolean = false) {
+    val platformHint get() = established.get()?.serverVersion?.let(::sshPlatformHint)
+
+    fun connect(
+        expected: String?, password: ByteArray?, privateKey: ByteArray?,
+        method: Authentication = Authentication.Password,
+    ) {
         val client = JSch()
         val keys = SshHostKeys(client, expected)
         client.hostKeyRepository = keys
@@ -80,16 +101,17 @@ internal class SshLink(private val host: Host) : Closeable {
             session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384," +
                 "ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256")
             session.setConfig("enable_auth_none", "no")
-            session.setConfig("PreferredAuthentications", if (usePhoneKey || privateKey != null) "publickey" else "password")
+            session.setConfig("PreferredAuthentications", if (method == Authentication.Password) "password" else "publickey")
             session.serverAliveInterval = 15_000
             session.serverAliveCountMax = 3
             if (expected != null) {
                 keys.loadCredentials = {
                     if (transport.closed) throw RemoteError(Failure.Network)
-                    when {
-                        usePhoneKey -> client.addIdentity(LoginKeys.identity(host), null)
-                        privateKey != null -> client.loadIdentity(privateKey, password)
-                        else -> session.setPassword(password ?: throw RemoteError(Failure.Login))
+                    when (method) {
+                        Authentication.Password -> session.setPassword(password ?: throw RemoteError(Failure.Login))
+                        Authentication.DeviceKey -> client.addIdentity(LoginKeys.deviceIdentity(), null)
+                        Authentication.PrivateKey -> client.loadIdentity(privateKey ?: throw RemoteError(Failure.BadPrivateKey), password)
+                        Authentication.HostKey -> client.addIdentity(LoginKeys.identity(host), null)
                     }
                 }
             }

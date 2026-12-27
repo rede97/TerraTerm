@@ -58,11 +58,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TextStyle
+import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.ShellState
 import io.github.rede97.terraterm.remote.ShellTab
-import io.github.rede97.terraterm.remote.TerminalTabs
+import io.github.rede97.terraterm.remote.SessionLabel
 
 private class ExtraModifiers {
     var once by mutableIntStateOf(0)
@@ -97,7 +98,7 @@ private fun ShellTab.applyColors(colors: TerminalPalette) {
 }
 
 @Composable
-internal fun Terminal(connections: Connections, dashboard: () -> Unit) {
+internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashboard: () -> Unit) {
     val tabs = connections.terminals
     val tab = tabs.current
     val settings = connections.settings
@@ -136,7 +137,7 @@ internal fun Terminal(connections: Connections, dashboard: () -> Unit) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { SessionMenu(tabs, tab) }
+                Box(Modifier.weight(1f)) { SessionMenu(connections, tab) }
                 IconButton(enabled = active, onClick = {
                     val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
                     if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.let { requestPaste(it.toString()) }
@@ -161,8 +162,14 @@ internal fun Terminal(connections: Connections, dashboard: () -> Unit) {
                 if (tab.live && settings.extraKeys) ExtraKeys(view, modifiers, colors)
             }
             if (!tab.live) {
-                TextButton(onClick = dashboard, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.go_dashboard), color = Blue)
+                val host = settings.hosts.find(tab::canReconnect)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    if (host != null) TextButton(onClick = { reconnect(host) }) {
+                        Text(stringResource(R.string.retry), color = Blue)
+                    }
+                    TextButton(onClick = dashboard) {
+                        Text(stringResource(R.string.go_dashboard), color = Blue)
+                    }
                 }
             }
         }
@@ -196,8 +203,16 @@ internal fun Terminal(connections: Connections, dashboard: () -> Unit) {
     }
 }
 
+private fun Connections.label(tab: ShellTab): SessionLabel {
+    val client = get(tab.hostId)
+    val target = tab.target
+    val row = if (tab.live && target != null) client?.sessions?.firstOrNull { it.target == target } else null
+    return tab.label(if (row == null) null else client?.label(row))
+}
+
 @Composable
-private fun SessionMenu(tabs: TerminalTabs, tab: ShellTab) {
+private fun SessionMenu(connections: Connections, tab: ShellTab) {
+    val tabs = connections.terminals
     var show by remember { mutableStateOf(false) }
     val state = when (tab.state) {
         ShellState.WaitingForSize, ShellState.Opening -> R.string.terminal_opening
@@ -210,7 +225,8 @@ private fun SessionMenu(tabs: TerminalTabs, tab: ShellTab) {
     Row(Modifier.fillMaxWidth().clip(ControlShape).clickable(role = Role.Button) { show = true }
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("${tab.hostTitle} / ${tab.title}", style = MaterialTheme.typography.bodyMedium,
+            val title = connections.label(tab).heading ?: stringResource(R.string.terminal)
+            Text("${tab.hostTitle} / $title", style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(stringResource(state) + if (tab.live) " · ${tab.cols}×${tab.rows}" else "",
                 style = MaterialTheme.typography.labelSmall, color = when {
@@ -225,8 +241,7 @@ private fun SessionMenu(tabs: TerminalTabs, tab: ShellTab) {
         tabs.tabs.forEach { item ->
             DropdownMenuItem(text = {
                 Column {
-                    Text("${item.hostTitle} / ${item.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(item.target?.name.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                    SessionText(connections.label(item), item.hostTitle)
                 }
             }, trailingIcon = { if (item === tab) Icon(Glyph.Check, null, Modifier.size(16.dp), Blue) },
                 onClick = { show = false; tabs.select(item) })

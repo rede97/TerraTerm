@@ -23,8 +23,9 @@
 
     <string name="add_host">添加主机</string>
     <string name="edit_host">编辑主机</string>
+    <string name="host_details">主机详情</string>
     <string name="remove_host">移除主机</string>
-    <string name="remove_confirm">移除 %1$s（%2$s）以及本机的 SSH 密钥？不会结束会话，也不会移除主机上的公钥。</string>
+    <string name="remove_confirm">移除 %1$s（%2$s）？不会结束会话，也不会移除主机上的公钥。</string>
     <string name="alias">别名（可选）</string>
     <string name="address">主机名或 IP 地址</string>
     <string name="port">SSH 端口</string>

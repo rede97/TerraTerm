@@ -1,0 +1,13 @@
+<resources>
+    <string name="device_keys_title">本机 SSH 密钥</string>
+    <string name="device_keys_summary">生成本机密钥，复制 OpenSSH 公钥</string>
+    <string name="device_keys_missing">尚未生成本机 SSH 密钥</string>
+    <string name="device_keys_generate">生成本机 SSH 密钥</string>
+    <string name="device_keys_fingerprint">本机公钥指纹 · ECDSA P-256</string>
+    <string name="device_keys_copy">复制 OpenSSH 公钥</string>
+    <string name="device_keys_copied">已复制公钥</string>
+    <string name="device_keys_copy_error">无法复制公钥</string>
+    <string name="device_keys_error">Android Keystore 无法读取或生成本机 SSH 密钥。</string>
+    <string name="device_keys_retry">重新检查</string>
+    <string name="device_keys_help">登录前，将复制的公钥作为单独一行追加到远端账户的 ~/.ssh/authorized_keys 文件中。多台主机可共用此公钥。私钥保留在本机 Android Keystore 中，不会被复制。</string>
+</resources>

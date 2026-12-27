@@ -10,6 +10,7 @@ import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import io.github.rede97.terraterm.Host
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,13 +36,13 @@ internal class TerminalTabs(private val scope: CoroutineScope) {
         if (tab in tabs) current = tab
     }
 
-    fun open(client: Connection, title: String, target: SessionRef? = null, launch: (() -> SessionRef)? = null) {
+    fun open(client: Connection, label: SessionLabel, target: SessionRef? = null, launch: (() -> SessionRef)? = null) {
         val transport = client.transport ?: return
         if (target != null) {
             find(client.host.id, target)?.let { select(it); return }
             tabs.removeAll { it.hostId == client.host.id && it.target == target && !it.live }
         }
-        val tab = ShellTab(scope, client.host.id, client.host.title, title, client.service, transport, target, launch)
+        val tab = ShellTab(scope, client.host, label, client.service, transport, target, launch)
         tabs.add(tab)
         current = tab
     }
@@ -66,18 +67,36 @@ internal enum class ShellState { WaitingForSize, Opening, Attached, Ended, Disco
 /** A single input seat. No replay on errors, backgrounding or a replacement session with the same name. */
 internal class ShellTab(
     private val scope: CoroutineScope,
-    val hostId: String,
-    val hostTitle: String,
-    initialTitle: String,
+    private val host: Host,
+    private val initial: SessionLabel,
     private val service: ReConsole,
     private val transport: SshLink,
     target: SessionRef?,
     private var launchShell: (() -> SessionRef)?,
 ) : TerminalOutput() {
+    val hostId get() = host.id
+    val hostTitle get() = host.title
+
+    fun canReconnect(saved: Host) = state == ShellState.Disconnected && target != null &&
+        saved.id == host.id && saved.sameTarget(host) && saved.pin == host.pin
+
     var target by mutableStateOf(target)
         private set
-    var title by mutableStateOf(initialTitle)
-        private set
+    private val launchedHere = launchShell != null
+    private var terminalTitle by mutableStateOf<String?>(null)
+    private var terminalDirectory by mutableStateOf<String?>(null)
+    private val directories = TerminalDirectory { terminalDirectory = it }
+
+    fun label(remote: SessionLabel?): SessionLabel {
+        val base = remote ?: initial
+        val profile = if (launchedHere) initial.profile else base.profile ?: initial.profile
+        // A shell need not repeat OSC 7 after cd. Prefer the host's sampled live path.
+        val current = base.directory.takeUnless { base.launchDirectory } ?: terminalDirectory
+        val directory = current ?: base.directory ?: initial.directory.takeIf { initial.launchDirectory }
+        return SessionLabel(terminalTitle ?: base.title, profile, directory,
+            launchDirectory = current == null && directory != null)
+    }
+
     var state by mutableStateOf(ShellState.WaitingForSize)
         private set
     val live get() = state == ShellState.WaitingForSize || state == ShellState.Opening || state == ShellState.Attached
@@ -160,6 +179,7 @@ internal class ShellTab(
                                     val count = input.read(bytes)
                                     if (count < 0) break
                                     withContext(Dispatchers.Main.immediate) {
+                                        directories.accept(bytes, count)
                                         emulator.append(bytes, count)
                                         onScreenChanged?.invoke()
                                     }
@@ -201,8 +221,7 @@ internal class ShellTab(
     }
 
     override fun titleChanged(oldTitle: String?, newTitle: String?) {
-        val value = newTitle?.take(128)?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
-        if (!value.isNullOrBlank()) title = value
+        terminalTitle = ReConsoleJson.windowTitle(newTitle)
     }
 
     // OSC clipboard operations are not user actions. Never read or write the Android clipboard here.

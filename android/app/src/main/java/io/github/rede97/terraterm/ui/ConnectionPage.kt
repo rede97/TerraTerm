@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
@@ -37,10 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.rede97.terraterm.Authentication
+import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Failure
-import io.github.rede97.terraterm.remote.Installation
 import io.github.rede97.terraterm.remote.Stage
 
 @Composable
@@ -53,9 +53,9 @@ internal fun ConnectionPage(client: Connection, back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         Header(host.title, back)
-        key(client.stage) {
+        key(client, client.stage) {
             Groups {
-                Group { Item(Glyph.Computer, host.destination, stringResource(R.string.service_value, host.service)) }
+                Group { HostItem(host, host.destination, stringResource(R.string.service_value, host.service)) }
                 when (client.stage) {
                     Stage.Verify -> {
                         Group { Fingerprint(stringResource(R.string.ssh_fingerprint), client.presented) }
@@ -123,83 +123,90 @@ internal fun FailureText(failure: Failure) {
     }))
 }
 
+internal val Authentication.label: Int get() = when (this) {
+    Authentication.Password -> R.string.password
+    Authentication.DeviceKey -> R.string.auth_device_key
+    Authentication.PrivateKey -> R.string.private_key
+    Authentication.HostKey -> R.string.auth_host_key
+}
+
+private val keySources = listOf(Authentication.DeviceKey, Authentication.PrivateKey)
+private val keySourcesWithHost = keySources + Authentication.HostKey
+
 @Composable
-internal fun AuthSelector(auth: Authentication, select: (Authentication) -> Unit) {
-    SlidingBar(listOf(stringResource(R.string.password), stringResource(R.string.private_key)),
-        auth.ordinal, { select(Authentication.entries[it]) })
+internal fun AuthSelector(host: Host, auth: Authentication, select: (Authentication) -> Unit) {
+    Column {
+        Hint(stringResource(R.string.auth_method))
+        val password = auth == Authentication.Password
+        SlidingBar(listOf(stringResource(R.string.password), stringResource(R.string.auth_key)),
+            if (password) 0 else 1, {
+                if (it == 0) select(Authentication.Password)
+                else if (password) select(Authentication.DeviceKey)
+            })
+        if (!password) {
+            val sources = if (host.keyInstalled && host.keyFingerprint != null) keySourcesWithHost else keySources
+            Hint(stringResource(R.string.auth_key_source))
+            SlidingBar(sources.map { stringResource(it.label) }, sources.indexOf(auth), { select(sources[it]) })
+        }
+    }
+    if (auth == Authentication.DeviceKey) DeviceKeyPanel()
 }
 
 @Composable
 private fun Login(client: Connection) {
-    var auth by remember { mutableStateOf(client.host.authentication) }
-    val keyAuth = auth == Authentication.PrivateKey
-    var password by remember { mutableStateOf("") }
-    var privateKey by remember { mutableStateOf<Uri?>(null) }
-    var missing by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        privateKey = uri
-        missing = false
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { password = "" }
-    Group { Fingerprint(stringResource(R.string.ssh_fingerprint), requireNotNull(client.host.pin)) }
-    AuthSelector(auth) {
-        if (auth != it) {
-            auth = it
-            password = ""
-            privateKey = null
-            missing = false
-        }
-    }
-    val phoneKey = keyAuth && privateKey == null && client.host.keyInstalled
-    Group {
-        if (phoneKey) Fingerprint(stringResource(R.string.phone_key), requireNotNull(client.host.keyFingerprint))
-        if (keyAuth) Item(Glyph.Link, stringResource(if (privateKey == null) R.string.select_key else R.string.replace_key),
-            onClick = { picker.launch("*/*") })
-        if (!phoneKey) OutlinedTextField(
-            password, { password = it; missing = false }, Modifier.fillMaxWidth().padding(16.dp),
-            shape = ControlShape, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            label = { Text(stringResource(if (keyAuth) R.string.passphrase else R.string.ssh_password),
-                style = MaterialTheme.typography.bodyMedium) },
-        )
-    }
-    if (missing) Warning(stringResource(if (keyAuth) R.string.select_key else R.string.enter_password))
+    val host = client.host
+    var auth by rememberSaveable { mutableStateOf(host.authentication) }
+    Group { Fingerprint(stringResource(R.string.ssh_fingerprint), requireNotNull(host.pin)) }
     client.failure?.let { FailureText(it) }
-    Hint(stringResource(if (phoneKey) R.string.phone_key_help else R.string.no_save))
-    PrimaryAction(stringResource(R.string.sign_in)) {
-        missing = if (keyAuth) !phoneKey && privateKey == null else password.isEmpty()
-        if (!missing) {
-            client.login(password, privateKey, phoneKey)
-            password = ""
-            privateKey = null
+    AuthSelector(host, auth) { auth = it }
+    // Discard the entire input state, including the picker and IME session, on a method change.
+    key(auth) {
+        when (auth) {
+            Authentication.Password, Authentication.PrivateKey -> LoginFields(client, auth)
+            Authentication.DeviceKey, Authentication.HostKey -> {
+                if (auth == Authentication.HostKey) {
+                    Group { Fingerprint(stringResource(R.string.phone_key), requireNotNull(host.keyFingerprint)) }
+                    Hint(stringResource(R.string.phone_key_help))
+                }
+                PrimaryAction(stringResource(R.string.sign_in)) { client.login("", null, auth) }
+            }
         }
     }
 }
 
 @Composable
-internal fun InstallKey(client: Connection) {
-    val host = client.host
-    var confirm by remember(client) { mutableStateOf(false) }
-    when (client.installation) {
-        Installation.Sending -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Blue)
-        Installation.Added -> Hint(stringResource(R.string.key_added))
-        Installation.Existing -> Hint(stringResource(R.string.key_present))
-        Installation.Failed, Installation.Idle -> {
-            client.installationFailure?.let { FailureText(it) }
-            TextButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(if (host.keyInstalled) R.string.reinstall_key else R.string.install_key), color = Blue)
+private fun LoginFields(client: Connection, auth: Authentication) {
+    val file = auth == Authentication.PrivateKey
+    var password by remember { mutableStateOf("") }
+    var privateKey by remember { mutableStateOf<Uri?>(null) }
+    var missing by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { password = "" }
+    Group {
+        if (file) {
+            val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                privateKey = uri
+                password = ""
+                missing = false
             }
+            Item(Glyph.Link, stringResource(if (privateKey == null) R.string.select_key else R.string.replace_key),
+                onClick = { picker.launch("*/*") })
+        }
+        OutlinedTextField(
+            password, { password = it; missing = false }, Modifier.fillMaxWidth().padding(16.dp),
+            shape = ControlShape, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            label = { Text(stringResource(if (file) R.string.passphrase else R.string.ssh_password),
+                style = MaterialTheme.typography.bodyMedium) },
+        )
+    }
+    if (missing) Warning(stringResource(if (file) R.string.select_key else R.string.enter_password))
+    Hint(stringResource(R.string.no_save))
+    PrimaryAction(stringResource(R.string.sign_in)) {
+        missing = if (file) privateKey == null else password.isEmpty()
+        if (!missing) {
+            client.login(password, privateKey, auth)
+            password = ""
+            privateKey = null
         }
     }
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text(stringResource(R.string.install_key)) },
-        text = { Text(stringResource(R.string.install_key_detail, host.destination)) },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
-        confirmButton = {
-            TextButton(onClick = { confirm = false; client.installPublicKey() }) {
-                Text(stringResource(R.string.install))
-            }
-        },
-    )
 }

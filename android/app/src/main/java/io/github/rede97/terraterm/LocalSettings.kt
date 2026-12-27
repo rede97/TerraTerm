@@ -66,9 +66,11 @@ internal class LocalSettings(context: Context) {
             with(array.getJSONObject(index)) {
                 Host(getString("id"), getString("alias"), getString("address"), getInt("port"),
                     getString("user"), getString("service"),
-                    Authentication.valueOf(optString("authentication", Authentication.Password.name)),
+                    Authentication.restore(optString("authMethod").ifEmpty { null },
+                        optString("authentication", Authentication.Password.name), optBoolean("keyInstalled")),
                     optString("pin").ifEmpty { null }, optString("program", "reconsole"),
-                    optString("keyFingerprint").ifEmpty { null }, optBoolean("keyInstalled"))
+                    optString("keyFingerprint").ifEmpty { null }, optBoolean("keyInstalled"),
+                    HostPlatform.parse(optString("platform")))
             }
         }
     }
@@ -87,8 +89,9 @@ internal class LocalSettings(context: Context) {
             array.put(JSONObject().put("id", host.id).put("alias", host.alias)
                 .put("address", host.address).put("port", host.port)
                 .put("user", host.user).put("service", host.service).put("program", host.program)
-                .put("authentication", host.authentication.name).put("pin", host.pin)
-                .put("keyFingerprint", host.keyFingerprint).put("keyInstalled", host.keyInstalled))
+                .put("authMethod", host.authentication.name).put("pin", host.pin)
+                .put("keyFingerprint", host.keyFingerprint).put("keyInstalled", host.keyInstalled)
+                .put("platform", host.platform?.name))
         }
         prefs.edit { putString("hosts", array.toString()) }
         hosts = updated

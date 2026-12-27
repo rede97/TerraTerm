@@ -2,6 +2,7 @@
 package io.github.rede97.terraterm.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -25,7 +26,34 @@ internal object Glyph {
     val Back = outline("Back", "M15 4L7 12L15 20")
     val Next = outline("Next", "M9 5L16 12L9 19")
     val Computer = outline("Computer", "M4.5 3.5H19.5Q22 3.5 22 6V14Q22 16.5 19.5 16.5H4.5Q2 16.5 2 14V6Q2 3.5 4.5 3.5ZM12 16.5V20.5M7.5 20.5H16.5")
+
+    private fun silhouette(name: String, commands: String) = ImageVector.Builder(
+        name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
+    ).addPath(
+        pathData = PathParser().parsePathString(commands).toNodes(),
+        fill = SolidColor(Color.Black), pathFillType = PathFillType.EvenOdd,
+    ).build()
+
+    val Linux = silhouette("Linux",
+        "M12 0.7C8.3 0.7 7 3.5 7 6.6C7 9.9 3.1 12.3 3.1 16.4L1.3 17.6L1.9 19.3L1.5 21.2" +
+        "Q4.8 21.5 7.3 23.1Q9 23.8 10 21.9Q12 22.5 14 21.9Q15 23.8 16.7 23.1" +
+        "Q19.2 21.5 22.5 21.2L22.1 19.3L22.7 17.6L20.9 16.4C20.9 12.3 17 9.9 17 6.6C17 3.5 15.7 0.7 12 0.7Z" +
+        "M8.5 6.1C8.5 3.1 11.5 3.1 11.5 6.1L10.7 6.4Q10.4 4.4 9.8 6.7L9 7Q8.5 6.9 8.5 6.1Z" +
+        "M15.5 6.1C15.5 3.1 12.5 3.1 12.5 6.1L13.3 6.4Q13.6 4.4 14.2 6.7L15 7Q15.5 6.9 15.5 6.1Z" +
+        "M9.2 8Q12 6 14.8 8Q12 11.1 9.2 8Z" +
+        "M9 9.4Q12 12.5 15 9.4Q18.7 14.1 17.4 16.9Q15 16.5 14.1 20.1Q12 21.2 9.9 20.1Q9 16.5 6.6 16.9Q5.3 14.1 9 9.4Z" +
+        "M3.2 18.6L5.8 17.6L8.3 21.4L3.5 20ZM20.8 18.6L18.2 17.6L15.7 21.4L20.5 20Z")
+    val Alpine = silhouette("Alpine", "M6.2 2H17.8L23.5 12L17.8 22H6.2L0.5 12ZM3 15L9.8 6.5L12 9L14.2 6.5L21 15H18.2L14.2 10L13.4 11L16.6 15H13.8L9.8 10L5.8 15Z")
+    val Folder = outline("Folder", "M2 7V5Q2 3.5 3.5 3.5H9L11.5 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18ZM2 9H22")
+    val Windows = silhouette("Windows", "M2 2H11.2V11.2H2ZM12.8 2H22V11.2H12.8ZM2 12.8H11.2V22H2ZM12.8 12.8H22V22H12.8Z")
+    val MacOS = silhouette("macOS",
+        "M16.9 0.7C17 3.3 14.5 6.1 11.9 6C11.8 3.6 14.1 1.1 16.9 0.7Z" +
+        "M12 7.4C10.6 7.4 9.6 6.3 7.8 6.3C4.6 6.3 2.6 9.4 2.6 12.7C2.6 16.4 5.9 23 8.5 23" +
+        "C9.9 23 10.5 22.1 12.2 22.1C14 22.1 14.6 23 16.1 23Q19 23 21.3 17.2" +
+        "C17.1 15.4 16.8 10.2 20.5 8.3Q18.9 6.2 16.1 6.2C14.5 6.2 13 7.4 12 7.4Z")
+
     val Phone = outline("Phone", "M8 2H16Q18.5 2 18.5 4.5V19.5Q18.5 22 16 22H8Q5.5 22 5.5 19.5V4.5Q5.5 2 8 2ZM10.5 18.5H13.5")
+    val Key = outline("Key", "M8.5 11.5A6.8 6.8 0 1 1 12.5 15.5L11 17H8V20H5L4 21H2V18ZM16 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0")
     val Link = outline("Link", "M9 9L13 5A4.25 4.25 0 0 1 19 11L16 14M15 15L11 19A4.25 4.25 0 0 1 5 13L8 10M9 15L15 9")
     val Theme = outline("Theme", "M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5ZM12 3V21M15 6V18M18 9V15")
     val Info = outline("Info", "M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5ZM11 11H12V16H13M12 7.5V8")

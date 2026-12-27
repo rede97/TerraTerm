@@ -116,7 +116,7 @@ private fun TerminalPreview(settings: LocalSettings, colors: TerminalPalette) {
 
 @Composable
 internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Unit) {
-    val sizes = remember { listOf(12, 14, 16, 18) }
+    val sizes = remember { listOf(10, 12, 14, 16, 18) }
     val colors = terminalPalette(settings.colorScheme)
     val scheme = if (settings.colorScheme.isEmpty()) stringResource(R.string.follow_appearance) + " · " + colors.name
         else colors.name

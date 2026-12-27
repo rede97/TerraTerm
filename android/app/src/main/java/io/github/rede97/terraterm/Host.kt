@@ -43,7 +43,39 @@ internal fun validProgram(program: String): Boolean {
     return parts.all { programComponent.matches(it) && !it.endsWith('.') }
 }
 
-internal enum class Authentication { Password, PrivateKey }
+internal enum class Authentication {
+    Password, DeviceKey, PrivateKey, HostKey;
+
+    val storedKey get() = this == DeviceKey || this == HostKey
+
+    companion object {
+        // Older builds used PrivateKey for both an imported file and a dedicated Keystore alias.
+        fun restore(method: String?, legacy: String, installed: Boolean): Authentication = when {
+            method != null -> valueOf(method)
+            legacy == PrivateKey.name && installed -> HostKey
+            else -> valueOf(legacy)
+        }
+    }
+}
+
+internal enum class HostPlatform(val label: String, val distro: String? = null) {
+    Linux("Linux"), Windows("Windows"), MacOS("macOS"),
+    Ubuntu("Ubuntu", "ubuntu"), Debian("Debian", "debian"), Fedora("Fedora", "fedora"),
+    Arch("Arch Linux", "arch"), RedHat("Red Hat Enterprise Linux", "rhel"), CentOS("CentOS", "centos"),
+    Rocky("Rocky Linux", "rocky"), AlmaLinux("AlmaLinux", "almalinux"), Alpine("Alpine Linux", "alpine"),
+    OpenSUSE("openSUSE", "opensuse"), Mint("Linux Mint", "linuxmint"), Manjaro("Manjaro", "manjaro"),
+    Kali("Kali Linux", "kali"), Gentoo("Gentoo", "gentoo"), NixOS("NixOS", "nixos"),
+    RaspberryPi("Raspberry Pi OS", "raspbian"), Artix("Artix Linux", "artix");
+
+    companion object {
+        fun parse(value: String) = entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+
+        fun linux(id: String): HostPlatform = when (id) {
+            "opensuse-tumbleweed", "opensuse-leap", "opensuse-slowroll" -> OpenSUSE
+            else -> entries.firstOrNull { it.distro == id } ?: Linux
+        }
+    }
+}
 
 /** The pin identifies the server. The optional key fingerprint identifies this phone's SSH key. */
 internal data class Host(
@@ -58,6 +90,7 @@ internal data class Host(
     val program: String = "reconsole",
     val keyFingerprint: String? = null,
     val keyInstalled: Boolean = false,
+    val platform: HostPlatform? = null,
 ) {
     val title get() = alias.ifEmpty { address }
     val destination: String get() = if (':' in address) "$user@[$address]:$port" else "$user@$address:$port"
@@ -67,10 +100,17 @@ internal data class Host(
 
     fun sameTarget(other: Host) = sameService(other) && program == other.program
 
+    fun withoutHostKey() = copy(
+        authentication = if (authentication == Authentication.HostKey) Authentication.Password else authentication,
+        keyFingerprint = null, keyInstalled = false,
+    )
+
+    fun forgetServer() = withoutHostKey().copy(pin = null, platform = null)
+
     fun edited(original: Host): Host = if (id == original.id && sameTarget(original)) {
         copy(address = original.address, service = original.service, pin = original.pin,
-            keyFingerprint = original.keyFingerprint, keyInstalled = original.keyInstalled)
-    } else copy(pin = null, keyFingerprint = null, keyInstalled = false)
+            keyFingerprint = original.keyFingerprint, keyInstalled = original.keyInstalled, platform = original.platform)
+    } else forgetServer()
 
     enum class Problem { Address, Port, User, Service, Program, Duplicate }
 

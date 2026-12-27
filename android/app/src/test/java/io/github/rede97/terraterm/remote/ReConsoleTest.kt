@@ -3,6 +3,7 @@ package io.github.rede97.terraterm.remote
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import io.github.rede97.terraterm.HostPlatform
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -143,7 +144,7 @@ class ReConsoleTest {
             baseline, """{"error":"service stopped"}""")
         var pulses = 0
         val snapshots = mutableListOf<List<RemoteSession>>()
-        fails(Failure.Service) { service.watch(channel, { snapshots.add(it) }, { pulses++ }) }
+        fails(Failure.Service) { service.watch(channel, { rows, _ -> snapshots.add(rows) }, { pulses++ }) }
         assertEquals(6, pulses)
         assertEquals(listOf(
             listOf(RemoteSession("job", "attached", "ab cd", 4294967295L), RemoteSession("old", "unavailable", null, null)),
@@ -154,8 +155,67 @@ class ReConsoleTest {
         assertEquals(setOf("op", "client"), channel.request("watch").keySet())
     }
 
+    @Test fun onlyValidBaselinesIdentifyTheRemoteSystemEvenWithNoSessions() {
+        fun initial(os: String) = """{"platform":"$os","event":"initial","sessions":[],"removed":[]}"""
+        val channel = Channel(ack, initial("linux"),
+            """{"event":"change","platform":"windows","sessions":[{"name":"job","status":"exited"}],"removed":[]}""",
+            initial("windows"), baseline, initial("macos"), initial("other"),
+            """{"event":"initial","platform":null,"client":{"platform":"android"},"sessions":[],"removed":[]}""",
+            """{"event":"initial","platform":"windows","sessions":[]}""")
+        val systems = mutableListOf<HostPlatform?>()
+        fails(Failure.Protocol) { service.watch(channel, { _, platform -> systems.add(platform) }, {}) }
+        assertEquals(listOf(HostPlatform.Linux, HostPlatform.Linux, HostPlatform.Windows, null,
+            HostPlatform.MacOS, null, null), systems)
+    }
+
+    @Test fun aLegacyBannerCannotOverrideTheManagerOrMisidentifyAnUnknownDistribution() {
+        fun event(fields: String) = """{"event":"initial","sessions":[],"removed":[],$fields}"""
+        val state = ReConsoleJson.Watch(HostPlatform.Ubuntu)
+        state.apply(baseline.encodeToByteArray())
+        assertEquals(HostPlatform.Ubuntu, state.platform)
+        for ((fields, expected) in listOf(
+            """"platform":"windows"""" to HostPlatform.Windows,
+            """"distro":"arch","platform":"linux"""" to HostPlatform.Arch,
+            """"platform":"linux","distro":"opensuse-leap"""" to HostPlatform.OpenSUSE,
+            """"platform":"linux","distro":"unrecognized"""" to HostPlatform.Linux,
+            """"platform":"macos","distro":"ubuntu"""" to HostPlatform.MacOS,
+            """"platform":"other"""" to null,
+        )) {
+            state.apply(event(fields).encodeToByteArray())
+            assertEquals(expected, state.platform)
+        }
+    }
+
+    @Test fun labelsFollowTheLiveProcessNotItsIdentifierOrArguments() {
+        val channel = Channel("""{"ok":[
+            {"name":"run-abc","command":["/usr/bin/bash","--secret"],"cwd":"/start","host":{"pid":17,"profile":"Work","title":"stale"}},
+            {"name":"job","command":["C:\\Tools\\pwsh.exe","token"],"cwd":"D:\\a\u001bpath","host":{"pid":21}},
+            {"name":"gone","status":"exited","command":["/bin/sh"]}]}""")
+        val labels = service.labels(channel)
+        assertEquals(2, labels.size)
+        val state = ReConsoleJson.Watch()
+        fun update(event: String, pid: Int, extra: String = ""): SessionLabel {
+            val frame = """{"event":"$event","removed":[],"sessions":[
+                {"name":"run-abc","status":"attached","host":{"pid":$pid$extra}}]}"""
+            return state.apply(frame.encodeToByteArray()).single().label(labels)
+        }
+        val live = update("initial", 17, ""","title":"editor","cwd":"/project"""")
+        assertEquals(SessionLabel("editor", "Work", "/project"), live)
+        assertEquals("Work", live.subtitleProfile)
+        val cleared = update("change", 17)
+        assertEquals("Work", cleared.heading)
+        assertNull(cleared.subtitleProfile)
+        assertEquals("/start", cleared.directory)
+        assertTrue(cleared.launchDirectory)
+        assertEquals(SessionLabel(), update("change", 18))
+        val windows = RemoteSession("job", "attached", null, 21).label(labels)
+        assertEquals(SessionLabel(profile = "pwsh.exe", directory = "D:\\a path", launchDirectory = true), windows)
+        assertNull(ReConsoleJson.windowTitle("""C:\Tools\OpenConsole.exe"""))
+        assertEquals("OpenConsole.exe", ReConsoleJson.windowTitle("OpenConsole.exe"))
+    }
+
     private fun watchWithoutUpdates(channel: Channel) = service.watch(channel,
-        { error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
+        { _, _ -> error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
 
     @Test fun watchRejectsIncompleteOrAmbiguousFramesWithoutPublishing() {
         for (bad in listOf("""{"ok":"true"}""", """{"ok":false}""", """{"ok":true,"ok":true}""",
@@ -183,7 +243,7 @@ class ReConsoleTest {
         var pulses = 0
         val snapshots = mutableListOf<List<RemoteSession>>()
         fails(Failure.Protocol) {
-            service.watch(Channel(ack, initial, delta), { snapshots.add(it) }, { pulses++ })
+            service.watch(Channel(ack, initial, delta), { rows, _ -> snapshots.add(rows) }, { pulses++ })
         }
         assertEquals(listOf(listOf(RemoteSession("old", "exited", null, null))), snapshots)
         assertEquals(1, pulses)

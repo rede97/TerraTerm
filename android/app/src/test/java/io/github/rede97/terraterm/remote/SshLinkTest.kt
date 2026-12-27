@@ -3,8 +3,10 @@ package io.github.rede97.terraterm.remote
 
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
+import io.github.rede97.terraterm.HostPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -31,6 +33,15 @@ class SshLinkTest {
         repeat(2) { assertEquals(HostKeyRepository.OK, keys.check("example.org", blob)) }
         assertEquals(HostKeyRepository.CHANGED, keys.check("example.org", byteArrayOf(0, 1, 2)))
         assertEquals(1, loads)
+    }
+
+    @Test fun legacyHostHintsRequireAnExplicitSshProductOrVendor() {
+        assertEquals(HostPlatform.Ubuntu, sshPlatformHint("SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.13"))
+        assertEquals(HostPlatform.Debian, sshPlatformHint("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u5"))
+        assertEquals(HostPlatform.Windows, sshPlatformHint("SSH-2.0-OpenSSH_for_Windows_9.5"))
+        assertEquals(HostPlatform.MacOS, sshPlatformHint("SSH-2.0-OpenSSH_9.9 Darwin"))
+        assertNull(sshPlatformHint("SSH-2.0-OpenSSH_9.9"))
+        assertNull(sshPlatformHint("SSH-2.0-OpenSSH_9.9 NotUbuntu"))
     }
 
     @Test fun nonInteractiveSshAcceptsOnlyAReConsoleExecutableNotAShellFragment() {

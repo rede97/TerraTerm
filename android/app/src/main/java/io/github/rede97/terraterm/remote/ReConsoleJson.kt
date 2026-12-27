@@ -4,6 +4,7 @@ package io.github.rede97.terraterm.remote
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
+import io.github.rede97.terraterm.HostPlatform
 import io.github.rede97.terraterm.validDeviceName
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -248,12 +249,81 @@ internal object ReConsoleJson {
         SessionRef(session.name, session.pid ?: throw RemoteError(Failure.Service))
     }
 
-    class Watch {
+    private fun JsonReader.readPid(): Long {
+        if (peek() != JsonToken.NUMBER) invalid()
+        return nextString().toLongOrNull()?.takeIf { it in 1..0xffff_ffffL } ?: invalid()
+    }
+
+    private fun JsonReader.hint(limit: Int): String? {
+        if (peek() == JsonToken.NULL) {
+            nextNull()
+            return null
+        }
+        return text().display(limit).trim().ifEmpty { null }
+    }
+
+    // A Windows console initially reports its host executable until the shell sets a real title.
+    fun windowTitle(value: String?): String? {
+        val title = value?.display(512)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return title.takeUnless {
+            (drive.containsMatchIn(it) || it.startsWith("\\\\")) &&
+                it.substringAfterLast('\\').substringAfterLast('/').equals("OpenConsole.exe", ignoreCase = true)
+        }
+    }
+
+    /** Only retain launch labels. Never cache command arguments or a stale window title from list. */
+    fun labels(bytes: ByteArray): Map<SessionRef, SessionLabel> = reply(bytes) {
+        val entries = mutableMapOf<SessionRef, SessionLabel>()
+        beginArray()
+        var count = 0
+        while (hasNext()) {
+            if (++count > MAX_SESSIONS) invalid()
+            var name: String? = null
+            var pid: Long? = null
+            var profile: String? = null
+            var program: String? = null
+            var directory: String? = null
+            fields {
+                when (it) {
+                    "name" -> name = identifier()
+                    "cwd" -> directory = hint(4096)
+                    "command" -> {
+                        beginArray()
+                        if (hasNext()) {
+                            program = text().substringAfterLast('/').substringAfterLast('\\')
+                                .display(128).trim().ifEmpty { null }
+                        }
+                        while (hasNext()) skipValue()
+                        endArray()
+                    }
+                    "host" -> if (peek() == JsonToken.NULL) nextNull() else fields { key ->
+                        when (key) {
+                            "pid" -> pid = readPid()
+                            "profile" -> profile = hint(128)
+                            else -> skipValue()
+                        }
+                    }
+                    else -> skipValue()
+                }
+            }
+            val target = SessionRef(name ?: invalid(), pid ?: continue)
+            val label = SessionLabel(profile = profile ?: program, directory = directory, launchDirectory = directory != null)
+            if (entries.put(target, label) != null) invalid()
+        }
+        endArray()
+        entries
+    }
+
+    class Watch(private val platformHint: HostPlatform? = null) {
         private val rows = sortedMapOf<String, RemoteSession>()
         private var initialized = false
+        var platform: HostPlatform? = null
+            private set
 
         fun apply(bytes: ByteArray): List<RemoteSession> {
             var event: String? = null
+            var reportedPlatform = platformHint
+            var distro: String? = null
             var removed: List<String>? = null
             var sessions: List<RemoteSession>? = null
             decode(bytes) {
@@ -261,6 +331,13 @@ internal object ReConsoleJson {
                     when (it) {
                         "error" -> throw RemoteError(Failure.Service)
                         "event" -> event = text()
+                        "platform" -> reportedPlatform = if (peek() == JsonToken.STRING) {
+                            HostPlatform.parse(text())
+                        } else {
+                            skipValue()
+                            null
+                        }
+                        "distro" -> if (peek() == JsonToken.STRING) distro = text() else skipValue()
                         "removed" -> removed = array(MAX_SESSIONS) { identifier() }
                         "sessions" -> sessions = array(MAX_SESSIONS) { row() }
                         else -> skipValue()
@@ -288,6 +365,12 @@ internal object ReConsoleJson {
                 rows[row.name] = row
                 if (rows.size > MAX_SESSIONS) invalid()
             }
+            if (event == "initial") {
+                platform = if (reportedPlatform == HostPlatform.Linux) {
+                    distro?.let(HostPlatform::linux)
+                        ?: platformHint?.takeIf { it.distro != null } ?: HostPlatform.Linux
+                } else reportedPlatform
+            }
             initialized = true
             return rows.values.toList()
         }
@@ -298,19 +381,18 @@ internal object ReConsoleJson {
         var status: String? = null
         var pid: Long? = null
         var title: String? = null
+        var directory: String? = null
+        var profile: String? = null
         fields {
             when (it) {
                 "name" -> name = identifier()
                 "status" -> status = text()
                 "host" -> fields { key ->
                     when (key) {
-                        "pid" -> {
-                            if (peek() != JsonToken.NUMBER) invalid()
-                            pid = nextString().toLongOrNull()?.takeIf { it in 1..0xffff_ffffL } ?: invalid()
-                        }
-                        "title" -> if (peek() == JsonToken.NULL) nextNull() else {
-                            title = text().display(512).trim().ifEmpty { null }
-                        }
+                        "pid" -> pid = readPid()
+                        "title" -> if (peek() == JsonToken.NULL) nextNull() else title = windowTitle(text())
+                        "cwd" -> directory = hint(4096)
+                        "profile" -> profile = hint(128)
                         else -> skipValue()
                     }
                 }
@@ -320,10 +402,10 @@ internal object ReConsoleJson {
         val state = status ?: invalid()
         when (state) {
             "attached", "detached" -> if (pid == null) invalid()
-            "exited", "unavailable" -> if (pid != null || title != null) invalid()
+            "exited", "unavailable" -> if (pid != null || title != null || directory != null || profile != null) invalid()
             else -> invalid()
         }
-        return RemoteSession(name ?: invalid(), state, title, pid)
+        return RemoteSession(name ?: invalid(), state, title, pid, directory, profile)
     }
 
     // Display metadata is never a command or a path to send back to the host.

@@ -39,7 +39,6 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.Stage
-import io.github.rede97.terraterm.remote.SessionRef
 
 @Composable
 internal fun AddHostButton(add: () -> Unit) {
@@ -48,12 +47,12 @@ internal fun AddHostButton(add: () -> Unit) {
 
 @Composable
 internal fun Dashboard(
-    hosts: List<Host>, edit: (Host?) -> Unit, links: Connections?, showTerminal: () -> Unit, connect: (Host) -> Unit,
+    hosts: List<Host>, manage: (Host?) -> Unit, links: Connections?, showTerminal: () -> Unit, connect: (Host) -> Unit,
 ) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.dashboard)) {
-            if (hosts.isNotEmpty()) AddHostButton { edit(null) }
+            if (hosts.isNotEmpty()) AddHostButton { manage(null) }
         }
         if (hosts.isEmpty()) {
             Groups {
@@ -68,7 +67,7 @@ internal fun Dashboard(
                         }
                     }
                     Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)) {
-                        PrimaryAction(stringResource(R.string.add_host)) { edit(null) }
+                        PrimaryAction(stringResource(R.string.add_host)) { manage(null) }
                     }
                 }
                 Preparation()
@@ -96,7 +95,8 @@ internal fun Dashboard(
                 items(hosts, key = { it.id }) { host ->
                     val client = links?.get(host.id)
                     val connected = client?.stage == Stage.Online
-                    var expanded by rememberSaveable { mutableStateOf(client != null) }
+                    var collapsed by rememberSaveable { mutableStateOf(false) }
+                    val expanded = connected && !collapsed
                     val angle by animateFloatAsState(if (expanded) 90f else 0f, label = "disclosure")
                     val status = when {
                         connected -> R.string.connected
@@ -104,10 +104,11 @@ internal fun Dashboard(
                         else -> R.string.disconnected
                     }
                     Group {
-                        Item(Glyph.Computer, host.title, "${host.destination}\n${host.service}", {
-                            if (expanded && links?.terminals?.hasLive(host.id) != true) links?.disconnect(host.id)
-                            expanded = !expanded
-                        }) {
+                        HostItem(host, onClick = {
+                            collapsed = expanded
+                            if (!connected) connect(host)
+                            else if (expanded && links?.terminals?.hasLive(host.id) != true) links?.disconnect(host.id)
+                        }, onDetails = { manage(host) }) {
                             Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
                                 color = if (connected) Blue else MaterialTheme.colorScheme.onSurfaceVariant)
                             Icon(Glyph.Next, null, Modifier.size(16.dp).rotate(angle), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -118,22 +119,9 @@ internal fun Dashboard(
                                 if (connected) {
                                     NewSession(client, showTerminal)
                                     LiveRows(client, filter == 1, showTerminal)
-                                    InstallKey(client)
-                                } else client?.failure?.let { FailureText(it) }
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween) {
-                                    if (connected) {
-                                        TextButton(onClick = { links?.disconnect(host.id) }) {
-                                            Text(stringResource(R.string.disconnect), color = Blue)
-                                        }
-                                        if (filter == 1) TextButton(onClick = client::loadHistory) {
-                                            Text(stringResource(R.string.refresh), color = Blue)
-                                        }
-                                    } else {
-                                        TextButton(onClick = { connect(host) }) {
-                                            Text(stringResource(R.string.connect), color = Blue)
-                                        }
-                                        TextButton(onClick = { edit(host) }) { Text(stringResource(R.string.edit), color = Blue) }
+                                    if (filter == 1) TextButton(onClick = client::loadHistory,
+                                        modifier = Modifier.fillMaxWidth()) {
+                                        Text(stringResource(R.string.refresh), color = Blue)
                                     }
                                 }
                             }
@@ -165,7 +153,7 @@ private fun LiveRows(client: Connection, history: Boolean, showTerminal: () -> U
     } else {
         if (client.sessions.isEmpty()) Hint(stringResource(R.string.empty_sessions))
         client.sessions.forEach { session ->
-            val local = session.pid?.let { client.terminals.find(client.host.id, SessionRef(session.name, it)) }
+            val local = session.target?.let { client.terminals.find(client.host.id, it) }
             val status = when {
                 local != null -> R.string.control_here
                 session.status == "attached" -> R.string.occupied
@@ -173,15 +161,14 @@ private fun LiveRows(client: Connection, history: Boolean, showTerminal: () -> U
                 session.status == "exited" -> R.string.exited
                 else -> R.string.unknown
             }
-            val title = session.title ?: local?.title ?: session.name
-            val detail = listOfNotNull(session.name.takeUnless { it == title }, session.pid?.let { "PID $it" })
+            val label = client.label(session)
             val open: (() -> Unit)? = if (local != null || status == R.string.available) {
                 { if (client.attach(session)) showTerminal() }
             } else null
-            Item(Glyph.Terminal, title, detail.joinToString(" · "), open) {
+            ItemRow({ Icon(Glyph.Terminal, null, Modifier.size(19.dp)) }, open, trailing = {
                 Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
                     color = if (open != null) Blue else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            }) { SessionText(local?.label(label) ?: label) }
         }
     }
 }

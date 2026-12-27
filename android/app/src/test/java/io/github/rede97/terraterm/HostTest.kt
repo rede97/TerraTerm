@@ -20,8 +20,11 @@ class HostTest {
     }
 
     @Test fun changingTheTargetNeverTransfersAnSshIdentity() {
-        val trusted = lab.copy(pin = "SHA256:host", keyFingerprint = "SHA256:phone", keyInstalled = true)
+        val trusted = lab.copy(pin = "SHA256:host", keyFingerprint = "SHA256:phone", keyInstalled = true,
+            platform = HostPlatform.Linux)
         val renamed = lab.copy(alias = "Renamed").edited(trusted)
+        assertEquals(HostPlatform.Linux, renamed.platform)
+        assertNull(trusted.forgetServer().platform)
         assertEquals(trusted.keyFingerprint, renamed.keyFingerprint)
         assertTrue(renamed.keyInstalled)
         assertEquals(trusted.pin, renamed.pin)
@@ -30,9 +33,23 @@ class HostTest {
             trusted.copy(address = "other.example"), trusted.copy(port = 2222), trusted.copy(service = "new"))) {
             val updated = changed.edited(trusted)
             assertNull(updated.pin)
+            assertNull(updated.platform)
             assertNull(updated.keyFingerprint)
             assertFalse(updated.keyInstalled)
         }
+    }
+
+    @Test fun previouslyInstalledKeysKeepTheirIdentityWithoutChangingFileLogins() {
+        val legacy = Authentication.restore(null, "PrivateKey", installed = true)
+        assertEquals(Authentication.HostKey, legacy)
+        assertEquals(Authentication.PrivateKey, Authentication.restore(null, "PrivateKey", installed = false))
+        assertEquals(Authentication.PrivateKey, Authentication.restore("PrivateKey", "PrivateKey", installed = true))
+        assertEquals(Authentication.DeviceKey, Authentication.restore("DeviceKey", "Password", installed = true))
+        val host = lab.copy(authentication = legacy, pin = "SSH", keyFingerprint = "dedicated", keyInstalled = true)
+        assertEquals(Authentication.Password, host.withoutHostKey().authentication)
+        assertEquals("SSH", host.withoutHostKey().pin)
+        assertEquals(Authentication.Password, host.copy(user = "another").edited(host).authentication)
+        assertEquals(Authentication.DeviceKey, host.copy(authentication = Authentication.DeviceKey).forgetServer().authentication)
     }
 
     @Test fun endpointKeepsThePortSeparateFromTheAddress() {

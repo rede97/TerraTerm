@@ -42,7 +42,7 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.validDeviceName
 
 internal enum class Section(val title: Int, val parent: Section? = null) {
-    Device(R.string.device), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
+    Device(R.string.device), DeviceKey(R.string.device_keys_title), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
     Appearance(R.string.appearance), About(R.string.about),
     Schemes(R.string.color_scheme, Keyboard),
     Gpl(R.string.gpl, About), Apache(R.string.apache, About), Ssh(R.string.ssh_licenses, About),
@@ -56,6 +56,9 @@ internal fun Settings(settings: LocalSettings, open: (Section) -> Unit) {
         Groups {
             Group {
                 Item(Glyph.Phone, stringResource(R.string.device), settings.deviceName, { open(Section.Device) })
+                Divider()
+                Item(Glyph.Key, stringResource(R.string.device_keys_title), stringResource(R.string.device_keys_summary),
+                    { open(Section.DeviceKey) })
                 Divider()
                 Item(Glyph.Computer, stringResource(R.string.hosts), stringResource(R.string.hosts_summary), { open(Section.Hosts) })
             }
@@ -83,6 +86,7 @@ internal fun SettingsPage(
         }
         when (section) {
             Section.Device -> Device(settings)
+            Section.DeviceKey -> Groups { DeviceKeyPanel() }
             Section.Hosts -> SavedHosts(settings.hosts, edit)
             Section.Keyboard -> TerminalPreferences(settings) { open(Section.Schemes) }
             Section.Schemes -> ColorSchemes(settings)
@@ -119,7 +123,7 @@ private fun Device(settings: LocalSettings) {
         settings.hosts.forEach { host ->
             host.keyFingerprint?.let { fingerprint ->
                 Group {
-                    Item(Glyph.Computer, host.title, host.destination)
+                    HostItem(host, subtitle = host.destination)
                     Fingerprint(stringResource(R.string.phone_key), fingerprint)
                 }
             }

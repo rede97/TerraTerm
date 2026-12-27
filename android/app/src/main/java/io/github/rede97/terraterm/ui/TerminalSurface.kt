@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.Selection
@@ -47,11 +48,14 @@ internal class TerminalSurface(context: Context) : View(context) {
     private var editor: TerminalEditor? = null
     private var accent = 0
     private val interactive get() = isEnabled && isShown && hasWindowFocus()
+    private var inputGeneration = 0
 
     init {
         isEnabled = false
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
-        importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        }
     }
 
     fun bind(
@@ -179,8 +183,11 @@ internal class TerminalSurface(context: Context) : View(context) {
         super.performClick()
         wantsIme = true
         requestFocus()
-        if (editor == null) ime.restartInput(this)
-        ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        // An explicit tap is also a recovery path when the IME reports itself
+        // visible but no longer has a usable editor.
+        resetEditor()
+        ime.restartInput(this)
+        ime.showSoftInput(this, 0)
         return true
     }
 
@@ -241,11 +248,13 @@ internal class TerminalSurface(context: Context) : View(context) {
             return pasteClipboard()
         }
         val connection = editor
-        if (connection != null && !connection.editable.isNullOrEmpty()) {
+        val composing = connection?.editable
+        if (connection != null && !composing.isNullOrEmpty()) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DEL -> return connection.deleteSurroundingText(1, 0)
                 KeyEvent.KEYCODE_ESCAPE -> return connection.commitText("", 1)
-                KeyEvent.KEYCODE_ENTER -> return connection.finishComposingText()
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                    return connection.commitText(composing, 1)
             }
         }
         val physical = event?.metaState ?: 0
@@ -281,7 +290,11 @@ internal class TerminalSurface(context: Context) : View(context) {
     // A Compose popup still owns window focus while it swaps the active AndroidView.
     // Wait for the new view to be laid out before routing hardware keys to it.
     private fun focusForTyping() {
-        post { if (interactive && !isFocused) requestFocus() }
+        post {
+            if (!interactive) return@post
+            if (!isFocused) requestFocus()
+            if (wantsIme && isFocused && editor == null) ime.restartInput(this)
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -304,14 +317,19 @@ internal class TerminalSurface(context: Context) : View(context) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
     }
 
-    private fun stopEditing() {
+    private fun resetEditor() {
+        inputGeneration++
         accent = 0
+        editor = null
+        invalidate()
+    }
+
+    private fun stopEditing() {
+        resetEditor()
         if (!wantsIme) return
         wantsIme = false
-        editor = null
         ime.hideSoftInputFromWindow(windowToken, 0)
         if (isFocused) ime.restartInput(this)
-        invalidate()
     }
 
     override fun onCheckIsTextEditor() = isEnabled && wantsIme
@@ -323,13 +341,26 @@ internal class TerminalSurface(context: Context) : View(context) {
             EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
-        return TerminalEditor().also { editor = it }
+        return TerminalEditor()
     }
 
     // Keep only preedit in the Editable. Never expose screen contents or previous commits to an IME.
     private inner class TerminalEditor : BaseInputConnection(this@TerminalSurface, true) {
-        private val active get() = editor === this && interactive && isFocused
+        private val generation = inputGeneration
+        private var closed = false
+        private val active get() = !closed && wantsIme && generation == inputGeneration && interactive && isFocused
         private val buffer get() = checkNotNull(editable)
+
+        // Android can create several connections during a switch, then send
+        // input to an earlier one. Creation alone must not steal its preedit.
+        private fun acceptInput(): Boolean {
+            if (!active) return false
+            if (editor !== this) {
+                editor = this
+                invalidate()
+            }
+            return true
+        }
 
         private fun changed() {
             val text = buffer
@@ -339,7 +370,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         }
 
         override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
-            if (!active) return false
+            if (!acceptInput()) return false
             super.setComposingText(text, newCursorPosition)
             bottom()
             changed()
@@ -347,7 +378,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         }
 
         override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
-            if (!active) return false
+            if (!acceptInput()) return false
             val committed = text.toString()
             if (buffer.isNotEmpty()) {
                 buffer.clear()
@@ -357,10 +388,19 @@ internal class TerminalSurface(context: Context) : View(context) {
             return true
         }
 
-        override fun finishComposingText() = active && (buffer.isEmpty() || commitText(buffer, 1))
+        override fun finishComposingText(): Boolean {
+            if (!active) return false
+            // Android calls this during an IME switch even without a candidate
+            // selection. Only commitText or an explicit Enter may send preedit.
+            if (buffer.isNotEmpty()) {
+                buffer.clear()
+                if (editor === this) changed()
+            }
+            return true
+        }
 
         override fun closeConnection() {
-            // BaseInputConnection closes by finishing composition; teardown is not a user commit.
+            closed = true
             if (editor === this) {
                 editor = null
                 invalidate()
@@ -368,9 +408,9 @@ internal class TerminalSurface(context: Context) : View(context) {
             super.closeConnection()
         }
 
-        override fun sendKeyEvent(event: KeyEvent) = active && dispatchKeyEvent(event)
+        override fun sendKeyEvent(event: KeyEvent) = acceptInput() && dispatchKeyEvent(event)
 
-        override fun performEditorAction(actionCode: Int): Boolean = active && keyDown(KeyEvent.KEYCODE_ENTER, null)
+        override fun performEditorAction(actionCode: Int): Boolean = acceptInput() && keyDown(KeyEvent.KEYCODE_ENTER, null)
 
         override fun performContextMenuAction(id: Int): Boolean = active &&
             (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && pasteClipboard()
@@ -379,7 +419,7 @@ internal class TerminalSurface(context: Context) : View(context) {
             deleteSurroundingTextInCodePoints(beforeLength, afterLength)
 
         override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-            if (!active) return false
+            if (!acceptInput()) return false
             if (buffer.isNotEmpty()) {
                 super.finishComposingText()
                 super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
