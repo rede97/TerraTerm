@@ -1,0 +1,55 @@
+name: Android
+
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+      - 'assets/fonts/**'
+      - 'assets/terraterm.png'
+      - 'LICENSE*'
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+      - 'assets/fonts/**'
+      - 'assets/terraterm.png'
+      - 'LICENSE*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test, lint and build the release with JDK 17
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          bash gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+      - name: Check the release application ID and minimum Android version
+        run: |
+          cd app/build/outputs/apk/release
+          apk=app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > badging.txt
+          grep -F "package: name='io.github.rede97.terraterm'" badging.txt
+          grep -Fx "minSdkVersion:'29'" badging.txt
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+          sha256sum "$apk" > "$apk.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraterm-android-unsigned
+          path: |
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+            android/app/build/outputs/apk/release/app-release-unsigned.apk.sha256
+          if-no-files-found: error
+          compression-level: 0

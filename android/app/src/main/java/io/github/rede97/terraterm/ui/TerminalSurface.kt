@@ -45,6 +45,7 @@ internal class TerminalSurface(context: Context) : View(context) {
     private var dragPixels = 0f
     private val ime = context.getSystemService(InputMethodManager::class.java)!!
     private var wantsIme = false
+    private var localEditor: (() -> Unit)? = null
     private var editor: TerminalEditor? = null
     private var accent = 0
     private val interactive get() = isEnabled && isShown && hasWindowFocus()
@@ -67,10 +68,14 @@ internal class TerminalSurface(context: Context) : View(context) {
         send: (ByteArray) -> Unit,
         modifiers: () -> Int,
         paste: (String) -> Unit,
+        localEditor: (() -> Unit)?,
     ) {
         val changed = !this::emulator.isInitialized || this.emulator !== emulator
         val fontChanged = !::renderer.isInitialized || preedit.typeface != typeface || preedit.textSize != textSizePx.toFloat()
-        val inputChanged = changed || isEnabled != enabled
+        val direct = enabled && localEditor == null
+        val resumeDirect = direct && this.localEditor != null
+        val inputChanged = changed || isEnabled != direct
+        this.localEditor = localEditor
         if (inputChanged) stopEditing()
         this.emulator = emulator
         this.resize = resize
@@ -89,13 +94,18 @@ internal class TerminalSurface(context: Context) : View(context) {
             topInset = renderer.fontLineSpacing + ceil(preedit.ascent()).toInt()
         }
         if (inputChanged) {
-            isEnabled = enabled
+            isEnabled = direct
             isClickable = enabled
-            isFocusable = enabled
-            isFocusableInTouchMode = enabled
-            if (enabled && isAttachedToWindow) focusForTyping()
+            isFocusable = direct
+            isFocusableInTouchMode = direct
+            if (direct && isAttachedToWindow) {
+                // Compose drains the outgoing field's IME hide on the next frame.
+                // Rebind after that frame, not before the queued hide.
+                if (resumeDirect) postOnAnimation { post { if (interactive) showIme() } }
+                else focusForTyping()
+            }
         }
-        if (inputChanged || fontChanged) {
+        if (changed || fontChanged) {
             columns = 0
             updateGrid()
             invalidate()
@@ -179,8 +189,17 @@ internal class TerminalSurface(context: Context) : View(context) {
     }
 
     override fun performClick(): Boolean {
+        localEditor?.let {
+            it()
+            return true
+        }
         if (!interactive) return false
         super.performClick()
+        showIme()
+        return true
+    }
+
+    private fun showIme() {
         wantsIme = true
         requestFocus()
         // An explicit tap is also a recovery path when the IME reports itself
@@ -188,7 +207,6 @@ internal class TerminalSurface(context: Context) : View(context) {
         resetEditor()
         ime.restartInput(this)
         ime.showSoftInput(this, 0)
-        return true
     }
 
     override fun getAccessibilityClassName(): CharSequence = if (isEnabled) EditText::class.java.name else TextView::class.java.name
@@ -203,7 +221,7 @@ internal class TerminalSurface(context: Context) : View(context) {
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
         if (action == AccessibilityNodeInfo.ACTION_PASTE) pasteClipboard() else super.performAccessibilityAction(action, arguments)
 
-    private fun bottom() {
+    fun bottom() {
         if (topRow != 0) {
             topRow = 0
             invalidate()
@@ -328,7 +346,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         resetEditor()
         if (!wantsIme) return
         wantsIme = false
-        ime.hideSoftInputFromWindow(windowToken, 0)
+        if (localEditor == null) ime.hideSoftInputFromWindow(windowToken, 0)
         if (isFocused) ime.restartInput(this)
     }
 

@@ -30,6 +30,8 @@ internal class LocalSettings(context: Context) {
         private set
     var extraKeys by mutableStateOf(prefs.getBoolean("extraKeys", true))
         private set
+    var keyPanelHeight by mutableIntStateOf(prefs.getInt("keyPanelHeight", 88))
+        private set
     var hosts by mutableStateOf(loadHosts())
         private set
 
@@ -58,6 +60,12 @@ internal class LocalSettings(context: Context) {
     fun showExtraKeys(value: Boolean) {
         extraKeys = value
         prefs.edit { putBoolean("extraKeys", value) }
+    }
+
+    fun changeKeyPanelHeight(value: Int) {
+        if (keyPanelHeight == value) return
+        keyPanelHeight = value
+        prefs.edit { putInt("keyPanelHeight", value) }
     }
 
     private fun loadHosts(): List<Host> {

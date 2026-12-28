@@ -2,6 +2,8 @@
 package io.github.rede97.terraterm.ui
 
 import android.view.KeyEvent
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +34,18 @@ class TerminalInputTest {
         assertEquals("\u001b", terminalText("[", ctrl).decodeToString())
         assertEquals("\u001f", terminalText("/", ctrl).decodeToString())
         assertEquals("测试𠮷", terminalText("测试𠮷", ctrl).decodeToString())
+    }
+
+    @Test fun localPunctuationReplacesAReverseSelectionAndContinuesAtTheCursor() {
+        val value = TextFieldValue("echo 你好xxx𠮷", TextRange(10, 7), composition = TextRange(7, 10))
+        val edited = value.insertAtSelection("|").insertAtSelection("cat ")
+        assertEquals(TextFieldValue("echo 你好|cat 𠮷", TextRange(12)), edited)
+    }
+
+    @Test fun pastedUnicodeAdvancesByUtf16OffsetsAndKeepsControlCharactersForReview() {
+        val draft = TextFieldValue("ab", TextRange(1)).insertAtSelection("𠮷\n")
+        assertTrue(draft.text.needsPasteReview())
+        assertEquals("a𠮷\n/b", draft.insertAtSelection("/").text)
     }
 
     @Test fun anImeCannotCommitACommandOrEscapeSequenceAsPlainText() {

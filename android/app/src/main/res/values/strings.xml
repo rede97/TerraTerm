@@ -12,7 +12,7 @@
     <string name="introduction">Keep your sessions on your computer. Add its SSH address to get started.</string>
     <string name="prepare">Prepare your computer</string>
     <string name="prepare_service">Install ReConsole</string>
-    <string name="prepare_service_body">Install the latest version on Windows or Linux. It starts on demand.</string>
+    <string name="prepare_service_body">Install a Windows or Linux build with direct SSH login. The v0.2.0 release still requires pairing and is not compatible.</string>
     <string name="prepare_ssh">Check SSH sign-in</string>
     <string name="prepare_ssh_body">Sign in to the computer with the account that owns your sessions.</string>
     <string name="prepare_path">Check the ReConsole path</string>
@@ -58,6 +58,13 @@
     <string name="preview">Terminal preview</string>
     <string name="font_size">Font size</string>
     <string name="extra_keys">Show extra keys</string>
+    <string name="key_panel_height">Key panel height</string>
+    <string name="key_locked">Locked</string>
+    <string name="use_local_input">Switch to local input</string>
+    <string name="use_direct_input">Switch to direct input</string>
+    <string name="local_input_hint">Local input · Empty sends Enter</string>
+    <string name="send_text">Send text without Enter</string>
+    <string name="send_enter">Send Enter</string>
     <string name="appearance">Appearance and language</string>
     <string name="language">Language</string>
     <string name="theme">Theme</string>

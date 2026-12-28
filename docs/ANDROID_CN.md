@@ -1,12 +1,22 @@
-# TerraTerm for Android · 需求与交互设计草案
+# TerraTerm for Android
 
-**版本：0.1，供评审。** 目标用户是在电脑上启动任务、离开座位后想从手机看进度或接着操作的人。手机通过 SSH 访问用户账户的 ReConsole 实例，不在手机上运行管理器。关闭应用、网络断开、终端分离都不等于结束远端进程。
+手机通过 SSH 连接电脑上的 ReConsole，查看运行状态或接着操作同一个终端。关闭应用、网络断开或分离终端都不会结束远端进程。
+
+## 安装 Android Beta
+
+1. 在 [GitHub Releases](https://github.com/rede97/TerraTerm/releases) 选择标签以 `android-v` 开头的预发布版本，下载 `terraterm-android.apk` 和同名 `.sha256` 文件。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
+2. Beta 使用 `io.github.rede97.terraterm`，可与 Debug 版并存，但不会读取 Debug 版的主机、凭据或 SSH 密钥。更新 Beta 时请直接覆盖安装，不要先卸载。
+3. 电脑需安装支持 SSH 账户直接登录的 ReConsole。**仍需配对的 [ReConsole v0.2.0 发布版](https://github.com/rede97/ReConsole/releases/tag/v0.2.0) 不兼容。** Windows x64 可用 [TerraTerm 桌面 Beta](https://github.com/rede97/TerraTerm/releases/tag/v0.2.0-beta.1) 自带的版本。Linux 可使用[配套源码](https://github.com/rede97/ReConsole/tree/2991f61a8efe445f0ccb990010f274e839988faa)或 [Linux 构建产物](https://github.com/rede97/ReConsole/actions/runs/52221561003)（下载 Actions 产物需登录 GitHub）。
 
 ## 打开 Android 工程
 
 用 Android Studio 打开仓库中的 `android/`，Gradle JDK 选 **17**，安装 Android SDK Platform 35 和 Build-Tools 35.0.0。最低系统为 Android 10（API 29），支持真机和 x86_64 模拟器。命令行在 `android/` 运行 `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`（macOS/Linux 使用 `./gradlew`）。调试包名为 `io.github.rede97.terraterm.debug`，可与正式版共存。
 
-当前工程支持 SSH 登录、实时会话列表、远端新建和接入交互终端、读取启动历史和可选的 SSH 公钥安装。构建不需要 NDK、CMake 或 Rust。主机端需要支持 SSH 直接登录的 ReConsole，旧版 0.2.0 需要升级。
+构建不需要 NDK、CMake 或 Rust。Android CI 运行单元测试、Lint 和 Release 构建，签名在本机完成。
+
+发布维护者：每次发布递增 `versionCode` 并更新 `versionName`。核对 CI 提交与未签名 APK 的校验值后，在签名电脑上运行 `.\sign-release.ps1 -Apk <未签名 APK 路径>`，只发布生成的 `terraterm-android.apk` 及 `.sha256`。使用独立的 `android-v<版本号>` 标签和 `--latest=false`，Beta 还需 `--prerelease`。签名密码绑定本机 Windows 账户，请用 `.\sign-release.ps1 -Backup <离线备份路径.p12>` 导出独立加密的备份，并分开保管密码。
+
+## 连接主机
 
 1. 在电脑安装新版 ReConsole，确保 SSH 可登录。手机默认通过非交互 SSH 执行 `reconsole bridge default`（使用其他实例时替换 `default`），未运行的服务由桥接程序按需启动。如果普通终端能运行而 SSH 找不到命令，在主机设置的「ReConsole 路径」填写远端绝对路径，例如 `/home/alice/.local/bin/reconsole`，不要填 `~`、空格或额外参数。
 2. 添加主机，选择密码或密钥。轻点概览里的主机名称直接连接；点左侧系统图标打开详情，编辑主机或安装公钥。首次登录前核对 SSH 指纹；不一致时请勿信任。手机不保存密码、导入的私钥文件或口令。
@@ -17,9 +27,7 @@
 
 下文含后续目标。只读旁观、历史重开及会话管理仍属于交互设计，不代表当前提供这些操作。
 
-## 1. 现在能否开工
-
-**可以开始主流程开发。** 目标是“选主机 → SSH 登录 → 查看会话 → 连接空闲终端 → 分离 → 从桌面继续”。首个里程碑是用手机接回同一个 Shell，不是先移植完整桌面设置。不能把两端的屏幕能力宣传为完全一致。
+## 1. 平台能力与设计目标
 
 | 用户动作 | Windows 主机 | Linux 主机 | Android 首版取舍 |
 | --- | --- | --- | --- |
@@ -47,8 +55,8 @@ Dashboard                     Terminal                      Settings
 │ build          可连接 │      │                      │      │ 外观与语言         ›  │
 │ D:\work\terra         │      │ $ █                  │      ╰──────────────────────╯
 │ deploy          占用中│      ╰──────────────────────╯      ╭──────────────────────╮
-╰──────────────────────╯      Esc Tab Ctrl Alt ← ↓ ↑ →      │ 关于与开源许可      ›  │
-服务器 · Linux         ›                                    ╰──────────────────────╯
+╰──────────────────────╯      编辑 Esc / - Home ↑ End PgUp  │ 关于与开源许可      ›  │
+服务器 · Linux         ›      Tab Ctrl Alt | ←  ↓  → PgDn   ╰──────────────────────╯
   ( 概览   终端   设置 )         ( 概览   终端   设置 )         ( 概览   终端   设置 )
 ```
 
@@ -65,7 +73,8 @@ Dashboard                     Terminal                      Settings
 
 - 顶部显示“主机 / 会话”、只读或控制状态；点击标题打开已打开终端列表。一个交互端对应一条独立流。切换终端只切换显示，不把按键送给隐藏终端；支持显式“分离并关闭本地视图”。
 - 正文为连续的等宽 VT 网格，不给每段输出加卡片。渲染 UTF-8、双宽字符、组合字符、ANSI 色、光标、备用屏和常用全屏程序。可见网格改变后合并发送最终行列，旋转不重建 Shell。只读视图按服务器网格缩放，禁止发送输入、调整大小或开启软键盘。
-- 软键盘展开时收起底部导航胶囊，保留一排可横向滚动的 `Esc Tab Ctrl Alt ← ↓ ↑ → / - |`。Ctrl/Alt 点按仅修饰下一键，长按锁定，失焦清除；兼容实体键盘。中文预编辑仅显示在本机，提交一次才发一次；退格、方向键和粘贴遵循终端模式。多行或含控制字符的粘贴先预览确认。
+- 软键盘展开时收起底部导航胶囊。两排辅助键无需横向滚动，方向键和翻页键可长按连发。Ctrl/Alt 点按仅修饰下一键，长按锁定，失焦清除；兼容实体键盘。中文预编辑仅显示在本机，提交一次才发一次；退格、方向键和粘贴遵循终端模式。
+- 点左上角铅笔切换到本地输入。键盘、粘贴和下方的符号键只编辑当前终端的草稿。与 [Termux](https://github.com/termux/termux-app/blob/v0.118.3/app/src/main/java/com/termux/app/terminal/io/TerminalToolbarViewPager.java) 一样，发送文本不附加回车，空框发送才是回车。多行或含控制字符的文本先预览确认。点键盘图标切回直接输入；草稿只在当前连接的内存中保留。
 - 切换输入法时不发送尚未选定的拼音。输入法未响应时可以点终端或键盘按钮重新唤起。应用仍在前台时保留输入权；真正进入后台或锁屏时释放交互、停订阅并保留本地视图。返回时可在终端页点「重新连接」，只接入原来那条仍空闲的会话，不抢占或重建进程。
 - Windows 只读页可点“空闲时连接”，重新检查状态并通过受保护接入获取输入权。网络中断立即停发键盘，保留带断线标记的本地画面，**不重发**无法确认的输入、启动或终止请求。退出页面不等于终止会话。
 
@@ -74,7 +83,7 @@ Dashboard                     Terminal                      Settings
 - **客户端身份**：本机名默认 `android-设备标识-terraterm`，设备标识用可读型号和本机生成的短后缀，不读 IMEI。限 1–64 个 ASCII 字母、数字、`-`、`_`；改名或恢复默认后在新连接中生效。名称仅用于识别，不是凭据。
 - **本机 SSH 密钥**：生成并复制公钥，多个账户可分别授权同一公钥。私钥不会导出。
 - **SSH 主机与指纹**：编辑连接参数和认证方式，核对主机指纹。以前为特定主机安装的密钥保留为「专用密钥」，不会悄悄替换成本机密钥。变更目标需重新验证，不能沿用原主机的专用密钥。
-- **终端与键盘**：使用与桌面相同的文件列表、构建状态和多语言示例预览字号及附加键。内置 13 套配色，默认 Cursor Dark。选择固定配色不改变应用外观，也可选择「跟随应用外观」。APK 内置 JetBrains Mono 和 Symbols Nerd Font Mono 的常用符号子集；中日韩文字使用系统字体回退。
+- **终端与键盘**：预览字号、辅助键及本地输入框。辅助键可隐藏，面板高度有 72、88（默认）、104 dp 三档。内置 13 套配色，默认 Cursor Dark。选择固定配色不改变应用外观，也可选择「跟随应用外观」。APK 内置 JetBrains Mono 和 Symbols Nerd Font Mono 的常用符号子集；中日韩文字使用系统字体回退。
 - **外观与语言**：跟随系统 / 亮 / 暗，中文与英文；**关于**：版本、字体与开源许可。桌面登录自启仍由被访问的主机管理。
 
 ## 3. 首次连接与安全边界

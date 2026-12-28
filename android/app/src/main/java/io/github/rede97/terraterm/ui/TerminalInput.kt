@@ -2,6 +2,8 @@
 package io.github.rede97.terraterm.ui
 
 import android.view.KeyEvent
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.termux.terminal.KeyHandler
 
 internal fun terminalKey(keyCode: Int, meta: Int, cursorApp: Boolean, keypadApp: Boolean): String? {
@@ -16,6 +18,11 @@ internal fun terminalKey(keyCode: Int, meta: Int, cursorApp: Boolean, keypadApp:
 }
 
 internal fun String.needsPasteReview(): Boolean = any { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+
+internal fun TextFieldValue.insertAtSelection(value: String) = TextFieldValue(
+    text.replaceRange(selection.min, selection.max, value),
+    TextRange(selection.min + value.length),
+)
 
 /** Only the first keystroke of a multi-character IME commit takes the pending modifiers. */
 internal fun terminalText(text: String, meta: Int): ByteArray {

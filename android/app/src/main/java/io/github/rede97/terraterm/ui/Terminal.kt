@@ -17,7 +17,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -27,8 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -98,18 +97,12 @@ private fun TerminalPreview(settings: LocalSettings, colors: TerminalPalette) {
             Text("JetBrains Mono · $size sp", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Column(Modifier.fillMaxWidth().background(colors.background, GroupShape)) {
+        Column(Modifier.fillMaxWidth().clip(GroupShape).background(colors.background)) {
             Text(remember(colors) { sample(colors) },
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(16.dp),
                 fontFamily = font, fontSize = size.sp, lineHeight = (size + 5).sp,
                 softWrap = false, color = colors.foreground)
-            if (settings.extraKeys) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.foreground.copy(alpha = 0.18f))
-                Text("Esc  Tab  Ctrl  Alt  ←  ↓  ↑  →  /  -  |",
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                    color = lerp(colors.background, colors.foreground, 0.85f),
-                    fontFamily = font, fontSize = 13.sp, softWrap = false)
-            }
+            if (settings.extraKeys) KeyPanel(colors, settings.keyPanelHeight)
         }
     }
 }
@@ -128,12 +121,19 @@ internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Un
             Item(Glyph.Terminal, stringResource(R.string.font_size))
             SlidingBar(remember { sizes.map { it.toString() } }, sizes.indexOf(settings.fontSize),
                 { settings.changeFontSize(sizes[it]) }, Modifier.padding(horizontal = 16.dp))
+            Divider()
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .toggleable(settings.extraKeys, role = Role.Switch, onValueChange = settings::showExtraKeys)
                 .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.extra_keys), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(settings.extraKeys, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = Blue,
                     checkedThumbColor = Color.White, uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant))
+            }
+            if (settings.extraKeys) {
+                val heights = remember { listOf(72, 88, 104) }
+                Item(Glyph.Keyboard, stringResource(R.string.key_panel_height))
+                SlidingBar(remember { heights.map { "$it dp" } }, heights.indexOf(settings.keyPanelHeight),
+                    { settings.changeKeyPanelHeight(heights[it]) }, Modifier.padding(horizontal = 16.dp))
             }
         }
     }

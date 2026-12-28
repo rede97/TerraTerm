@@ -60,5 +60,8 @@ internal object Glyph {
     val Close = outline("Close", "M6 6L18 18M6 18L18 6")
     val Paste = outline("Paste", "M9 5H6Q4 5 4 7V20Q4 22 6 22H18Q20 22 20 20V7Q20 5 18 5H15M9 3H15V7H9ZM8 12H16M8 16H14")
     val Keyboard = outline("Keyboard", "M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5ZM6 9H6.2M10 9H10.2M14 9H14.2M18 9H18.2M6 12H6.2M10 12H10.2M14 12H14.2M18 12H18.2M8 15H16")
+    val Edit = outline("Edit", "M4 16L16 4Q17.5 2.5 19 4L20 5Q21.5 6.5 20 8L8 20L3 21ZM14 6L18 10M13 20H21")
+    val Send = outline("Send", "M12 20V4M5 11L12 4L19 11")
+    val Enter = outline("Enter", "M20 5V14H4M10 8L4 14L10 20")
     val Check = outline("Check", "M4 12L10 18L20 6")
 }

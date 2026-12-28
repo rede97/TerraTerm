@@ -2,13 +2,9 @@
 package io.github.rede97.terraterm.ui
 
 import android.content.ClipboardManager
-import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,14 +36,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,27 +55,6 @@ import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.ShellState
 import io.github.rede97.terraterm.remote.ShellTab
 import io.github.rede97.terraterm.remote.SessionLabel
-
-private class ExtraModifiers {
-    var once by mutableIntStateOf(0)
-    var locked by mutableIntStateOf(0)
-
-    fun toggle(mask: Int, lock: Boolean) {
-        if (lock) {
-            once = once and mask.inv()
-            locked = locked xor mask
-        } else if (locked and mask != 0) locked = locked and mask.inv()
-        else once = once xor mask
-    }
-
-    fun consume(): Int {
-        val mask = once or locked
-        once = 0
-        return mask
-    }
-
-    fun reset() { once = 0; locked = 0 }
-}
 
 private fun ShellTab.applyColors(colors: TerminalPalette) {
     // The emulator uses the shared defaults again on RIS/OSC reset. All tabs use the same preference.
@@ -112,27 +82,28 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
     val context = LocalContext.current
     key(tab) {
         val view = remember(context) { TerminalSurface(context) }
-        val modifiers = remember { ExtraModifiers() }
+        val keys = remember(view) { TerminalKeyboard(tab, view, settings) }
         val active = tab.state == ShellState.Attached
-        var paste by remember { mutableStateOf<String?>(null) }
-        fun requestPaste(text: String) {
-            if (!active || text.isEmpty()) return
-            if (text.needsPasteReview()) paste = text
-            else tab.emulator.paste(text)
+        val local = keys.local
+        val ime = LocalSoftwareKeyboardController.current
+        fun showLocalEditor() {
+            keys.focus.requestFocus()
+            ime?.show()
         }
         val manager = requireNotNull(context.getSystemService(InputMethodManager::class.java))
         DisposableEffect(view) {
             tab.onScreenChanged = view::screenChanged
-            view.onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) modifiers.reset() }
+            view.onFocusChangeListener = android.view.View.OnFocusChangeListener { _, focused -> if (!focused) keys.reset() }
             onDispose {
                 tab.onScreenChanged = null
                 view.onFocusChangeListener = null
                 view.clearFocus()
+                keys.finishEditing()
             }
         }
         DisposableEffect(colors, view) {
             tab.applyColors(colors)
-            onDispose { modifiers.reset() }
+            onDispose { keys.reset() }
         }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
@@ -140,7 +111,7 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                 Box(Modifier.weight(1f)) { SessionMenu(connections, tab) }
                 IconButton(enabled = active, onClick = {
                     val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-                    if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.let { requestPaste(it.toString()) }
+                    if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.let { keys.paste(it.toString()) }
                 }) { Icon(Glyph.Paste, stringResource(R.string.paste), Modifier.size(20.dp)) }
                 IconButton(enabled = active, onClick = {
                     view.performClick()
@@ -157,9 +128,9 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                     .padding(horizontal = 6.dp, vertical = 4.dp).clipToBounds(),
                     update = { surface ->
                         surface.bind(tab.emulator, typeface, size, active, tab::measure,
-                            tab::send, modifiers::consume, ::requestPaste)
+                            tab::send, keys::consume, keys::paste, if (local) ::showLocalEditor else null)
                     })
-                if (tab.live && settings.extraKeys) ExtraKeys(view, modifiers, colors)
+                if (tab.live && settings.extraKeys) KeyPanel(colors, settings.keyPanelHeight, keys)
             }
             if (!tab.live) {
                 val host = settings.hosts.find(tab::canReconnect)
@@ -173,9 +144,9 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                 }
             }
         }
-        val text = paste
+        val text = keys.pendingPaste
         if (text != null && active) AlertDialog(
-            onDismissRequest = { paste = null },
+            onDismissRequest = { keys.pendingPaste = null },
             title = { Text(stringResource(R.string.confirm_paste)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,10 +165,9 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                         fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                 }
             },
-            dismissButton = { TextButton(onClick = { paste = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { keys.pendingPaste = null }) { Text(stringResource(R.string.cancel)) } },
             confirmButton = { TextButton(onClick = {
-                if (tabs.current === tab && tab.state == ShellState.Attached) tab.emulator.paste(text)
-                paste = null
+                if (tabs.current === tab) keys.confirmPaste()
             }) { Text(stringResource(R.string.paste)) } },
         )
     }
@@ -245,42 +215,6 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
                 }
             }, trailingIcon = { if (item === tab) Icon(Glyph.Check, null, Modifier.size(16.dp), Blue) },
                 onClick = { show = false; tabs.select(item) })
-        }
-    }
-}
-
-private val keys = listOf(
-    "Esc" to KeyEvent.KEYCODE_ESCAPE, "Tab" to KeyEvent.KEYCODE_TAB,
-    "Ctrl" to KeyEvent.META_CTRL_ON, "Alt" to KeyEvent.META_ALT_ON,
-    "←" to KeyEvent.KEYCODE_DPAD_LEFT, "↓" to KeyEvent.KEYCODE_DPAD_DOWN,
-    "↑" to KeyEvent.KEYCODE_DPAD_UP, "→" to KeyEvent.KEYCODE_DPAD_RIGHT,
-    "/" to 0, "-" to 0, "|" to 0,
-)
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ExtraKeys(view: TerminalSurface, modifiers: ExtraModifiers, colors: TerminalPalette) {
-    HorizontalDivider(thickness = 0.5.dp, color = colors.foreground.copy(alpha = 0.18f))
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        keys.forEach { (label, code) ->
-            val modifierKey = label == "Ctrl" || label == "Alt"
-            val on = modifierKey && (modifiers.once or modifiers.locked) and code != 0
-            val locked = modifierKey && modifiers.locked and code != 0
-            Box(Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
-                .background(if (on) colors.selection else Color.Transparent)
-                .semantics { if (modifierKey) selected = on }
-                .combinedClickable(role = Role.Button,
-                    onLongClick = if (modifierKey) ({ modifiers.toggle(code, true) }) else null,
-                    onClick = {
-                        when {
-                            modifierKey -> modifiers.toggle(code, false)
-                            code == 0 -> view.type(label)
-                            else -> view.press(code)
-                        }
-                    }), contentAlignment = Alignment.Center) {
-                Text(if (locked) "[$label]" else label, fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp, color = if (on) colors.ansi(6) else colors.foreground)
-            }
         }
     }
 }

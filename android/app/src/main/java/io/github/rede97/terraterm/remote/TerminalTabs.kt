@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.TextFieldValue
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
@@ -105,6 +106,9 @@ internal class ShellTab(
     var rows by mutableStateOf(24)
         private set
     var onScreenChanged: (() -> Unit)? = null
+    // Never save a draft to disk or transfer it to a replacement session.
+    var localInput by mutableStateOf(false)
+    var draft by mutableStateOf(TextFieldValue())
     var bell by mutableStateOf(false)
         private set
     var clipboardBlocked by mutableStateOf(false)
@@ -201,6 +205,7 @@ internal class ShellTab(
                 timeout.cancel()
                 resize?.cancel()
                 writes.cancel()
+                draft = TextFieldValue()
                 channel = null
             }
         }
