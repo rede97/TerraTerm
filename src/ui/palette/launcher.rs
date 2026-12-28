@@ -1,128 +1,283 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Use the normal searchable launcher, but never feed a server choice to the local runtime.
+//! A launcher is bound to one remote namespace. Its paths and argv never enter the local runtime.
 use super::{
-    Action, CHROME_MONO, FS_LABEL, Icon, Item, Key, Page, Palette, Surface, Tokens, Ui, kit, tr,
+    Action, CHROME_MONO, FS_LABEL, Icon, Item, Key, Page, Palette, Surface, Tokens, Ui, kit,
+    profile::{Edit, Editor},
+    tr,
 };
 use crate::{
     remote::{
-        self,
-        catalog::{self, Catalog, Request},
+        self, Location,
+        catalog::{self, Catalog, Folders, Profiles, Request},
     },
     ui::{action::RemoteChoice, session::Open},
 };
 use std::io;
 
+// Snapshot indices: saved templates, then discovered programs, then login.
+// Replace it only on the top-level page, never while picking a location.
+enum View {
+    Programs,
+    Folders { shell: Option<usize>, path: String },
+    Serial(usize),
+    Editor(Editor),
+}
+
 pub(super) struct Launcher {
+    client: remote::Client,
     target: Box<remote::Target>,
     request: Option<Request<Catalog>>,
-    profile: Option<String>,
-    serial: bool,
-    path: String,
-    parents: Vec<String>,
+    profiles: Profiles,
+    view: View,
+    cwd: String,
+    previous: (String, usize),
+    select_after_save: Option<String>,
+}
+
+fn row(
+    label: impl Into<String>,
+    meta: impl Into<String>,
+    icon: Icon,
+    choice: RemoteChoice,
+) -> Item {
+    Item::new(label, meta, Some(icon), Some(Action::RemoteChoice(choice)))
+}
+
+fn programs(items: &mut Vec<Item>, profiles: &Profiles) {
+    use RemoteChoice::*;
+    items.clear();
+    if let Some(login) = &profiles.login {
+        let index = profiles.saved.len() + profiles.discovered.len();
+        items.push(
+            row(&login.name, &login.command[0], Icon::Terminal, Shell(index))
+                .group(tr("Default shell")),
+        );
+    }
+    for (i, p) in profiles
+        .saved
+        .iter()
+        .chain(&profiles.discovered)
+        .enumerate()
+    {
+        let group = if i < profiles.saved.len() {
+            tr("Custom profiles")
+        } else {
+            tr("Discovered profiles")
+        };
+        let item = if let Some(link) = crate::serial::from_command(&p.command) {
+            row(&p.name, crate::serial::profile(&link), Icon::Usb, Serial(i))
+        } else {
+            // Only the editor may display the argument list.
+            let program: String = p.command[0]
+                .chars()
+                .filter(|&c| !remote::control(c))
+                .take(512)
+                .collect();
+            row(&p.name, program, Icon::Terminal, Shell(i))
+        };
+        items.push(item.group(group));
+    }
+    let options = tr("Launch options");
+    items.push(row(tr("New remote profile…"), "", Icon::Plus, Edit(None)).group(options));
+    items.push(row(tr("Open folder…"), "", Icon::FolderOpen, Browse(None)).group(options));
+}
+
+// The empty path denotes the server's drive list, never a launch directory.
+fn parent(path: &str) -> Option<&str> {
+    let unix = path.starts_with('/');
+    let sep = if unix { '/' } else { '\\' };
+    let root = if unix { 1 } else { 3 };
+    let path = path.trim_end_matches(sep);
+    if path.len() < root {
+        return (!unix && !path.is_empty()).then_some("");
+    }
+    let end = path.rfind(sep)?.max(root);
+    path.get(..end)
+}
+
+fn typed_path(home: &str, input: &str) -> Option<String> {
+    let input = input.trim();
+    let unix = home.starts_with('/');
+    if input == "~" {
+        return Some(home.to_owned());
+    }
+    if let Some(rest) = input.strip_prefix("~/").or_else(|| {
+        if unix {
+            None
+        } else {
+            input.strip_prefix("~\\")
+        }
+    }) {
+        let sep = if unix { '/' } else { '\\' };
+        let path = format!("{}{sep}{rest}", home.trim_end_matches(sep));
+        return Some(if unix { path } else { path.replace('/', "\\") });
+    }
+    if unix {
+        return input.starts_with('/').then(|| input.to_owned());
+    }
+    if input.as_bytes().get(1) != Some(&b':') {
+        return None;
+    }
+    let path = input.replace('/', "\\");
+    catalog::absolute(&path).then_some(path)
+}
+
+fn folders(items: &mut Vec<Item>, page: Folders, launch: bool) {
+    use RemoteChoice::*;
+    if !items.is_empty() {
+        // A subsequent page replaces only the More row, keeping prior matches searchable.
+        items.pop();
+    } else if !page.path.is_empty() {
+        let label = if launch {
+            tr("Use this folder")
+        } else {
+            tr("Select this folder")
+        };
+        items.push(row(label, "", Icon::Check, Here));
+        if let Some(up) = parent(&page.path) {
+            items.push(row(
+                "..",
+                if up.is_empty() {
+                    tr("Drives")
+                } else {
+                    tr("Parent folder")
+                },
+                Icon::ArrowUp,
+                Enter(up.into()),
+            ));
+        }
+    }
+    for entry in page.entries {
+        items.push(row(entry.name, "", Icon::Folder, Enter(entry.path)));
+    }
+    if let Some(next) = page.next {
+        items.push(row(tr("More folders…"), "", Icon::ChevronRight, More(next)));
+    }
 }
 
 impl Launcher {
     pub(super) fn nested(&self) -> bool {
-        self.profile.is_some()
+        !matches!(self.view, View::Programs)
     }
 
-    fn launch(&self, alias: String, location: remote::Location, history_mib: u32) -> Action {
+    pub(super) fn browsing(&self) -> bool {
+        matches!(self.view, View::Folders { .. })
+    }
+
+    pub(super) fn jump(&self, query: &str) -> Option<String> {
+        if !self.browsing() {
+            return None;
+        }
+        typed_path(&self.profiles.home, query)
+    }
+
+    pub(super) fn editable_count(&self) -> usize {
+        if self.nested() {
+            0
+        } else {
+            self.profiles.saved.len()
+        }
+    }
+
+    fn launch(&self, index: usize, location: Location, history_mib: u32) -> Action {
         Open {
-            label: format!("{} · {alias}", self.target.host.alias),
+            label: format!(
+                "{} · {}",
+                self.target.host.alias,
+                self.profiles.get(index).name
+            ),
             target: Some((*self.target).clone()),
-            launch: remote::Launch::Profile {
-                alias,
-                location,
-                history_mib,
-            },
+            launch: self.profiles.launch(index, location, history_mib),
         }
         .action()
     }
 
-    fn populate(&mut self, items: &mut Vec<Item>, result: io::Result<Catalog>) {
-        use RemoteChoice::*;
-        let mut push = |label: String, detail: String, icon: Icon, choice| {
-            items.push(Item::new(
-                label,
-                detail,
-                Some(icon),
-                Some(Action::RemoteChoice(choice)),
-            ))
-        };
-        if self.nested() {
-            push(tr("Back").into(), String::new(), Icon::ChevronLeft, Back);
-        }
-        match result {
-            Err(e) => items.push(Item::new(e.to_string(), "", Some(Icon::Lock), None)),
-            Ok(Catalog::Profiles(profiles)) => {
-                if profiles.is_empty() {
-                    items.push(Item::new(
-                        tr("No saved profiles on this host"),
-                        "",
-                        Some(Icon::Server),
-                        None,
-                    ));
-                    return;
+    fn header(&self, ui: &mut Ui<'_>, t: &Tokens) -> Option<RemoteChoice> {
+        let mut action = None;
+        ui.row()
+            .w_fill()
+            .px(10.)
+            .py(4.)
+            .items_center()
+            .gap(8.)
+            .children(|ui| {
+                if self.nested() {
+                    if kit::chrome_button(ui, t, Icon::ChevronLeft, tr("Back"), "Esc") {
+                        action = Some(RemoteChoice::Back);
+                    }
+                } else {
+                    ui.icon(Icon::Server).size(15.).text_color(t.muted);
                 }
-                for p in profiles {
-                    let (icon, detail, choice) =
-                        if let Some(link) = crate::serial::from_command(&p.command) {
-                            (
-                                Icon::Usb,
-                                crate::serial::profile(&link),
-                                Serial(p.name.clone()),
-                            )
+                ui.text(format_args!(
+                    "{} / {}",
+                    self.target.host.alias, self.target.service
+                ))
+                .font_weight(super::WEIGHT_TITLE)
+                .text_size(FS_LABEL)
+                .text_color(t.text);
+                let detail = match &self.view {
+                    View::Programs => self.cwd.as_str(),
+                    View::Folders { shell, path } => {
+                        if let Some(index) = shell {
+                            ui.text(&self.profiles.get(*index).name)
+                                .text_size(FS_LABEL)
+                                .text_color(t.muted);
+                        }
+                        if path.is_empty() { tr("Drives") } else { path }
+                    }
+                    View::Serial(index) => &self.profiles.get(*index).name,
+                    View::Editor(editor) => {
+                        if editor.original().is_some() {
+                            tr("Edit profile")
                         } else {
-                            let program = p.command[0]
-                                .rsplit(['/', '\\'])
-                                .next()
-                                .unwrap_or_default()
-                                .chars()
-                                .filter(|c| !c.is_control())
-                                .take(128)
-                                .collect();
-                            (Icon::Terminal, program, Shell(p.name.clone()))
-                        };
-                    push(p.name, detail, icon, choice);
+                            tr("New profile")
+                        }
+                    }
+                };
+                let hit = ui
+                    .text(detail)
+                    .font(CHROME_MONO)
+                    .w_fill()
+                    .truncate()
+                    .text_size(FS_LABEL)
+                    .text_color(t.muted)
+                    .response();
+                ui.tooltip(&hit, detail);
+                if self.browsing()
+                    && detail != self.profiles.home
+                    && kit::chrome_button(ui, t, Icon::FolderOpen, tr("Home directory"), "~")
+                {
+                    action = Some(RemoteChoice::Enter(self.profiles.home.clone()));
                 }
-            }
-            Ok(Catalog::Folders(page)) => {
-                self.path = page.path;
-                if !self.path.is_empty() {
-                    push(
-                        tr("Use this folder").into(),
-                        self.path.clone(),
-                        Icon::Check,
-                        Here,
-                    );
+                if !self.nested()
+                    && self.request.is_none()
+                    && (kit::chrome_button(ui, t, Icon::Refresh, tr("Refresh"), "F5")
+                        || ui.input().preedit.is_empty() && ui.take_key(Key::F5))
+                {
+                    action = Some(RemoteChoice::Refresh);
                 }
-                for entry in page.entries {
-                    push(entry.name, String::new(), Icon::Folder, Enter(entry.path));
-                }
-                if let Some(next) = page.next {
-                    push(
-                        tr("More folders…").into(),
-                        String::new(),
-                        Icon::ChevronRight,
-                        More(next),
-                    );
-                }
-            }
-        }
+            });
+        action
     }
 }
 
 impl Palette {
-    pub fn new_remote(&mut self, ui: &Ui<'_>, target: Box<remote::Target>) -> io::Result<()> {
-        let request = catalog::profiles(&target, ui.waker())?;
-        self.begin(Surface::Remote(Launcher {
+    pub fn new_remote(
+        &mut self,
+        client: &remote::Client,
+        target: Box<remote::Target>,
+    ) -> io::Result<()> {
+        let request = catalog::profiles(&target, client)?;
+        self.begin(Surface::Remote(Box::new(Launcher {
+            client: client.clone(),
             target,
             request: Some(request),
-            profile: None,
-            serial: false,
-            path: String::new(),
-            parents: Vec::new(),
-        }));
+            profiles: Profiles::default(),
+            view: View::Programs,
+            cwd: String::new(),
+            previous: Default::default(),
+            select_after_save: None,
+        })));
         Ok(())
     }
 
@@ -136,64 +291,113 @@ impl Palette {
         let Surface::Remote(picker) = &mut self.surface else {
             unreachable!()
         };
+        if matches!(pick, Browse(_) | Serial(_) | Edit(_)) {
+            picker.previous = (std::mem::take(&mut self.query), self.selected);
+        }
+        let mut restore = false;
         match pick {
-            Shell(alias) => {
+            Shell(i) => {
                 return Ok(Some(picker.launch(
-                    alias,
-                    remote::Location::Shell(None),
+                    i,
+                    Location::Shell(picker.cwd.clone()),
                     history_mib,
                 )));
             }
-            Here => {
-                let location = if picker.serial {
-                    remote::Location::Serial(self.query.trim().into())
-                } else {
-                    remote::Location::Shell(Some(picker.path.clone()))
-                };
-                return Ok(Some(picker.launch(
-                    picker.profile.clone().unwrap(),
-                    location,
-                    history_mib,
-                )));
-            }
-            Browse(alias) => {
-                picker.request = Some(catalog::folders(&picker.target, "", None, ui.waker())?);
-                picker.profile = Some(alias);
-            }
-            Serial(alias) => {
-                picker.profile = Some(alias);
-                picker.serial = true;
-            }
-            Enter(path) => {
-                picker.request = Some(catalog::folders(&picker.target, &path, None, ui.waker())?);
-                picker
-                    .parents
-                    .push(std::mem::replace(&mut picker.path, path));
-            }
-            More(cursor) => {
+            Here => match &picker.view {
+                View::Serial(i) => {
+                    return Ok(Some(picker.launch(
+                        *i,
+                        Location::Serial(self.query.trim().into()),
+                        history_mib,
+                    )));
+                }
+                View::Folders {
+                    shell: Some(i),
+                    path,
+                } => {
+                    return Ok(Some(picker.launch(
+                        *i,
+                        Location::Shell(path.clone()),
+                        history_mib,
+                    )));
+                }
+                View::Folders { shell: None, path } => {
+                    picker.cwd.clone_from(path);
+                    picker.view = View::Programs;
+                    programs(&mut self.items, &picker.profiles);
+                }
+                _ => unreachable!(),
+            },
+            Browse(shell) => {
                 picker.request = Some(catalog::folders(
                     &picker.target,
-                    &picker.path,
-                    Some(&cursor),
-                    ui.waker(),
+                    &picker.cwd,
+                    None,
+                    &picker.client,
                 )?);
+                picker.view = View::Folders {
+                    shell,
+                    path: picker.cwd.clone(),
+                };
+                self.items.clear();
+            }
+            Serial(i) => picker.view = View::Serial(i),
+            Edit(index) => {
+                let original = index.map(|i| picker.profiles.saved[i].clone());
+                picker.view =
+                    View::Editor(Editor::new(original, picker.profiles.home.starts_with('/')));
+            }
+            Enter(path) => {
+                let View::Folders { path: here, .. } = &mut picker.view else {
+                    unreachable!()
+                };
+                picker.request = Some(catalog::folders(
+                    &picker.target,
+                    &path,
+                    None,
+                    &picker.client,
+                )?);
+                *here = path;
+                self.items.clear();
+            }
+            More(cursor) => {
+                let View::Folders { path, .. } = &picker.view else {
+                    unreachable!()
+                };
+                picker.request = Some(catalog::folders(
+                    &picker.target,
+                    path,
+                    Some(&cursor),
+                    &picker.client,
+                )?);
+                self.focus_search = true;
+                self.error.clear();
+                ui.request_repaint();
+                return Ok(None);
+            }
+            Refresh => {
+                picker.request = Some(catalog::profiles(&picker.target, &picker.client)?);
+                picker.view = View::Programs;
+                self.items.clear();
             }
             Back => {
-                if let Some(parent) = picker.parents.last() {
-                    picker.request =
-                        Some(catalog::folders(&picker.target, parent, None, ui.waker())?);
-                    picker.path = picker.parents.pop().unwrap();
-                } else {
-                    picker.request = Some(catalog::profiles(&picker.target, ui.waker())?);
-                    picker.profile = None;
-                    picker.serial = false;
-                    picker.path.clear();
+                if picker.request.is_some() && matches!(picker.view, View::Editor(_)) {
+                    return Ok(None);
                 }
+                picker.request = None;
+                picker.select_after_save = None;
+                picker.view = View::Programs;
+                programs(&mut self.items, &picker.profiles);
+                restore = true;
             }
         }
-        self.items.clear();
-        self.query.clear();
-        self.selected = 0;
+        self.error.clear();
+        if restore {
+            (self.query, self.selected) = std::mem::take(&mut picker.previous);
+        } else {
+            self.query.clear();
+            self.selected = 0;
+        }
         self.focus_search = true;
         ui.request_repaint();
         Ok(None)
@@ -208,78 +412,196 @@ impl Palette {
         let Surface::Remote(picker) = &mut self.surface else {
             unreachable!()
         };
-        if let Some(req) = &mut picker.request
-            && let Some(reply) = req.poll()
-        {
+        if let Some(reply) = picker.request.as_mut().and_then(Request::poll) {
             picker.request = None;
-            picker.populate(&mut self.items, reply);
-            self.selected = usize::from(
-                picker.nested() && self.items.len() > 1 && self.items[1].action.is_some(),
-            );
-        }
-        ui.row()
-            .w_fill()
-            .px(12.)
-            .py(8.)
-            .items_center()
-            .gap(8.)
-            .children(|ui| {
-                ui.icon(Icon::Server).size(15.).text_color(t.muted);
-                ui.text(format_args!(
-                    "{} / {}",
-                    picker.target.host.alias, picker.target.service
-                ))
-                .font_weight(super::WEIGHT_TITLE)
-                .text_size(FS_LABEL)
-                .text_color(t.text);
-                if let Some(alias) = &picker.profile {
-                    ui.text(alias).text_size(FS_LABEL).text_color(t.muted);
+            match reply {
+                Ok(Catalog::Changed) => return Some(Action::RemoteChoice(RemoteChoice::Refresh)),
+                Ok(Catalog::Profiles(profiles)) => {
+                    if picker.cwd.is_empty() {
+                        picker.cwd.clone_from(&profiles.home);
+                    }
+                    programs(&mut self.items, &profiles);
+                    self.selected = picker
+                        .select_after_save
+                        .take()
+                        .and_then(|name| profiles.saved.iter().position(|p| p.matches(&name)))
+                        .map_or(0, |i| i + usize::from(profiles.login.is_some()));
+                    picker.profiles = profiles;
                 }
-                ui.text(&picker.path)
-                    .font(CHROME_MONO)
-                    .w_fill()
-                    .truncate()
-                    .text_size(FS_LABEL)
-                    .text_color(t.muted);
-            });
+                Ok(Catalog::Folders(page)) => {
+                    let View::Folders { shell, path } = &picker.view else {
+                        unreachable!()
+                    };
+                    if page.path == *path {
+                        folders(&mut self.items, page, shell.is_some());
+                    } else {
+                        self.error = tr("Invalid ReConsole service reply").into();
+                    }
+                }
+                Err(error) => match &mut picker.view {
+                    View::Editor(editor) => editor.error(error.to_string()),
+                    _ => self.error = error.to_string(),
+                },
+            }
+            self.focus_search = true;
+        }
+        if let Some(choice) = picker.header(ui, t) {
+            return Some(Action::RemoteChoice(choice));
+        }
         if picker.request.is_some() {
-            ui.column().w_fill().p(14.).children(|ui| {
-                ui.text(tr("Loading…"))
-                    .text_size(FS_LABEL)
-                    .text_color(t.muted);
-            });
+            let label = if matches!(picker.view, View::Editor(_)) {
+                tr("Saving…")
+            } else {
+                tr("Loading…")
+            };
+            ui.column()
+                .w_fill()
+                .p(14.)
+                .children(|ui| kit::notice(ui, label, t.muted));
             return None;
         }
-        if picker.serial {
-            let mut launch = ui.input().preedit.is_empty() && ui.take_key(Key::Enter);
-            ui.row()
+        if !self.error.is_empty() {
+            ui.column()
                 .w_fill()
-                .items_center()
-                .gap(8.)
-                .p(12.)
-                .children(|ui| {
-                    ui.text(tr("Device"))
-                        .text_size(FS_LABEL)
-                        .text_color(t.muted);
-                    kit::editors(ui, |ui| {
-                        ui.text_input(&mut self.query)
-                            .placeholder("COM4")
-                            .w_fill()
-                            .autofocus();
-                    });
-                    launch |= kit::button(
-                        ui,
-                        t,
-                        tr("Open"),
-                        kit::ButtonKind::Primary,
-                        72.,
-                        None,
-                        self.query.trim().is_empty(),
-                    );
-                });
-            return (launch && !self.query.trim().is_empty())
-                .then_some(Action::RemoteChoice(RemoteChoice::Here));
+                .px(12.)
+                .py(8.)
+                .children(|ui| kit::notice(ui, &self.error, t.bad));
+            if !picker.nested() {
+                return None;
+            }
         }
-        self.list(ui, t, Page::Local, tabs, &[])
+        match &mut picker.view {
+            View::Editor(editor) => {
+                let mut new = match editor.ui(ui, t)? {
+                    Edit::Cancel => return Some(Action::RemoteChoice(RemoteChoice::Back)),
+                    Edit::Save(profile) => Some(profile),
+                    Edit::Remove => None,
+                };
+                // A service's PATH can be narrower than an SSH login's. Bind a new
+                // bare program to its detected executable, never rewrite existing argv.
+                if let Some(p) = &mut new
+                    && editor
+                        .original()
+                        .is_none_or(|old| old.command[0] != p.command[0])
+                    && let Some(exe) = picker
+                        .profiles
+                        .discovered
+                        .iter()
+                        .chain(&picker.profiles.login)
+                        .map(|p| &p.command[0])
+                        .find(|exe| exe.rsplit(['/', '\\']).next() == Some(p.command[0].as_str()))
+                {
+                    p.command[0].clone_from(exe);
+                }
+                match catalog::change_profile(
+                    &picker.target,
+                    &picker.client,
+                    editor.original(),
+                    new.as_ref(),
+                ) {
+                    Ok(request) => {
+                        picker.select_after_save = new.map(|p| p.name);
+                        picker.request = Some(request);
+                    }
+                    Err(error) => editor.error(error.to_string()),
+                }
+                ui.request_repaint();
+                None
+            }
+            View::Serial(_) => {
+                let mut launch = ui.input().preedit.is_empty() && ui.take_key(Key::Enter);
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .gap(8.)
+                    .p(12.)
+                    .children(|ui| {
+                        ui.text(tr("Device"))
+                            .text_size(FS_LABEL)
+                            .text_color(t.muted);
+                        kit::editors(ui, |ui| {
+                            ui.text_input(&mut self.query)
+                                .placeholder("COM4")
+                                .w_fill()
+                                .autofocus();
+                        });
+                        launch |= kit::button(
+                            ui,
+                            t,
+                            tr("Open"),
+                            kit::ButtonKind::Primary,
+                            72.,
+                            None,
+                            self.query.trim().is_empty(),
+                        );
+                    });
+                (launch && !self.query.trim().is_empty())
+                    .then_some(Action::RemoteChoice(RemoteChoice::Here))
+            }
+            View::Folders { .. } | View::Programs => {
+                if !picker.nested() && picker.profiles.legacy {
+                    ui.column().w_fill().px(12.).pb(6.).children(|ui| {
+                        kit::notice(
+                            ui,
+                            tr("Update remote ReConsole for automatic profile discovery."),
+                            t.muted,
+                        )
+                    });
+                }
+                let browsing = picker.browsing();
+                ui.key(browsing, |ui| self.list(ui, t, Page::Local, tabs, &[]))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn enter_defaults_to_account_shell_even_if_a_saved_alias_matches() {
+        let profiles: Profiles = serde_json::from_value(json!({
+            "home":"/home/a", "history":false,
+            "login":{"name":"Bash","command":["/bin/bash"]},
+            "saved":[{"name":"Bash","command":["/srv/different", "--secret-argument"]}],
+            "discovered":[{"name":"Zsh","command":["/usr/bin/zsh"]}]
+        }))
+        .unwrap();
+        let mut items = Vec::new();
+        programs(&mut items, &profiles);
+        let selected = |n: usize| {
+            let Some(Action::RemoteChoice(RemoteChoice::Shell(index))) = items[n].action else {
+                panic!()
+            };
+            profiles.get(index).command[0].as_str()
+        };
+        assert_eq!(selected(0), "/bin/bash");
+        assert_eq!(selected(1), "/srv/different");
+        assert!(!items[1].search.contains("secret-argument"));
+        assert_eq!(selected(2), "/usr/bin/zsh");
+    }
+
+    #[test]
+    fn navigation_keeps_remote_roots_and_unix_backslashes_intact() {
+        assert_eq!(parent("/home/alice"), Some("/home"));
+        assert_eq!(parent(r"/a\b/c"), Some(r"/a\b"));
+        assert_eq!(parent("/tmp/"), Some("/"));
+        assert_eq!(parent("/"), None);
+        assert_eq!(parent(r"D:\work"), Some(r"D:\"));
+        assert_eq!(parent(r"D:\"), Some(""));
+        assert_eq!(parent(""), None);
+        assert_eq!(
+            typed_path("/home/a", "~/项目 A").as_deref(),
+            Some("/home/a/项目 A")
+        );
+        assert_eq!(typed_path("/", "~/tmp").as_deref(), Some("/tmp"));
+        assert_eq!(
+            typed_path(r"C:\Users\A", "D:/src").as_deref(),
+            Some(r"D:\src")
+        );
+        assert_eq!(typed_path("/home/a", "D:/src"), None);
+        assert_eq!(typed_path(r"C:\Users\A", "/tmp"), None);
     }
 }

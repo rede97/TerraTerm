@@ -55,11 +55,23 @@ portable=terraterm-windows-x64.zip
 packages=("$portable")
 if [[ ${3:-} == --installer ]]; then
     version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
-    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    # Keep the pinned compiler private to this build. No system installation or PATH changes.
-    curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -o "$stage/innosetup-6.7.3.exe"
-    echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $stage/innosetup-6.7.3.exe" | sha256sum --check
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]{0,4})?$ ]] || {
+        echo 'Expected X.Y.Z or X.Y.Z-beta.N' >&2
+        exit 1
+    }
+    IFS=. read -r major minor patch beta <<< "${version/-beta./.}"
+    (( major <= 65535 && minor <= 65535 && patch <= 65535 && ${beta:-0} <= 65535 ))
+    # Reuse the download, never an unverified compiler or a system installation.
+    pinned=9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
+    cache=target/innosetup-6.7.3.exe
+    if [[ -f $cache ]]; then
+        cp -- "$cache" "$stage/innosetup-6.7.3.exe"
+    else
+        curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -o "$stage/innosetup-6.7.3.exe"
+    fi
+    echo "$pinned  $stage/innosetup-6.7.3.exe" | sha256sum --check
+    if [[ ! -f $cache ]]; then cp -- "$stage/innosetup-6.7.3.exe" "$cache"; fi
     MSYS2_ARG_CONV_EXCL='*' "$stage/innosetup-6.7.3.exe" /PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES \
         /NORESTART /NOICONS "/DIR=$(cygpath -aw "$stage/inno")" "/LOG=$(cygpath -aw "$stage/compiler.log")" \
         || { tail -25 "$stage/compiler.log"; exit 1; }

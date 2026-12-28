@@ -114,6 +114,23 @@ mod tests {
     }
 
     #[test]
+    fn explorer_directories_never_restore_old_tabs_or_become_commands() {
+        for (arg, directory) in [
+            (r"C:\\.", r"C:\"),
+            (r"D:\工作 & notes (1)\.", r"D:\工作 & notes (1)"),
+        ] {
+            let options = parse(["--cwd", arg].map(String::from).into_iter())
+                .unwrap()
+                .unwrap();
+            assert!(matches!(options.launch, Launch::New));
+            assert_eq!(
+                options.cwd.as_deref(),
+                Some(std::path::Path::new(directory))
+            );
+        }
+    }
+
+    #[test]
     fn recent_replay_cannot_override_the_server_launch() {
         let options = parse(
             ["--instance", "local", "--recent", "abc-1"]

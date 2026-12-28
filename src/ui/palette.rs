@@ -7,6 +7,7 @@ mod forwards;
 mod inspect;
 mod items;
 mod launcher;
+mod profile;
 use launcher::Launcher;
 
 use super::{
@@ -17,7 +18,6 @@ use super::{
     pane::render::{CHROME_MONO, TAB_FONT},
     serial_editor,
     session::{Identity, Kind, Session},
-    sharing,
     theme::{FS_BODY, FS_CAPTION, FS_LABEL, Tokens, WEIGHT_TITLE, WEIGHT_UI},
 };
 use crate::{
@@ -50,7 +50,6 @@ pub enum Page {
     Tabs,
     Sessions,
     Inspect,
-    Sharing,
     Recent,
     Local,
     Ssh,
@@ -69,7 +68,6 @@ impl Page {
             Self::Tabs => tr("Switch tab"),
             Self::Sessions => tr("ReConsole sessions"),
             Self::Inspect => tr("Session details"),
-            Self::Sharing => tr("Share this PC"),
             Self::Recent => tr("Recent launches"),
             Self::Local => tr("New local terminal"),
             Self::Ssh => tr("Local OpenSSH"),
@@ -204,8 +202,7 @@ enum Surface {
     #[default]
     Closed,
     Page(Page),
-    Remote(Launcher),
-    Sharing(Box<sharing::Panel>),
+    Remote(Box<Launcher>),
     Inspect(inspect::Inspector),
     Forwards(forwards::State),
     Serial(Box<serial_editor::Editor>),
@@ -218,7 +215,6 @@ impl Surface {
             Self::Closed => return None,
             Self::Page(page) => *page,
             Self::Remote(_) => Page::Local,
-            Self::Sharing(_) => Page::Sharing,
             Self::Inspect(_) => Page::Inspect,
             Self::Forwards(_) => Page::Forwards,
             Self::Serial(_) => Page::Serial,
@@ -315,18 +311,17 @@ impl Palette {
 
     pub fn can_switch(&self) -> bool {
         self.confirm_clear.is_none()
-            && !matches!(self.surface, Surface::Sharing(_) | Surface::Inspect(_))
+            && !matches!(self.surface, Surface::Inspect(_))
             && self.surface.page().is_none_or(|page| !page.dialog())
     }
 
-    pub fn share(&mut self, instance: &str) {
-        self.begin(Surface::Sharing(Box::new(sharing::Panel::new(
-            instance.to_owned(),
-        ))));
-    }
-
-    pub fn inspect(&mut self, ui: &Ui<'_>, session: Box<Session>, confirm: bool) -> io::Result<()> {
-        let panel = inspect::Inspector::new(ui, session, confirm)?;
+    pub fn inspect(
+        &mut self,
+        client: &crate::remote::Client,
+        session: Box<Session>,
+        confirm: bool,
+    ) -> io::Result<()> {
+        let panel = inspect::Inspector::new(client, session, confirm)?;
         self.begin(Surface::Inspect(panel));
         Ok(())
     }
@@ -360,10 +355,6 @@ impl Palette {
 
     pub fn close(&mut self) {
         self.begin(Surface::Closed);
-    }
-
-    fn browsing(&self) -> bool {
-        matches!(&self.surface, Surface::Remote(launcher) if launcher.nested())
     }
 
     fn current<'a>(&self, tabs: &'a [Tab]) -> Option<&'a Tab> {
@@ -566,7 +557,13 @@ impl Palette {
         let history_keys = page.has_history() && !composing && ui.window_focused();
         let plain_delete = ui.input().shortcuts.contains(&Shortcut::new(Key::Delete));
         let delete = history_keys && self.delete_pressed(ui);
-        let browsing = self.browsing();
+        let remote = match &self.surface {
+            Surface::Remote(launcher) => Some(launcher.as_ref()),
+            _ => None,
+        };
+        let browsing = remote.is_some_and(Launcher::browsing);
+        let saved = remote.map_or(0, Launcher::editable_count);
+        let edit = saved != 0 && !composing && ui.take_key(Key::F2);
         let can_pick_folder = page == Page::Local && self.folder.is_none() && !browsing;
         let tab = (history_keys || can_pick_folder && !composing && ui.window_focused())
             && !ctrl
@@ -610,7 +607,7 @@ impl Palette {
                     let search = ui
                         .text_input(&mut self.query)
                         .placeholder(if browsing {
-                            tr("Search folders…")
+                            tr("Search folders or enter a path…")
                         } else {
                             page.placeholder()
                         })
@@ -628,11 +625,15 @@ impl Palette {
                 });
             });
         kit::hairline(ui, t);
+        let jump = remote.and_then(|launcher| launcher.jump(&self.query));
         let query = self.query.trim().to_lowercase();
         self.visible.clear();
         let mut group = None;
         let mut groups = 0;
         for (index, item) in self.items.iter().enumerate() {
+            if jump.is_some() {
+                break;
+            }
             if query
                 .split_whitespace()
                 .all(|term| item.search.contains(term))
@@ -657,6 +658,18 @@ impl Palette {
             self.items.len()
         };
         ui.scroll().w_fill().h(height).py(4.).children(|ui| {
+            if let Some(path) = jump {
+                let item = Item::new(
+                    tr("Go to folder"),
+                    &path,
+                    Some(Icon::FolderOpen),
+                    Some(Action::RemoteChoice(RemoteChoice::Enter(path.clone()))),
+                );
+                if Self::row(ui, t, &item, true, false).clicked() || enter {
+                    action = item.action;
+                }
+                return;
+            }
             if count == 0 {
                 ui.column().w_fill().py(16.).center().children(|ui| {
                     ui.text(if page == Page::Recent && entries.is_empty() {
@@ -691,6 +704,13 @@ impl Palette {
                         }
                         if !armed && !delete && (hit.clicked() || (picked && enter)) {
                             action = item.action.clone();
+                        }
+                        if let Some(Action::RemoteChoice(RemoteChoice::Shell(i))) = &item.action
+                            && *i < saved
+                            && (kit::chrome_button(ui, t, Icon::Edit, tr("Edit profile"), "F2")
+                                || picked && edit)
+                        {
+                            action = Some(Action::RemoteChoice(RemoteChoice::Edit(Some(*i))));
                         }
                         if index >= history_start {
                             let entry = &entries[index - history_start];
@@ -737,8 +757,8 @@ impl Palette {
                                 Some(Action::Start(profile)) => {
                                     Some(Action::OpenFolder(Some(profile.clone())))
                                 }
-                                Some(Action::RemoteChoice(RemoteChoice::Shell(alias))) => {
-                                    Some(Action::RemoteChoice(RemoteChoice::Browse(alias.clone())))
+                                Some(Action::RemoteChoice(RemoteChoice::Shell(i))) => {
+                                    Some(Action::RemoteChoice(RemoteChoice::Browse(Some(*i))))
                                 }
                                 _ => None,
                             };
@@ -792,7 +812,12 @@ impl Palette {
                     }
                 }
                 if !history {
-                    hint(ui, "Esc", Some(Icon::Close), tr("Cancel"));
+                    hint(
+                        ui,
+                        "Esc",
+                        Some(Icon::Close),
+                        if browsing { tr("Back") } else { tr("Cancel") },
+                    );
                 }
                 ui.spacer();
                 if page == Page::Ssh {
@@ -868,7 +893,7 @@ impl Palette {
         };
         let mut action = None;
         let mut dismiss = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
-        if dismiss && self.browsing() {
+        if dismiss && matches!(&self.surface, Surface::Remote(launcher) if launcher.nested()) {
             return Some(Action::RemoteChoice(RemoteChoice::Back));
         }
         if dismiss
@@ -936,10 +961,6 @@ impl Palette {
                             self.error = e.to_string();
                             ui.request_repaint();
                         }
-                    }
-            } else if let Surface::Sharing(panel) = &mut self.surface {
-                    if ui.key(page, |ui| panel.ui(ui, &t)) {
-                        action = Some(Action::ServiceSettings);
                     }
             } else if let Surface::Inspect(panel) = &mut self.surface {
                     action = ui.key(page, |ui| panel.ui(ui, &t, &mut dismiss));

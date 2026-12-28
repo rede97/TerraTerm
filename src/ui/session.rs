@@ -175,7 +175,9 @@ impl Open {
             remote::Launch::Attach { name, pid } | remote::Launch::Observe { name, pid } => {
                 (name, *pid)
             }
-            remote::Launch::Replay(_) | remote::Launch::Profile { .. } => return None,
+            remote::Launch::Replay(_)
+            | remote::Launch::Profile { .. }
+            | remote::Launch::Command { .. } => return None,
         };
         Some(Identity {
             target: self.target.as_ref(),
@@ -221,7 +223,6 @@ pub(super) struct Session {
     pub(super) attached: bool,
     pub(super) title: String,
     pub(super) directory: String,
-    pub(super) can_abort: bool,
     pub(super) profile: String,
     pub(super) command: String,
     pub(super) status: &'static str,
@@ -254,7 +255,6 @@ impl Session {
     ) -> Self {
         let mut info = Self {
             source: Source::Local,
-            can_abort: true,
             name: session.name.clone(),
             pid: host.pid,
             attached: host.attached,
@@ -274,11 +274,9 @@ impl Session {
         title: &str,
         directory: &str,
         status: &'static str,
-        can_abort: bool,
     ) -> Self {
         Self {
             source: Source::Remote(Box::new(target.clone())),
-            can_abort,
             name: row.name.clone(),
             pid: row.pid,
             attached: row.attached,
@@ -298,7 +296,6 @@ impl Session {
     ) -> Self {
         Self {
             source: Source::Ssh(mark.clone()),
-            can_abort: true,
             name: client.endpoint.clone(),
             pid: 0,
             attached: true,

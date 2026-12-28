@@ -18,7 +18,13 @@ TerraTerm brings local shells, SSH connections, and serial consoles into one wor
 
 Download the [Windows x64 installer](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe), verify its [SHA-256 checksum](https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe.sha256) and run it. Start TerraTerm from the Start menu. Both the per-user installer and the portable ZIP include matching `reconsole.exe`, `luncher.exe` and persistent `OpenConsole.exe`. No `conpty.dll` is required. Installing does not enable sharing or startup.
 
-Finish running sessions, including detached ones, stop the bundled ReConsole manager and close TerraTerm before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
+Setup offers **Open TerraTerm here** for folders, folder backgrounds and drives. On Windows 11, look under **Show more options**. The command opens the default profile in that directory instead of restoring old tabs. Run Setup again to change the menu option.
+
+Installed copies check GitHub at startup and daily while running. TerraTerm downloads the x64 installer in the background, verifies its SHA-256 against the GitHub release asset and starts it silently when the last window closes. If other windows, detached sessions or the bundled ReConsole service still hold files, installation waits until a later exit. No sessions are stopped. **Settings → General → Updates** shows the channel and status. Portable copies check manually and link to the release instead of replacing files.
+
+**Stable** installations never receive previews. To try a **Beta**, install a [prerelease](https://github.com/rede97/TerraTerm/releases) such as `v0.2.0-beta.1` manually. It follows newer betas until the matching or a later stable version ships, then returns to stable automatically.
+
+Versions without the updater, including 0.1.0, need one manual upgrade. Finish running sessions, stop the bundled ReConsole manager and close TerraTerm before upgrading or uninstalling. Uninstalling leaves your settings and session data in place.
 
 <details>
 <summary>Build from source</summary>
@@ -67,9 +73,9 @@ Click the folder icon to the right of a local shell, or select the shell in `Ctr
 
 Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Local** lists running sessions and launch history for the same user and namespace. `Ctrl+Shift+R` still searches both lists; `Ctrl+Shift+H` searches history alone. Use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
 
-Click **+** beside **Session** to open the launcher. On a remote host, choose one of its saved ReConsole profiles; `Tab` on a shell browses directories on that host. The trash button beside **History** clears only the selected host's history after confirmation, never its sessions. Both remote actions require unrestricted management access. Terminal windows have a minimum size of 720 × 480 logical pixels.
+Click **+** beside **Session** to open the launcher. The trash button beside **History** clears only the selected host's history after confirmation, never its sessions. Terminal windows have a minimum size of 720 × 480 logical pixels.
 
-Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, command, directory, host PID and uptime. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client; remote termination requires management access. For built-in russh it disconnects instead. A history row's × removes only that entry.
+Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, command, directory, host PID and uptime. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client. For built-in russh it disconnects instead. A history row's × removes only that entry.
 
 Selecting a tab in another window of this app focuses that window. A session occupied by another client opens as a live, read-only text snapshot without input, resizing or scrollback replay. After the owner detaches, click the eye beside Search to request input. Access is exclusive and never forced. Closing a viewer or remote tab does not stop its host. Built-in russh connections are not shared.
 
@@ -77,19 +83,29 @@ On Windows, sharing requires the same user, logon, integrity level and trusted h
 
 ### Remote ReConsole
 
-On the computer you want to access, open **Settings → Service** for the current local instance. Turn on **Allow SSH** and start the service, or restart it to apply a change. Restarting disconnects clients and invalidates the invitation but leaves hosted sessions running. Use **Device access** to review fingerprints, approve requests and revoke devices. None of these controls target the host selected in the remote sidebar.
+The server icon beside the sidebar pin opens **Settings → Service** for this computer. A remote request starts ReConsole automatically when needed. **Anyone who can sign in to the SSH account can manage all its sessions and run programs as that user.** There is no separate ReConsole login.
 
-Choose **Start at sign-in** to start the manager when you log on to Windows, or **Start on SSH request** to let a paired device wake it. These modes are mutually exclusive. Neither enables Windows OpenSSH itself. Turn off on-demand startup first to keep the service stopped. Before moving a portable copy, turn off both modes and use its `luncher.exe --service NAME uninstall` to release its registration.
+**Start at sign-in** is optional. It starts the manager when you log on to Windows, without opening TerraTerm. Stopping or restarting the manager disconnects clients but leaves hosted sessions running. A subsequent SSH connection can start the service again.
 
-Use the key beside the sidebar pin to pair quickly. Generate a **Pairing key** to copy, show the same key as a **QR code** for a compatible scanner, or explicitly generate an **8-digit code** instead. Only one invitation is valid at a time. Share it privately and compare the device fingerprints before approving. **Approval must finish within 10 minutes of generation.** Each invitation can be used once. Approved devices can manage all current and future sessions, including running programs as you. Revoking a device does not stop its sessions.
+**Active SSH clients** shows self-reported names, applications, platforms and channel counts. These labels are not credentials. Set your name in **Settings → General → SSH client**, or leave it blank for `desktop-<computer>-terraterm`.
 
-Configure system OpenSSH separately. Opt into the installer's user PATH task or add the trusted portable directory to the SSH account's PATH. Verify the selected installation using `ssh HOST where.exe reconsole.exe`. New pairings use the client name in **Settings → General → Device pairing**. Leave it empty for `desktop-<computer>-terraterm`. Renaming the client does not change previous registrations or expand their permissions.
+The **remote computer** needs an SSH server. On Windows, Setup adds the installation folder to the current user's `PATH` automatically. For a portable ZIP, add the trusted folder to the SSH account's `PATH` yourself. In a new SSH session run `where.exe reconsole.exe` to check which copy is found first, especially if you also installed standalone ReConsole.
 
-**Remote → Add remote host** accepts enabled entries from `~/.ssh/config` or `ssh.json`, not temporary destinations. Unlike a local OpenSSH tab, this connects to **ReConsole on the remote machine**. Use a current ReConsole version supporting observation and PID-checked attachment, with `reconsole` on the remote SSH PATH. Verify the SSH host key and set up non-interactive OpenSSH login first.
+**Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Update both ends together: earlier device-key bridges are incompatible. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
 
-Choose a saved host and paste the pairing key (it includes the service name) or enter the numeric code and service name. The SSH destination always comes from the saved host, not the QR code. Alternatively, import an existing local `.rckey` for that service. On a CLI-only host, use `reconsole service start --allow-ssh`, then `reconsole pair` or `reconsole pair --digits`. After comparing fingerprints, run `reconsole devices approve NAME FINGERPRINT`. For a named instance put `--service NAME` before the subcommand.
+Expand a host and click **Session → +**. On Linux, `Enter` starts the account's default shell in its home directory, with `/bin/sh` as the fallback. No saved profile is required. The list also shows programs found on that host, such as Bash, Zsh and `omp`. Press `Tab` or `Ctrl+Enter` on a program to browse remote directories, or use **Open folder…** to pick a directory first. Type an absolute path or `~/project` and press `Enter` to go there.
 
-Expand a host to see its sessions and history. Selecting a history entry starts a new session there. Shift-click a free session to view it without taking input. Collapsing a host stops its list subscription only. Unpinning a host does not delete the device key or revoke the device; manage permissions on the host.
+**New remote profile…** saves a command and arguments on the selected host and service. `F2` or the pencil edits a saved shell profile. The directory is chosen at launch, not saved in the profile. Use an absolute executable path for programs outside the service's `PATH`. Do not put secrets in arguments.
+
+**Remote always uses built-in russh**, whether the profile comes from `ssh.json` or `~/.ssh/config`. No local OpenSSH client is required. Verify each host's fingerprint on first use, including jump hosts. TerraTerm keeps its own trusted host keys, so an alias previously used with OpenSSH may prompt again. Sign in with a private key, SSH agent, password, or keyboard-interactive authentication. Passwords are not saved.
+
+SSH config is a source of saved addresses, not an executable configuration. TerraTerm reads `HostName`, `User`, `Port`, `IdentityFile`, local `Include` files and `ProxyJump` chains. It does not run `ProxyCommand` or `Match exec`. Use `ProxyJump` instead of external proxy commands. Remote does not start profile port forwards.
+
+Windows, tabs and lists using the same login and route share a connection. It disconnects after 60 seconds without open channels. Reopen a disconnected host to reconnect; operations are never replayed automatically. Closing a remote tab does not stop the hosted session.
+
+For future logins, expand the remote host and choose **Install SSH public key**. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
+
+Expand a host to see its sessions and history. Selecting a history entry starts a new session there. Shift-click a free session to view it without taking input. Collapsing a host stops its list subscription only. Unpinning does not remove SSH keys.
 
 ### Local session and history shortcuts
 Select a running session from this window or a detached session. Press `Del` to highlight it in red, then press `Del` again to terminate it. `Esc`, changing the selection or editing the search cancels confirmation. Sessions in use by another window cannot be ended here.
@@ -177,7 +193,7 @@ Run these examples from the directory containing `terraterm.exe`:
 
 `-- PROGRAM ...` and `--ssh` tabs can be marked persistent just like local shells. ReConsole stores launch arguments. Keep passwords, tokens, and private key material out of command lines. Let OpenSSH handle SSH authentication.
 
-TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`. Update controls are not yet enabled.
+TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`.
 
 ## Build and package
 

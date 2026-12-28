@@ -40,10 +40,14 @@ fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, value: &str, copy: bool) {
 }
 
 impl Inspector {
-    pub(super) fn new(ui: &Ui<'_>, session: Box<Session>, confirm: bool) -> std::io::Result<Self> {
+    pub(super) fn new(
+        client: &crate::remote::Client,
+        session: Box<Session>,
+        confirm: bool,
+    ) -> std::io::Result<Self> {
         let request = session
             .target()
-            .map(|target| catalog::inspect(target, &session.name, ui.waker()))
+            .map(|target| catalog::inspect(target, &session.name, client))
             .transpose()?;
         Ok(Self {
             session,
@@ -118,27 +122,25 @@ impl Inspector {
             ) {
                 *dismiss = true;
             }
-            if session.can_abort
-                && kit::button(
-                    ui,
-                    t,
-                    if self.confirm {
-                        abort
-                    } else if ssh {
-                        tr("Disconnect…")
-                    } else {
-                        tr("Abort…")
-                    },
-                    if self.confirm {
-                        ButtonKind::DangerFill
-                    } else {
-                        ButtonKind::Danger
-                    },
-                    88.,
-                    None,
-                    self.request.is_some() || self.error.is_some(),
-                )
-            {
+            if kit::button(
+                ui,
+                t,
+                if self.confirm {
+                    abort
+                } else if ssh {
+                    tr("Disconnect…")
+                } else {
+                    tr("Abort…")
+                },
+                if self.confirm {
+                    ButtonKind::DangerFill
+                } else {
+                    ButtonKind::Danger
+                },
+                88.,
+                None,
+                self.request.is_some() || self.error.is_some(),
+            ) {
                 if self.confirm {
                     action = Some(session.abort());
                 } else {

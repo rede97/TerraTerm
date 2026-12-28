@@ -10,10 +10,12 @@ use super::{
 use crate::{
     i18n::tr,
     profiles::SshHost,
-    ssh::{self, Connection, Direction, Forward, Host, Prompt},
+    remote,
+    ssh::{self, Connection, Direction, Forward, Host, Prompt, Question},
 };
 use cpui::{IconName as Icon, Key, Place, Sizing, Ui};
-use std::{io, path::Path};
+use std::{cell::OnceCell, io, path::Path};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, input: impl FnOnce(&mut Ui<'_>)) {
     kit::field(ui, t, label, 94., FS_LABEL, |ui| kit::editors(ui, input));
@@ -129,15 +131,163 @@ impl ForwardEditor {
     }
 }
 
-pub(super) fn prompt(ui: &mut Ui<'_>, t: &Tokens, client: &mut Connection) -> bool {
-    let Some(q) = &mut client.question else {
-        return false;
-    };
+// Windows share SSH connections, but never credential input or modal state.
+pub(super) struct Remote {
+    pub pool: remote::Pool,
+    route: OnceCell<(remote::Client, UnboundedReceiver<remote::Prompt>)>,
+    pending: Option<remote::Prompt>,
+    generation: u64,
+}
+
+impl Remote {
+    pub fn new(pool: remote::Pool) -> Self {
+        Self {
+            pool,
+            route: OnceCell::new(),
+            pending: None,
+            generation: 0,
+        }
+    }
+
+    pub fn client(&self, ui: &Ui<'_>) -> &remote::Client {
+        &self.route.get_or_init(|| self.pool.client(ui.waker())).0
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some((_, inbox)) = self.route.get_mut() else {
+            return false;
+        };
+        while self
+            .pending
+            .as_ref()
+            .is_none_or(|p| p.question.reply.is_closed())
+        {
+            self.pending = inbox.try_recv().ok();
+            if self.pending.is_none() {
+                return false;
+            }
+            self.generation = self.generation.wrapping_add(1);
+        }
+        true
+    }
+
+    pub fn asking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    // While enrolling, use the *existing* modal. A second overlay underneath
+    // it would not have keyboard focus and Escape could cancel the wrong task.
+    pub fn prompt(&mut self, ui: &mut Ui<'_>, t: &Tokens, dialog: Option<&'static str>) {
+        let Some(pending) = &mut self.pending else {
+            return;
+        };
+        let result = ui.key(("remote-login", self.generation), |ui| {
+            if let Some(key) = dialog {
+                ui.open_dialog(key);
+                let answer = ui
+                    .dialog(key)
+                    .title("SSH · russh")
+                    .children(|ui| question(ui, t, &pending.endpoint, &mut pending.question))
+                    .flatten();
+                if ui.dialog_dismissed(key) {
+                    Some(false)
+                } else {
+                    answer
+                }
+            } else {
+                overlay(ui, t, &pending.endpoint, &mut pending.question)
+            }
+        });
+        if let Some(accept) = result {
+            let q = self.pending.take().unwrap().question;
+            if accept {
+                let _ = q.reply.send(q.answer);
+            }
+            ui.request_repaint();
+        }
+    }
+}
+
+fn question(ui: &mut Ui<'_>, t: &Tokens, endpoint: &str, q: &mut Question) -> Option<bool> {
     let mut accept = false;
-    let mut cancel = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
+    let mut cancel = false;
+    ui.column()
+        .w_fill()
+        .gap(10.)
+        .px(20.)
+        .py(16.)
+        .children(|ui| {
+            ui.text(endpoint)
+                .w_fill()
+                .text_size(FS_BODY)
+                .font_weight(WEIGHT_TITLE)
+                .text_color(t.text);
+            match &q.kind {
+                Prompt::Trust(fp) => {
+                    kit::notice(
+                        ui,
+                        tr("Verify the host key fingerprint before trusting this server."),
+                        t.warn,
+                    );
+                    ui.text(fp)
+                        .mono()
+                        .w_fill()
+                        .text_size(FS_LABEL)
+                        .text_color(t.text);
+                }
+                kind => {
+                    match kind {
+                        Prompt::Passphrase(path) => {
+                            ui.text(path.display())
+                                .w_fill()
+                                .truncate()
+                                .text_color(t.muted);
+                        }
+                        Prompt::Challenge(label) => {
+                            ui.text(label).w_fill().text_color(t.muted);
+                        }
+                        _ => {}
+                    }
+                    accept = kit::editors(ui, |ui| {
+                        ui.text_input(&mut q.answer)
+                            .password()
+                            .autofocus()
+                            .placeholder(if matches!(kind, Prompt::Passphrase(_)) {
+                                tr("Key passphrase")
+                            } else {
+                                tr("Password")
+                            })
+                            .w_fill()
+                            .submitted()
+                    });
+                }
+            }
+        });
+    kit::dialog_footer(ui, t, |ui| {
+        cancel |= kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 80., None, false);
+        accept |= kit::button(
+            ui,
+            t,
+            if matches!(q.kind, Prompt::Trust(_)) {
+                tr("Trust and save")
+            } else {
+                tr("Connect")
+            },
+            ButtonKind::Primary,
+            90.,
+            None,
+            false,
+        );
+    });
+    (cancel || accept).then_some(accept && !cancel)
+}
+
+fn overlay(ui: &mut Ui<'_>, t: &Tokens, endpoint: &str, q: &mut Question) -> Option<bool> {
+    let escape = ui.input().preedit.is_empty() && ui.take_key(Key::Escape);
     ui.overlay(Place::Fill).bg(t.scrim).children(|_| {});
     let width = (ui.window_size().0 - 32.).min(485.);
-    ui.overlay(Place::Center)
+    let answer = ui
+        .overlay(Place::Center)
         .w(width)
         .rounded(t.radius_sm)
         .border(1., t.line_strong)
@@ -145,83 +295,24 @@ pub(super) fn prompt(ui: &mut Ui<'_>, t: &Tokens, client: &mut Connection) -> bo
         .bg(t.well)
         .children(|ui| {
             kit::dialog_header(ui, t, "SSH · russh", None);
-            ui.column()
-                .w_fill()
-                .gap(10.)
-                .px(20.)
-                .py(16.)
-                .children(|ui| {
-                    ui.text(&client.endpoint)
-                        .w_fill()
-                        .text_size(FS_BODY)
-                        .font_weight(WEIGHT_TITLE)
-                        .text_color(t.text);
-                    match &q.kind {
-                        Prompt::Trust(fp) => {
-                            kit::notice(
-                                ui,
-                                tr("Verify the host key fingerprint before trusting this server."),
-                                t.warn,
-                            );
-                            ui.text(fp)
-                                .mono()
-                                .w_fill()
-                                .text_size(FS_LABEL)
-                                .text_color(t.text);
-                        }
-                        kind => {
-                            match kind {
-                                Prompt::Passphrase(path) => {
-                                    ui.text(path.display())
-                                        .w_fill()
-                                        .truncate()
-                                        .text_color(t.muted);
-                                }
-                                Prompt::Challenge(label) => {
-                                    ui.text(label).w_fill().text_color(t.muted);
-                                }
-                                _ => {}
-                            }
-                            accept = kit::editors(ui, |ui| {
-                                ui.text_input(&mut q.answer)
-                                    .password()
-                                    .autofocus()
-                                    .placeholder(if matches!(kind, Prompt::Passphrase(_)) {
-                                        tr("Key passphrase")
-                                    } else {
-                                        tr("Password")
-                                    })
-                                    .w_fill()
-                                    .submitted()
-                            });
-                        }
-                    }
-                });
-            kit::dialog_footer(ui, t, |ui| {
-                cancel |= kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 80., None, false);
-                accept |= kit::button(
-                    ui,
-                    t,
-                    if matches!(q.kind, Prompt::Trust(_)) {
-                        tr("Trust and save")
-                    } else {
-                        tr("Connect")
-                    },
-                    ButtonKind::Primary,
-                    90.,
-                    None,
-                    false,
-                );
-            });
+            question(ui, t, endpoint, q)
         });
-    if accept
-        && !cancel
-        && let Some(q) = client.question.take()
-    {
+    if escape { Some(false) } else { answer }
+}
+
+pub(super) fn prompt(ui: &mut Ui<'_>, t: &Tokens, client: &mut Connection) -> bool {
+    let Some(q) = &mut client.question else {
+        return false;
+    };
+    let Some(accept) = overlay(ui, t, &client.endpoint, q) else {
+        return false;
+    };
+    let q = client.question.take().unwrap();
+    if accept {
         let _ = q.reply.send(q.answer);
-        ui.request_repaint();
     }
-    cancel
+    ui.request_repaint();
+    !accept
 }
 
 const MODAL: &str = "ssh-profile";

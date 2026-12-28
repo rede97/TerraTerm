@@ -45,7 +45,12 @@ impl TerraTerm {
             (None, remote::Launch::Observe { name, pid }) => {
                 Connection::observe(&workspace.runtime, name, pid, ui.waker())?
             }
-            (None, remote::Launch::Replay(_) | remote::Launch::Profile { .. }) => {
+            (
+                None,
+                remote::Launch::Replay(_)
+                | remote::Launch::Profile { .. }
+                | remote::Launch::Command { .. },
+            ) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     tr("Choose a saved host"),
@@ -56,7 +61,7 @@ impl TerraTerm {
                 launch,
                 size.cols,
                 size.rows,
-                ui.waker(),
+                workspace.remote.client(ui),
             )?),
         };
         let view = conn.read_only();

@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pins refer to saved SSH entries. A missing or retargeted alias must never
 //! turn into a direct network destination, even if its name resembles one.
-use super::{Target, pairing_code, pairing_service};
+use super::Target;
 use crate::{
     i18n::tr,
     profiles::SshHost,
     settings::{self, Settings},
 };
-use reconsole_platform_windows::device::Identity;
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
+use std::{fs::File, io, path::Path};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,11 +16,6 @@ pub(crate) struct Source {
     pub alias: String,
     pub imported: bool,
     pub endpoint: String,
-}
-
-pub(crate) enum Access<'a> {
-    Existing(&'a str),
-    Pair(&'a str),
 }
 
 impl Source {
@@ -44,60 +33,37 @@ impl Source {
         let (_, host) = matches.next()?;
         matches.next().is_none().then_some(host)
     }
-    pub fn prepare<'a>(
-        &self,
-        settings: &Settings,
-        hosts: &[SshHost],
-        saved: impl Iterator<Item = &'a Pin>,
-        path: &Path,
-        service: &str,
-        access: Access<'_>,
-    ) -> io::Result<(Pin, Target)> {
-        let service = match access {
-            Access::Pair(value) if !pairing_code(value.trim()) => pairing_service(value.trim())
-                .ok_or_else(|| io::Error::other(tr("Enter a valid pairing key or 8-digit code.")))?
-                .to_owned(),
-            _ => service.trim().to_ascii_lowercase(),
-        };
-        let key = match access {
-            Access::Existing(key) => PathBuf::from(key.trim()),
-            Access::Pair(_) => {
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(io::Error::other)?
-                    .as_nanos();
-                path.with_file_name(format!("device-{stamp:x}.rckey"))
-            }
-        };
-        let pin = Pin {
-            source: self.clone(),
-            service,
-            key,
-            session: None,
-            manage: matches!(access, Access::Pair(_)).then_some(true),
-        };
-        let target = pin.target(settings, hosts)?;
-        pin.ensure_new(saved)?;
-        if matches!(access, Access::Existing(_)) {
-            Identity::open(&target.key, &target.service, false).map_err(|_| {
-                io::Error::other(tr("Cannot open this device key for this service"))
-            })?;
-        }
-        Ok((pin, target))
-    }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedPin")]
 pub(crate) struct Pin {
     pub source: Source,
     pub service: String,
-    pub key: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    // A non-authoritative UI hint. ReConsole authorizes every operation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manage: Option<bool>,
+}
+
+// Accept only the known legacy fields. Never open their paths or carry them
+// into an active connection or a subsequent save.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedPin {
+    source: Source,
+    service: String,
+    #[serde(rename = "key")]
+    _key: Option<IgnoredAny>,
+    #[serde(rename = "session")]
+    _session: Option<IgnoredAny>,
+    #[serde(rename = "manage")]
+    _manage: Option<IgnoredAny>,
+}
+
+impl From<SavedPin> for Pin {
+    fn from(saved: SavedPin) -> Self {
+        Self {
+            source: saved.source,
+            service: saved.service,
+        }
+    }
 }
 
 fn missing_profile() -> io::Error {
@@ -112,9 +78,8 @@ impl Pin {
             .ok_or_else(missing_profile)?;
         let target = Target {
             host: h.spec.clone(),
-            imported: h.imported,
+            jumps: h.jumps()?.into(),
             service: self.service.clone(),
-            key: self.key.clone(),
         };
         target.validate()?;
         Ok(target)
@@ -125,26 +90,38 @@ impl Pin {
         hosts: &[SshHost],
         target: &Target,
     ) -> io::Result<()> {
-        self.source
+        let h = self
+            .source
             .resolve(settings, hosts)
-            .filter(|h| h.spec == target.host)
-            .map(|_| ())
-            .ok_or_else(missing_profile)
-    }
-    fn ensure_new<'a>(&self, mut saved: impl Iterator<Item = &'a Pin>) -> io::Result<()> {
-        if saved.any(|p| p.source == self.source && p.service.eq_ignore_ascii_case(&self.service)) {
-            return Err(io::Error::other(tr(
-                "This host and service are already pinned",
-            )));
+            .ok_or_else(missing_profile)?;
+        if self.service != target.service
+            || h.spec != target.host
+            || h.jumps()? != target.jumps.as_ref()
+        {
+            return Err(missing_profile());
         }
         Ok(())
     }
-    pub fn save(self, path: &Path) -> io::Result<Vec<Pin>> {
-        edit(path, |pins| {
-            self.ensure_new(pins.iter())?;
+    pub fn save(
+        self,
+        path: &Path,
+        settings: &Settings,
+        hosts: &[SshHost],
+    ) -> io::Result<(Vec<Pin>, Target)> {
+        let target = self.target(settings, hosts)?;
+        let pins = edit(path, |pins| {
+            if pins
+                .iter()
+                .any(|p| p.source == self.source && p.service.eq_ignore_ascii_case(&self.service))
+            {
+                return Err(io::Error::other(tr(
+                    "This host and service are already pinned",
+                )));
+            }
             pins.push(self);
             Ok(())
-        })
+        })?;
+        Ok((pins, target))
     }
     pub fn remove(&self, path: &Path) -> io::Result<Vec<Pin>> {
         edit(path, |pins| {
@@ -174,6 +151,59 @@ fn edit(path: &Path, update: impl FnOnce(&mut Vec<Pin>) -> io::Result<()>) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_pins_keep_only_the_saved_destination() {
+        let mut saved = serde_json::json!({
+            "source": {"alias": "build", "imported": true, "endpoint": "dev@build:22"},
+            "service": "lab",
+            "key": "missing.rckey",
+            "session": "old",
+            "manage": false,
+        });
+        let pin: Pin = serde_json::from_value(saved.clone()).unwrap();
+        let clean = serde_json::to_value(&pin).unwrap();
+        assert_eq!(
+            clean,
+            serde_json::json!({
+                "source": saved["source"], "service": "lab"
+            })
+        );
+        assert_eq!(serde_json::from_value::<Pin>(clean).unwrap(), pin);
+        saved["unknown"] = true.into();
+        assert!(serde_json::from_value::<Pin>(saved).is_err());
+    }
+
+    #[test]
+    fn imported_pin_uses_resolved_login_and_rejects_later_identity_changes() {
+        let mut settings = Settings::default();
+        let mut hosts = [SshHost::new(
+            crate::ssh::Host {
+                alias: "build".into(),
+                hostname: "build.example.org".into(),
+                port: 2222,
+                user: "builder".into(),
+                identity_file: r"C:\keys\build".into(),
+                ..Default::default()
+            },
+            true,
+        )];
+        let pin = Pin {
+            source: Source::from_host(&hosts[0]),
+            service: "lab".into(),
+        };
+        let active = pin.target(&settings, &hosts).unwrap();
+        assert_eq!(active.host.endpoint(), "builder@build.example.org:2222");
+        assert_eq!(active.host.identity_file, r"C:\keys\build");
+        hosts[0].spec.identity_file = r"C:\keys\other".into();
+        assert!(pin.check_target(&settings, &hosts, &active).is_err());
+        hosts[0].spec.identity_file = r"\\server\share\key".into();
+        assert!(pin.target(&settings, &hosts).is_err());
+        hosts[0].spec.identity_file.clear();
+        settings.disabled.openssh.insert("build".into());
+        assert!(pin.target(&settings, &hosts).is_err());
+    }
+
     #[test]
     fn pin_requires_same_saved_profile_source_and_destination() {
         let mut hosts = Vec::new();
@@ -190,6 +220,9 @@ mod tests {
         assert!(pin.resolve(&settings, &hosts).is_none());
         hosts.push(host);
         assert!(pin.resolve(&settings, &hosts).is_some());
+        hosts.push(SshHost::new(hosts[0].spec.clone(), false));
+        assert!(pin.resolve(&settings, &hosts).is_none());
+        hosts.pop();
         hosts[0].imported = true;
         assert!(pin.resolve(&settings, &hosts).is_none());
         hosts[0].imported = false;

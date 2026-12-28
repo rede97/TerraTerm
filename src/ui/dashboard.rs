@@ -100,6 +100,7 @@ impl Dashboard {
         tabs: &[Tab],
         active: &str,
         catalog: &Catalog,
+        login: &mut super::ssh::Remote,
     ) -> Option<Action> {
         let t = settings.skin.tokens();
         let mut action = None;
@@ -121,14 +122,14 @@ impl Dashboard {
                         if kit::icon_button(
                             ui,
                             &t,
-                            Icon::Key,
+                            Icon::Server,
                             IconButton::Tool(false),
-                            tr("Share this PC"),
+                            tr("Service settings"),
                             false,
                         )
                         .clicked()
                         {
-                            action = Some(Action::Share);
+                            action = Some(Action::ServiceSettings);
                         }
                         if kit::icon_button(
                             ui,
@@ -173,7 +174,7 @@ impl Dashboard {
                 if self.remote {
                     let selected = self
                         .hosts
-                        .draw(ui, &t, settings, instance, tabs, active, catalog);
+                        .draw(ui, &t, settings, instance, tabs, active, catalog, login);
                     action = action.take().or(selected);
                 } else {
                     ui.scroll().fill().children(|ui| {
@@ -247,13 +248,7 @@ impl Dashboard {
         });
         let embedded = tabs.iter().filter(|tab| tab.embedded());
         let count = local.clone().count() + embedded.clone().count();
-        if section(
-            ui,
-            t,
-            Section::Session { create: true },
-            count,
-            &mut self.sessions_closed,
-        ) {
+        if section(ui, t, Section::Session, count, &mut self.sessions_closed) {
             return Some(Action::Show(Page::Local));
         }
         if !self.sessions_closed {
@@ -293,7 +288,6 @@ impl Dashboard {
                         },
                         badge,
                         tab.mark.name == active,
-                        true,
                     )
                 });
                 if let Some(pick) = pick {
@@ -351,7 +345,6 @@ impl Dashboard {
                         Icon::Folder,
                         badge,
                         selected.is_some_and(|tab| identity.matches(tab)),
-                        true,
                     )
                 });
                 if let Some(pick) = pick {
@@ -422,14 +415,14 @@ fn note(ui: &mut Ui<'_>, t: &Tokens, text: &str, error: bool) {
 }
 
 enum Section {
-    Session { create: bool },
+    Session,
     History,
 }
 
 // Keep the disclosure and trailing command as sibling hit targets.
 fn section(ui: &mut Ui<'_>, t: &Tokens, kind: Section, count: usize, closed: &mut bool) -> bool {
     let (title, icon, tip, enabled) = match kind {
-        Section::Session { create } => ("Session", Icon::Plus, tr("Start a new session"), create),
+        Section::Session => ("Session", Icon::Plus, tr("Start a new session"), true),
         Section::History => ("History", Icon::Trash, tr("Clear history"), count != 0),
     };
     ui.row().w_fill().gap(2.).items_center().children(|ui| {
@@ -542,7 +535,6 @@ fn session_row(
     icon: Icon,
     badge: Badge,
     active: bool,
-    can_abort: bool,
 ) -> Option<Pick> {
     let mut pick = None;
     let folder = if folder.is_empty() {
@@ -606,17 +598,7 @@ fn session_row(
             if body.clicked() {
                 pick = Some(Pick::Open);
             }
-            if !can_abort {
-                let hit = ui
-                    .row()
-                    .size(24., 26.)
-                    .center()
-                    .children_with_response(|ui| {
-                        ui.icon(Icon::Close).size(13.).text_color(t.faint);
-                    })
-                    .1;
-                ui.tooltip(&hit, tr("Aborting requires management access"));
-            } else if kit::icon_button(
+            if kit::icon_button(
                 ui,
                 t,
                 Icon::Close,

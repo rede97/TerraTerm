@@ -139,6 +139,7 @@ impl Workspace {
             self.runtime.clone(),
             store,
             self.settings.clone(),
+            self.remote.pool.clone(),
         );
         if let Some(tabs) = tabs {
             next.catalog.local = self.catalog.local.clone();
@@ -495,6 +496,10 @@ mod tests {
             &namespace,
             host.parent().unwrap(),
         )?)?;
+        let pool = crate::remote::Pool::new(
+            std::env::temp_dir().join(&namespace).join("known_hosts"),
+            "desktop-test",
+        );
         let window = |id| -> io::Result<Workspace> {
             Ok(Workspace::empty(
                 Window::named(id),
@@ -502,6 +507,7 @@ mod tests {
                 runtime.clone(),
                 Store::open(&namespace, false)?,
                 Default::default(),
+                pool.clone(),
             ))
         };
         let mut first = window(1)?;

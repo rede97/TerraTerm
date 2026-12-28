@@ -12,9 +12,11 @@ use std::path::PathBuf;
 
 #[derive(Clone)]
 pub(super) enum RemoteChoice {
-    Shell(String),
-    Browse(String),
-    Serial(String),
+    Shell(usize),
+    Browse(Option<usize>),
+    Serial(usize),
+    Edit(Option<usize>),
+    Refresh,
     Enter(String),
     More(String),
     Here,
@@ -31,7 +33,6 @@ pub(super) enum Action {
     RemoteChoice(RemoteChoice),
     ConfirmClear(Option<Box<crate::remote::Target>>),
     EditRemote(Box<crate::remote::Target>, crate::remote::catalog::Edit),
-    Share,
     ServiceSettings,
     Inspect(Box<Session>, bool),
     Access(Box<Open>),
@@ -91,7 +92,6 @@ impl Action {
             Self::Dashboard
                 | Self::LoadHosts
                 | Self::ConfirmClear(_)
-                | Self::Share
                 | Self::Inspect(..)
                 | Self::Stop(_)
                 | Self::ForgetRecent(_)

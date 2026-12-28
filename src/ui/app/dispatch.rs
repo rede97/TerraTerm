@@ -136,7 +136,7 @@ impl Workspace {
                 self.dashboard.hosts.reload();
                 self.send(Job::Ssh(self.ssh_path.clone()))?;
             }
-            Action::NewRemote(target) => self.palette.new_remote(ui, target)?,
+            Action::NewRemote(target) => self.palette.new_remote(self.remote.client(ui), target)?,
             Action::RemoteChoice(choice) => {
                 if let Some(next) =
                     self.palette
@@ -146,9 +146,15 @@ impl Workspace {
                 }
             }
             Action::ConfirmClear(target) => self.palette.confirm_history(target),
-            Action::Share => self.palette.share(&self.instance),
-            Action::Inspect(session, confirm) => self.palette.inspect(ui, session, confirm)?,
-            Action::EditRemote(target, edit) => self.dashboard.hosts.edit(target, edit, ui)?,
+            Action::Inspect(session, confirm) => {
+                self.palette
+                    .inspect(self.remote.client(ui), session, confirm)?
+            }
+            Action::EditRemote(target, edit) => {
+                self.dashboard
+                    .hosts
+                    .edit(target, edit, self.remote.client(ui))?
+            }
             Action::Access(open) => self.locate = Some(*open),
             Action::Claim(id) => {
                 if let Some(index) = self.target_index(&id) {

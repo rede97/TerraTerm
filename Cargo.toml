@@ -1,6 +1,6 @@
 [package]
 name = "terraterm"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Native CPUI session workspace for ReConsole"
@@ -15,10 +15,9 @@ perf-counters = []
 [dependencies]
 cpui = "0.4.3"
 cpui-render = "0.4.3"
-qrcode = { version = "0.14.1", default-features = false }
 reconsole = { path = "../console_test/crates/reconsole" }
 reconsole-protocol = { path = "../console_test/crates/reconsole-protocol" }
-reconsole-platform-windows = { path = "../console_test/crates/reconsole-platform-windows", features = ["service"] }
+reconsole-platform-windows = { path = "../console_test/crates/reconsole-platform-windows" }
 russh = { version = "0.64.1", default-features = false, features = ["ring", "rsa", "flate2"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util", "process"] }
 bytes = "1"
@@ -28,6 +27,10 @@ winc-pty = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdb
 winc-emoji = { git = "https://github.com/DEEIX-AI/Winc.git", rev = "b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+quick-xml = "0.41"
+semver = "1"
+sha2 = "0.11"
+shlex = "2"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com",
     "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
@@ -37,6 +40,7 @@ windows = { version = "0.62.2", features = [
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Environment",
     "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading",
+    "Win32_Networking_WinHttp", "Win32_System_Registry",
     "Win32_System_SystemInformation", "Win32_Devices_Communication", "Win32_Storage_FileSystem",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Globalization",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",

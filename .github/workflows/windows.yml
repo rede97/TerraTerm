@@ -13,7 +13,7 @@ on:
         type: string
         default: ''
       publish:
-        description: Publish the Cargo version from main after all checks pass
+        description: Publish the Cargo version from main (X.Y.Z stable, X.Y.Z-beta.N prerelease) after all checks pass
         type: boolean
         default: false
 
@@ -48,8 +48,10 @@ jobs:
           with open("Cargo.toml", "rb") as f:
               manifest = tomllib.load(f)
           version = manifest["package"]["version"]
-          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-              raise SystemExit("Expected a stable TerraTerm version")
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-beta\.[1-9][0-9]*)?", version) or any(
+              int(part) > 65535 for part in version.replace("-beta.", ".").split(".")
+          ):
+              raise SystemExit("Expected X.Y.Z or X.Y.Z-beta.N with 16-bit components")
           deps = manifest["dependencies"]
           names = ("reconsole", "reconsole-protocol", "reconsole-platform-windows")
           core = os.environ.get("CORE") or "5a90a6030fcb267b2e702438685ac9a8b119db59"
@@ -61,7 +63,7 @@ jobs:
           if all(deps[name].get("path") == f"../console_test/crates/{name}" for name in names):
               if os.environ.get("PUBLISH") == "true" and not requested:
                   raise SystemExit("Publishing with path dependencies requires reconsole_rev")
-              rev = requested or "07ac51e9c3658be9831dc821e1491e96bfa26cf1"
+              rev = requested or "4b49b390ea9ab43b5906028b19b09d9e7397d103"
           else:
               rev = deps["reconsole"].get("rev", "")
               if not re.fullmatch("[a-f0-9]{40}", rev) or any(
@@ -130,22 +132,59 @@ jobs:
           mkdir "$portable"
           "${SYSTEMROOT:-$SystemRoot}/System32/tar.exe" -xf terraterm-windows-x64.zip -C "$portable"
           "$portable/reconsole.exe" --help
-      - name: Verify both payloads, optional user PATH, busy manager protection and removal
+      - name: Verify payloads, user PATH, Explorer, unattended upgrades, busy manager protection and removal
         working-directory: app
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'TerraTerm install'
           $zip = Join-Path $env:RUNNER_TEMP 'TerraTerm portable'
           $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
           $argsList = $silent + "/DIR=`"$dir`""
           $installer = './target/dist/terraterm-setup-x64.exe'
+          $version = $env:RELEASE_TAG.Substring(1)
+          $beta = $version.Contains('-beta.')
+          $previous = if ($beta) { '0.0.0-beta.1' } else { '0.0.0' }
+          $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TerraTerm_is1'
+          $background = $silent + @('/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS')
+          function Check-Update([string]$From, [switch]$Reject) {
+            $options = $background + "/TERRAUPDATE=$From"
+            $result = Start-Process $installer -ArgumentList $options -Wait -PassThru
+            if ($Reject) {
+              if (!$result.ExitCode) { throw "Accepted an invalid update from '$From'" }
+            } elseif ($result.ExitCode -or (Get-ItemPropertyValue $registration DisplayVersion) -cne $version -or
+                      (UserPath) -cne $expected) {
+              throw "Background update failed from '$From' (exit $($result.ExitCode))"
+            }
+          }
+          function Check-Explorer([bool]$Enabled) {
+            foreach ($kind in 'Directory','Directory\Background','Drive') {
+              $key = "HKCU:\Software\Classes\$kind\shell\TerraTerm"
+              if (!$Enabled) {
+                if (Test-Path $key) { throw "Unexpected Explorer verb $key" }
+                continue
+              }
+              $verb = Get-Item $key
+              $target = if ($kind -eq 'Directory\Background') { '%V' } else { '%1' }
+              $image = '"{0}\terraterm.exe"' -f $dir
+              $command = '{0} --cwd "{1}\."' -f $image, $target
+              if ($verb.GetValue('') -cne 'Open TerraTerm here' -or $verb.GetValue('Icon') -cne "$image,0" -or
+                  (Get-Item "$key\command").GetValue('') -cne $command) {
+                throw "Incorrect Explorer verb $key"
+              }
+            }
+          }
           function UserPath {
             [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
           }
           $before = UserPath
           $expected = if ($before) { "$before;$dir" } else { $dir }
+          Check-Update $previous -Reject
+          if ((Test-Path $registration) -or (UserPath) -cne $before) { throw 'Background update created an installation' }
           $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
           if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'Install did not register the user PATH' }
+          Check-Explorer $true
           $payload = @{
             'terraterm.exe' = 'target/release/terraterm.exe'
             'reconsole.exe' = '../console_test/target/release/reconsole.exe'
@@ -169,20 +208,69 @@ jobs:
           if (!(Test-Path $link)) { throw 'Missing Start menu shortcut' }
           $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
           if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'Upgrade failed or duplicated the PATH entry' }
+          Check-Explorer $true
+          Check-Update $version -Reject
+          Check-Update $previous -Reject
+
+          # Exercise the shipped installer in this disposable runner's HKCU.
+          # Keep the real installed files, app path, uninstaller and task history.
+          foreach ($invalid in '65535.65535.65535','0.00.0','0.0.0.0','0.0.0-beta.0','0.0.0-beta.01','0.0.0-beta.65536','0.0.0-rc.1','') {
+            Set-ItemProperty $registration DisplayVersion $invalid
+            Check-Update $invalid -Reject
+          }
+          if ($beta) {
+            Set-ItemProperty $registration DisplayVersion '0.0.0'
+            Check-Update '0.0.0' -Reject
+          } else {
+            Set-ItemProperty $registration DisplayVersion "$version-beta.1"
+            Check-Update "$version-beta.1"
+          }
+          Set-ItemProperty $registration DisplayVersion $previous
+          Set-ItemProperty $registration InstallLocation "$zip\"
+          Check-Update $previous -Reject
+          Set-ItemProperty $registration InstallLocation "$dir\"
+          Rename-Item "$dir/terraterm.exe" 'moved.exe'
+          Check-Update $previous -Reject
+          Rename-Item "$dir/moved.exe" 'terraterm.exe'
+          Check-Update $previous
+          Check-Explorer $true
+          Check-Update $previous -Reject
+
+          $optOut = Start-Process $installer -ArgumentList ($silent + '/MERGETASKS=!explorer') -Wait -PassThru
+          if ($optOut.ExitCode) { throw 'Cannot opt out of Explorer integration' }
+          Check-Explorer $false
+          Set-ItemProperty $registration DisplayVersion $previous
+          Check-Update $previous
+          Check-Explorer $false
+          # A pre-Explorer installer recorded only the desktopicon choice.
+          Set-ItemProperty $registration 'Inno Setup: Deselected Tasks' 'desktopicon'
+          Set-ItemProperty $registration DisplayVersion $previous
+          Check-Update $previous
+          Check-Explorer $false
+          $repair = Start-Process $installer -ArgumentList $silent -Wait -PassThru
+          if ($repair.ExitCode) { throw 'In-place repair failed' }
+          Check-Explorer $false
+          $optIn = Start-Process $installer -ArgumentList ($silent + '/MERGETASKS=explorer') -Wait -PassThru
+          if ($optIn.ExitCode) { throw 'Cannot re-enable Explorer integration' }
+          Check-Explorer $true
           $busy = [IO.File]::OpenRead("$dir/reconsole.exe")
           try {
             $upgrade = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
             if (!$upgrade.ExitCode) { throw 'Upgraded over a busy manager' }
+            Set-ItemProperty $registration DisplayVersion $previous
+            Check-Update $previous -Reject
+            Set-ItemProperty $registration DisplayVersion $version
             Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait
             if (!(Test-Path "$dir/terraterm.exe") -or (UserPath) -cne $expected) { throw 'Removed a busy installation' }
           } finally { $busy.Dispose() }
           $instance = 'terra-ci-' + [Guid]::NewGuid().ToString('N')
           $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           $entry = "ReConsole-$instance"
-          $register = Start-Process "$dir/luncher.exe" -ArgumentList @('--service', $instance, 'install', '--allow-ssh') -Wait -PassThru
+          $register = Start-Process "$dir/luncher.exe" -ArgumentList @('--service', $instance, 'install') -Wait -PassThru
           if ($register.ExitCode -or !(Get-ItemPropertyValue $startup -Name $entry)) { throw 'Cannot register sign-in startup' }
           $remove = Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path $link) -or (UserPath) -cne $before) { throw 'Uninstall failed' }
+          Check-Explorer $false
           foreach ($key in $startup,'HKCU:\Software\ReConsole\Startup') {
             if (Get-ItemPropertyValue $key -Name $entry -ErrorAction SilentlyContinue) { throw 'Uninstall left a startup entry' }
           }
@@ -216,8 +304,16 @@ jobs:
           RECONSOLE: ${{ needs.build.outputs.reconsole }}
         run: |
           sha256sum --check terraterm-setup-x64.exe.sha256 terraterm-windows-x64.zip.sha256
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          flags=()
+          channel='Stable installations receive only stable releases.'
+          if [[ $TAG == *-beta.* ]]; then
+            flags+=(--prerelease)
+            channel='This is a **Beta**. Install it manually to follow previews until the matching or a newer stable version ships. Stable installations will not receive this build.'
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${flags[@]}" \
             --title "TerraTerm $TAG" --generate-notes \
-            --notes "Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Sharing is off by default. For inbound SSH, opt into the user PATH task or add the trusted portable directory to the SSH account's PATH." \
+            --notes "$channel
+
+          Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Setup adds the installation folder to your user PATH, offers **Open TerraTerm here** in File Explorer and installs verified updates silently on exit. The portable ZIP leaves the system unchanged and checks for updates manually." \
             terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256 \
             terraterm-windows-x64.zip terraterm-windows-x64.zip.sha256

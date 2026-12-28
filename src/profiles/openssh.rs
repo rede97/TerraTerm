@@ -146,6 +146,7 @@ pub struct SshHost {
     pub spec: Host,
     pub endpoint: String,
     pub imported: bool,
+    route: Result<Vec<Host>, &'static str>,
 }
 
 impl SshHost {
@@ -154,11 +155,21 @@ impl SshHost {
             endpoint: spec.endpoint(),
             spec,
             imported,
+            route: Ok(Vec::new()),
         }
     }
 
+    pub fn jumps(&self) -> io::Result<&[Host]> {
+        let jumps = self.route.as_deref().map_err(|&message| invalid(message))?;
+        self.spec.validate()?;
+        for hop in jumps {
+            hop.validate()?;
+        }
+        Ok(jumps)
+    }
+
     pub fn openssh(&self) -> io::Result<Profile> {
-        // Only native OpenSSH can evaluate conditional options, proxies and agents.
+        // Native tabs still pass the original alias to OpenSSH.
         if self.imported {
             ssh(&self.spec.alias)
         } else {
@@ -176,11 +187,13 @@ enum Directive {
     User,
     Port,
     IdentityFile,
+    ProxyJump,
+    ProxyCommand,
 }
 
 fn directive(line: &str) -> Option<(Directive, Vec<&str>)> {
     let line = line.trim_start();
-    let (key, rest) = line.split_at(line.find([' ', '\t', '='])?);
+    let (key, rest) = line.split_at(line.find([' ', '\t', '=']).unwrap_or(line.len()));
     let kind = if key.eq_ignore_ascii_case("Host") {
         Directive::Host
     } else if key.eq_ignore_ascii_case("Include") {
@@ -195,6 +208,10 @@ fn directive(line: &str) -> Option<(Directive, Vec<&str>)> {
         Directive::Port
     } else if key.eq_ignore_ascii_case("IdentityFile") {
         Directive::IdentityFile
+    } else if key.eq_ignore_ascii_case("ProxyJump") {
+        Directive::ProxyJump
+    } else if key.eq_ignore_ascii_case("ProxyCommand") {
+        Directive::ProxyCommand
     } else {
         return None;
     };
@@ -203,7 +220,13 @@ fn directive(line: &str) -> Option<(Directive, Vec<&str>)> {
     let mut words = Vec::new();
     while !rest.is_empty() && !rest.starts_with('#') {
         let (word, tail) = match rest.as_bytes()[0] {
-            q @ (b'"' | b'\'') => rest[1..].split_once(q as char)?,
+            q @ (b'"' | b'\'') => {
+                let Some(pair) = rest[1..].split_once(q as char) else {
+                    // A malformed proxy must not be mistaken for an absent proxy.
+                    return Some((kind, Vec::new()));
+                };
+                pair
+            }
             _ => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
         };
         words.push(word);
@@ -287,33 +310,112 @@ fn include_path(home: &Path, spec: &str) -> Option<PathBuf> {
     Some(candidate)
 }
 
-#[derive(Default)]
+const MAX_JUMPS: usize = 16;
+const INVALID_JUMP: &str = "Invalid or cyclic SSH ProxyJump route (maximum 16 hops).";
+const UNRESOLVED: &str =
+    "Remote cannot resolve conditional SSH options or unsupported Include files.";
+
+#[derive(Clone, Copy, Default)]
 struct Endpoint<'a> {
     user: Option<&'a str>,
     hostname: Option<&'a str>,
     port: Option<u16>,
     identity: Option<&'a str>,
+    proxy: Option<Result<&'a str, &'static str>>,
+    error: Option<&'static str>,
 }
 
 impl<'a> Endpoint<'a> {
-    fn apply(&mut self, kind: Directive, value: &'a str) {
-        // OpenSSH uses the first value obtained for each option.
+    fn apply(&mut self, kind: Directive, value: Option<&'a str>) {
+        // First value wins. ProxyJump and ProxyCommand occupy the same slot.
+        // A conditional value cannot be used, but it can shadow a later default.
         match kind {
-            Directive::User if self.user.is_none() => self.user = Some(value),
-            Directive::IdentityFile if self.identity.is_none() => self.identity = Some(value),
-            Directive::HostName if self.hostname.is_none() => self.hostname = Some(value),
-            Directive::Port if self.port.is_none() => {
-                self.port = value.parse().ok().filter(|&port| port != 0);
-            }
+            Directive::User if self.user.is_some() => return,
+            Directive::IdentityFile if self.identity.is_some() => return,
+            Directive::HostName if self.hostname.is_some() => return,
+            Directive::Port if self.port.is_some() => return,
+            Directive::ProxyCommand | Directive::ProxyJump if self.proxy.is_some() => return,
             _ => {}
         }
+        let Some(value) = value else {
+            self.error = Some(UNRESOLVED);
+            return;
+        };
+        match kind {
+            Directive::User => self.user = Some(value),
+            Directive::IdentityFile if value.is_empty() => {
+                self.error = Some("Use an absolute local key path or ~/.ssh/key.");
+            }
+            Directive::IdentityFile => self.identity = Some(value),
+            Directive::HostName => self.hostname = Some(value),
+            Directive::Port => {
+                // Preserve an invalid first Port for validation, never default to 22.
+                self.port = Some(if value.starts_with('+') {
+                    0
+                } else {
+                    value.parse().unwrap_or(0)
+                });
+            }
+            Directive::ProxyCommand if !value.eq_ignore_ascii_case("none") => {
+                self.proxy = Some(Err(
+                    "Remote does not support ProxyCommand. Use ProxyJump instead.",
+                ));
+            }
+            Directive::ProxyCommand | Directive::ProxyJump => self.proxy = Some(Ok(value)),
+            _ => unreachable!(),
+        }
+    }
+
+    fn route(
+        self,
+        alias: &str,
+        local_user: &str,
+        lookup: impl Fn(&str) -> Self,
+    ) -> Result<Vec<Host>, &'static str> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        let mut hops = Vec::<Host>::new();
+        let mut proxy = self.proxy;
+        while let Some(value) = proxy {
+            let value = value?;
+            if value.eq_ignore_ascii_case("none") {
+                break;
+            }
+            // Like -J a,b: the explicit prefix routes us to b. Only a needs
+            // its own configured proxy. Walk backwards to expand it iteratively.
+            for address in value.rsplit(',') {
+                if hops.len() == MAX_JUMPS {
+                    return Err(INVALID_JUMP);
+                }
+                let (user, name, port) = parse(address).map_err(|_| INVALID_JUMP)?;
+                if name.eq_ignore_ascii_case("none")
+                    || name.eq_ignore_ascii_case(alias)
+                    || hops.iter().any(|h| h.alias.eq_ignore_ascii_case(name))
+                {
+                    return Err(INVALID_JUMP);
+                }
+                let mut options = lookup(name);
+                if let Some(error) = options.error {
+                    return Err(error);
+                }
+                proxy = options.proxy;
+                options.user = user.or(options.user);
+                options.port = port.or(options.port);
+                hops.push(options.resolve(name.into(), local_user));
+            }
+        }
+        hops.reverse();
+        Ok(hops)
     }
 
     fn resolve(&self, alias: String, local_user: &str) -> Host {
         let host = self.hostname.unwrap_or(&alias);
         let hostname = host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .filter(|s| s.parse::<Ipv6Addr>().is_ok())
+            .unwrap_or(host)
             .replace("%h", &alias);
         Host {
             alias,
@@ -356,7 +458,8 @@ struct Catalog {
     hosts: Vec<String>,
     index: HashMap<String, usize>,
     scopes: Vec<Scope>,
-    options: Vec<(Option<usize>, Directive, String)>,
+    // None denotes a conditional option or an Include we could not safely read.
+    options: Vec<(Option<usize>, Directive, Option<String>)>,
     // Different Host blocks can include the same fragment with different scope.
     visited: HashSet<(PathBuf, Option<usize>)>,
     bytes: usize,
@@ -364,69 +467,96 @@ struct Catalog {
 
 impl Catalog {
     fn include(&mut self, home: &Path, spec: &str, depth: usize, parent_scope: Option<usize>) {
-        if depth > 16 || self.visited.len() >= 256 {
-            return;
-        }
-        let Some(path) = include_path(home, spec) else {
-            return;
-        };
-        let Some(parent) = path.parent() else { return };
-        // Don't follow an included path through a symlink or junction to a
-        // share. Check each component starting at the trusted user directory.
-        let mut dir = home.to_owned();
-        let Ok(relative) = parent.strip_prefix(home) else {
-            return;
-        };
-        for part in relative.components() {
-            dir.push(part);
-            if !regular(&dir, true) {
-                return;
-            }
-        }
-        let Some(pattern) = path.file_name().and_then(|s| s.to_str()) else {
-            return;
-        };
-        if !pattern.contains(['*', '?']) {
-            self.read(home, path, depth, parent_scope);
-            return;
-        }
-        let Ok(entries) = fs::read_dir(parent) else {
-            return;
-        };
-        let mut files: Vec<_> = entries
-            .flatten()
-            .filter(|e| e.file_name().to_str().is_some_and(|s| matches(pattern, s)))
-            .map(|e| e.path())
-            .collect();
-        files.sort();
-        for file in files {
-            self.read(home, file, depth, parent_scope);
+        if self
+            .try_include(home, spec, depth, parent_scope)
+            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+        {
+            self.options.push((parent_scope, Directive::Include, None));
         }
     }
 
-    fn read(&mut self, home: &Path, path: PathBuf, depth: usize, parent: Option<usize>) {
-        const LIMIT: usize = 4 * 1024 * 1024;
-        if self.bytes >= LIMIT || self.visited.len() >= 256 || !regular(&path, false) {
-            return;
-        }
-        if !self.visited.insert((path.clone(), parent)) {
-            return;
-        }
-        let Ok(file) = fs::File::open(path) else {
-            return;
-        };
-        let mut text = String::new();
-        if file
-            .take((LIMIT - self.bytes + 1) as u64)
-            .read_to_string(&mut text)
-            .is_err()
+    fn try_include(
+        &mut self,
+        home: &Path,
+        spec: &str,
+        depth: usize,
+        parent_scope: Option<usize>,
+    ) -> io::Result<()> {
+        if depth > 16
+            || spec.contains(['%', '[', ']'])
+            || spec.contains("${")
+            || (spec.starts_with('~') && !Path::new(spec).starts_with("~"))
         {
-            return;
+            return Err(io::ErrorKind::InvalidInput.into());
         }
+        let path = include_path(home, spec).ok_or(io::ErrorKind::InvalidInput)?;
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // Don't follow an included path through a symlink or junction to a
+        // share. Check each component starting at the trusted user directory.
+        let mut dir = home.to_owned();
+        let relative = parent
+            .strip_prefix(home)
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        for part in relative.components() {
+            dir.push(part);
+            regular(&dir, true)?;
+        }
+        let pattern = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if !pattern.contains(['*', '?']) {
+            return self.read(home, path, depth, parent_scope);
+        }
+        let mut files = Vec::new();
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|s| matches(pattern, s))
+            {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        for file in files {
+            // An unreadable fragment blocks Remote, not enumeration of native tabs.
+            if self.read(home, file, depth, parent_scope).is_err() {
+                self.options.push((parent_scope, Directive::Include, None));
+            }
+        }
+        Ok(())
+    }
+
+    fn read(
+        &mut self,
+        home: &Path,
+        path: PathBuf,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> io::Result<()> {
+        const LIMIT: usize = 4 * 1024 * 1024;
+        if self.bytes >= LIMIT || self.visited.len() >= 256 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        regular(&path, false)?;
+        if !self.visited.insert((path.clone(), parent)) {
+            return Ok(());
+        }
+        let mut text = String::new();
+        fs::File::open(path)?
+            .take((LIMIT - self.bytes + 1) as u64)
+            .read_to_string(&mut text)?;
         self.bytes += text.len();
         if self.bytes > LIMIT {
-            return;
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        self.parse(home, &text, depth, parent);
+        Ok(())
+    }
+
+    fn parse(&mut self, home: &Path, text: &str, depth: usize, parent: Option<usize>) {
         let mut scope = parent;
         let mut conditional = false;
         for line in text.trim_start_matches('\u{feff}').lines() {
@@ -436,6 +566,9 @@ impl Catalog {
             match kind {
                 Directive::Host => {
                     conditional = false;
+                    if words.is_empty() {
+                        self.options.push((parent, kind, None));
+                    }
                     for alias in literal_hosts(&words) {
                         if self.accepts(parent, alias)
                             && let std::collections::hash_map::Entry::Vacant(entry) =
@@ -458,19 +591,21 @@ impl Catalog {
                         !matches!(words.as_slice(), [word] if word.eq_ignore_ascii_case("all"));
                     scope = parent;
                 }
-                _ if conditional => {}
+                _ if conditional => self.options.push((scope, kind, None)),
                 Directive::Include => {
+                    if words.is_empty() {
+                        self.options.push((scope, kind, None));
+                    }
                     for spec in words {
                         self.include(home, spec, depth + 1, scope);
                     }
                 }
                 _ => {
-                    if let [value] = words.as_slice()
-                        && !value.is_empty()
-                        && !value.contains(char::is_control)
-                    {
-                        self.options.push((scope, kind, (*value).into()));
-                    }
+                    let value = match words.as_slice() {
+                        [value] if !value.contains(char::is_control) => *value,
+                        _ => "",
+                    };
+                    self.options.push((scope, kind, Some(value.into())));
                 }
             }
         }
@@ -487,9 +622,12 @@ impl Catalog {
         true
     }
 
-    fn finish(self, local_user: &str) -> Vec<SshHost> {
-        let mut endpoints: Vec<_> = self.hosts.iter().map(|_| Endpoint::default()).collect();
+    fn finish(mut self, local_user: &str) -> Vec<SshHost> {
+        let hosts = std::mem::take(&mut self.hosts);
+        let mut endpoints = vec![Endpoint::default(); hosts.len()];
+        let mut defaults = Vec::new();
         for &(scope, kind, ref value) in &self.options {
+            let value = value.as_deref();
             // A typical config has one literal Host per block. Avoid scanning
             // every alias for each of those blocks; only globs need a scan.
             if let Some(i) = scope
@@ -502,6 +640,7 @@ impl Catalog {
                     endpoints[idx].apply(kind, value);
                 }
             } else {
+                defaults.push((scope, kind, value));
                 for (alias, &idx) in &self.index {
                     if self.accepts(scope, alias) {
                         endpoints[idx].apply(kind, value);
@@ -509,20 +648,40 @@ impl Catalog {
                 }
             }
         }
-        self.hosts
+        let lookup = |name: &str| {
+            if let Some(&idx) = self.index.get(&name.to_lowercase()) {
+                return endpoints[idx];
+            }
+            // A jump need not have a literal Host entry.
+            let mut options = Endpoint::default();
+            for &(scope, kind, value) in &defaults {
+                if self.accepts(scope, name) {
+                    options.apply(kind, value);
+                }
+            }
+            options
+        };
+        hosts
             .into_iter()
-            .zip(endpoints)
-            .map(|(alias, opts)| SshHost::new(opts.resolve(alias, local_user), true))
+            .zip(&endpoints)
+            .map(|(alias, opts)| {
+                let route = opts.route(&alias, local_user, lookup);
+                let mut host = SshHost::new(opts.resolve(alias, local_user), true);
+                host.route = route;
+                host
+            })
             .collect()
     }
 }
 
-fn regular(path: &Path, directory: bool) -> bool {
+fn regular(path: &Path, directory: bool) -> io::Result<()> {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    fs::symlink_metadata(path).is_ok_and(|m| {
-        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            && if directory { m.is_dir() } else { m.is_file() }
-    })
+    let m = fs::symlink_metadata(path)?;
+    let expected = if directory { m.is_dir() } else { m.is_file() };
+    if !expected || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
 }
 
 pub fn ssh_hosts() -> Vec<SshHost> {
@@ -646,9 +805,9 @@ Match exec \"must not run\"
     User ignored
 Host extra
     HostName %h.example.org
-Host mirror
-    Include shared.conf
-Host direct
+ Host mirror
+     Include shared.conf
+ Host direct
 Match all
     Port 22
 ",
@@ -656,7 +815,7 @@ Match all
         .unwrap();
         fs::write(
             config.join("shared.conf"),
-            "Port 2222\nHost lab2\n User bob\n",
+            "Port 2222\nHost lab2\n User bob\n ProxyJump lab\n",
         )
         .unwrap();
         let mut catalog = Catalog::default();
@@ -679,6 +838,10 @@ Match all
         );
         assert_eq!(hosts[0].openssh().unwrap().command[1..], ["--", "lab"]);
         assert_eq!(
+            hosts[1].jumps().unwrap(),
+            std::slice::from_ref(&hosts[0].spec)
+        );
+        assert_eq!(
             embedded_host("lab", &hosts).unwrap().endpoint(),
             "alice@192.0.2.7:2222"
         );
@@ -686,6 +849,99 @@ Match all
             embedded_host("nina@lab:2200", &hosts).unwrap().endpoint(),
             "nina@192.0.2.7:2200"
         );
+    }
+
+    fn catalog(text: &str) -> Vec<SshHost> {
+        let mut catalog = Catalog::default();
+        catalog.parse(Path::new(r"C:\Users\user"), text, 0, None);
+        catalog.finish("local")
+    }
+
+    #[test]
+    fn resolves_jump_chains_overrides_and_wildcard_only_hops() {
+        let hosts = catalog(
+            "\
+ Host target
+     ProxyJump=alice@GW:2022,other.corp,bob@[2001:db8::1]:2222
+     ProxyCommand ignored
+ Host gw
+     HostName gateway.example
+     User gwuser
+     Port 2200
+     IdentityFile C:/keys/gateway
+     ProxyJump edge
+ Host *.corp
+     HostName %h.example
+     Port 2223
+ Host *
+     User common
+     Port 2201
+ ",
+        );
+        let hops = hosts[0].jumps().unwrap();
+        assert_eq!(
+            hops.iter().map(Host::endpoint).collect::<Vec<_>>(),
+            [
+                "common@edge:2201",
+                "alice@gateway.example:2022",
+                "common@other.corp.example:2223",
+                "bob@[2001:db8::1]:2222",
+            ]
+        );
+        assert_eq!(hops[1].identity_file, "C:/keys/gateway");
+    }
+
+    #[test]
+    fn first_proxy_option_wins_including_none() {
+        let hosts = catalog(
+            "\
+ Host direct
+     ProxyCommand NoNe
+ Host gate
+     ProxyJump none
+ Host target
+ Host *
+     ProxyJump gate
+     ProxyCommand ignored
+ ",
+        );
+        assert!(hosts[0].jumps().unwrap().is_empty());
+        assert!(hosts[1].jumps().unwrap().is_empty());
+        assert_eq!(
+            hosts[2].jumps().unwrap(),
+            std::slice::from_ref(&hosts[1].spec)
+        );
+    }
+
+    #[test]
+    fn remote_never_falls_back_to_direct_or_default_port() {
+        for options in [
+            "ProxyCommand cmd /c echo proxy\nProxyJump none",
+            "ProxyJump",
+            "ProxyJump \"unterminated",
+            "ProxyJump a b",
+            "ProxyJump a,,b",
+            "ProxyJump a:0",
+            "ProxyJump bad@port:hello",
+            "ProxyJump %h",
+            "ProxyJump gateway\nHost gateway\nProxyCommand command",
+            "ProxyJump gateway\nHost gateway\nProxyJump TARGET",
+            "ProxyJump gateway\nHost gateway\nPort invalid",
+            "Port invalid\nPort 2222",
+            "Port 65536",
+            "Port",
+            "Match exec \"not a command\"\nProxyJump gateway",
+            "Match host target\nProxyCommand command",
+            "Include ../outside",
+        ] {
+            let hosts = catalog(&format!("Host target\n{options}\n"));
+            assert!(hosts[0].jumps().is_err(), "accepted {options:?}");
+        }
+        let mut config = String::from("Host target\nProxyJump gw0\n");
+        for i in 0..MAX_JUMPS {
+            config.push_str(&format!("Host gw{i}\nProxyJump gw{}\n", i + 1));
+        }
+        assert!(catalog(&config)[0].jumps().is_err());
     }
 
     #[test]

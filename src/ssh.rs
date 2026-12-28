@@ -8,6 +8,7 @@ use crate::{
     settings,
 };
 pub use client::{Connection, Prompt};
+pub(crate) use client::{Question, RemoteHandle, connect_remote};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,

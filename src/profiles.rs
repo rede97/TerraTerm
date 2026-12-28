@@ -133,6 +133,20 @@ impl fmt::Display for CommandLine<'_> {
 }
 
 fn arguments(line: &str) -> io::Result<Vec<String>> {
+    // Expand after splitting: spaces in %ProgramFiles% must not introduce
+    // extra arguments or change where the executable name ends.
+    windows_arguments(line, expand)
+}
+
+/// Use Windows quoting without substituting this PC's environment on a remote host.
+pub(crate) fn literal_windows_arguments(line: &str) -> io::Result<Vec<String>> {
+    windows_arguments(line, Ok)
+}
+
+fn windows_arguments(
+    line: &str,
+    convert: impl Fn(String) -> io::Result<String>,
+) -> io::Result<Vec<String>> {
     let line = line.trim();
     if line.is_empty() || line.contains(['\0', '\r', '\n']) {
         return Err(invalid("Enter a single command line"));
@@ -147,8 +161,6 @@ fn arguments(line: &str) -> io::Result<Vec<String>> {
     }
     let wide: Vec<_> = line.encode_utf16().chain([0]).collect();
     let mut count = 0;
-    // Expand after splitting: spaces in %ProgramFiles% must not introduce
-    // extra arguments or change where the executable name ends.
     // SAFETY: wide is terminated. The result is one LocalAlloc block containing
     // count pointers to terminated strings. Copy them before freeing the block.
     let args = unsafe {
@@ -159,7 +171,7 @@ fn arguments(line: &str) -> io::Result<Vec<String>> {
         let args = std::slice::from_raw_parts(argv, count as usize)
             .iter()
             .map(|&p| String::from_utf16_lossy(PWSTR(p).as_wide()))
-            .map(expand)
+            .map(convert)
             .collect::<io::Result<Vec<_>>>();
         LocalFree(argv.cast());
         args?

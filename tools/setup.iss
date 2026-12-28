@@ -4,7 +4,9 @@
 AppId=TerraTerm
 AppName=TerraTerm
 AppVersion={#Version}
-VersionInfoVersion={#Version}
+VersionInfoVersion={#StringChange(Version, "-beta.", ".")}
+VersionInfoTextVersion={#Version}
+VersionInfoProductTextVersion={#Version}
 AppPublisher=TerraTerm
 AppPublisherURL=https://github.com/rede97/TerraTerm
 AppUpdatesURL=https://github.com/rede97/TerraTerm/releases
@@ -19,6 +21,7 @@ UninstallDisplayIcon={app}\terraterm.exe
 OutputBaseFilename=terraterm-setup-x64
 SetupMutex=TerraTerm.Setup
 ChangesEnvironment=yes
+ChangesAssociations=yes
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -29,6 +32,10 @@ RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+; Inno restores both checked and unchecked tasks. Default a *new* task off
+; on unattended upgrades from releases that never offered this choice.
+Name: "explorer"; Description: "{code:ExplorerTask}"; Check: not SilentUpgrade; Flags: checkablealone
+Name: "explorer"; Description: "{code:ExplorerTask}"; Check: SilentUpgrade; Flags: checkablealone unchecked
 
 [Files]
 Source: "{#Payload}\terraterm.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -55,6 +62,11 @@ Filename: "{app}\terraterm.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm
 [Code]
 const
   InstallerKey = 'Software\TerraTerm\Installer';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\TerraTerm_is1';
+  UpdateSwitch = '/TERRAUPDATE=';
+  ExplorerEnglish = 'Open TerraTerm here';
+  ExplorerChinese = '在此处打开 TerraTerm';
+  ExplorerError = 'Could not update the TerraTerm File Explorer menu.';
   Owners = 'Software\ReConsole\Startup';
   PathAppended = 1;
   PathCreated = 2;
@@ -65,11 +77,105 @@ const
   PathError = 'Could not safely update your user PATH. Check the user environment settings.';
 
 var
-  PathFailed: Boolean;
+  IntegrationFailed: Boolean;
+  UpdateFrom: String;
 
 function RegGetValueType(Key: Integer; Subkey, Name: String; Flags: Cardinal;
   var ValueType: Cardinal; Data, Size: Integer): Integer;
   external 'RegGetValueW@advapi32.dll stdcall';
+
+function ParseRelease(Value: String; var Core: Int64; var Rank: Integer): Boolean;
+var
+  Marker: Integer;
+  Number: String;
+begin
+  Result := False;
+  Marker := Pos('-beta.', Value);
+  Rank := 65536;  { Stable sorts after all betas of the same version. }
+  if Marker > 0 then begin
+    Number := Copy(Value, Marker + Length('-beta.'), Length(Value));
+    Rank := StrToIntDef(Number, 0);
+    if (Rank < 1) or (Rank > 65535) or (IntToStr(Rank) <> Number) then exit;
+    Value := Copy(Value, 1, Marker - 1);
+  end;
+  { Inno compares signed Int64. Keep the three numeric components in 48 bits. }
+  Result := StrToVersion('0.' + Value, Core) and (VersionToStr(Core) = '0.' + Value);
+end;
+
+function InitializeSetup: Boolean;
+var
+  I: Integer;
+  Arg: String;
+  OldVersion, NewVersion: Int64;
+  OldRank, NewRank: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do begin
+    Arg := ParamStr(I);
+    if not SameText(Copy(Arg, 1, Length(UpdateSwitch) - 1), '/TERRAUPDATE') then continue;
+    if (UpdateFrom <> '') or not SameText(Copy(Arg, 1, Length(UpdateSwitch)), UpdateSwitch) then exit;
+    UpdateFrom := Copy(Arg, Length(UpdateSwitch) + 1, Length(Arg));
+    if not WizardSilent or not ParseRelease(UpdateFrom, OldVersion, OldRank) or
+       not ParseRelease('{#Version}', NewVersion, NewRank) or
+       ((OldRank = 65536) and (NewRank <> 65536)) or
+       (OldVersion > NewVersion) or
+       ((OldVersion = NewVersion) and (OldRank >= NewRank)) then exit;
+  end;
+  Result := True;
+end;
+
+function SilentUpgrade: Boolean;
+begin
+  Result := WizardSilent and RegKeyExists(HKCU, UninstallKey);
+end;
+
+function ExplorerTask(Param: String): String;
+begin
+  if (GetUILanguage and $3FF) = $04 then
+    Result := '将“' + ExplorerChinese + '”添加到文件资源管理器右键菜单'
+  else
+    Result := 'Add "' + ExplorerEnglish + '" to File Explorer';
+end;
+
+procedure UpdateVerb(const Kind, Target: String; Add: Boolean);
+var
+  Key, Image, Command, Existing, Caption: String;
+begin
+  Key := 'Software\Classes\' + Kind + '\shell\TerraTerm';
+  Image := '"' + ExpandConstant('{app}\terraterm.exe') + '"';
+  { A drive root ends in a backslash. Keep it away from the closing quote. }
+  Command := Image + ' --cwd "' + Target + '\."';
+  if RegKeyExists(HKCU, Key) then begin
+    { Do not take over or remove a verb that points somewhere else. }
+    if not RegQueryStringValue(HKCU, Key + '\command', '', Existing) or
+       not SameText(Existing, Command) then exit;
+  end else if not Add then exit;
+
+  if Add then begin
+    if (GetUILanguage and $3FF) = $04 then Caption := ExplorerChinese
+    else Caption := ExplorerEnglish;
+    if not RegWriteStringValue(HKCU, Key + '\command', '', Command) or
+       not RegWriteStringValue(HKCU, Key, 'Icon', Image + ',0') or
+       not RegWriteStringValue(HKCU, Key, '', Caption) then
+      RaiseException(ExplorerError);
+  end else begin
+    if not RegDeleteValue(HKCU, Key + '\command', '') then RaiseException(ExplorerError);
+    RegDeleteKeyIfEmpty(HKCU, Key + '\command');
+    if RegQueryStringValue(HKCU, Key, 'Icon', Existing) and SameText(Existing, Image + ',0') then
+      if not RegDeleteValue(HKCU, Key, 'Icon') then RaiseException(ExplorerError);
+    if RegQueryStringValue(HKCU, Key, '', Existing) and
+       ((Existing = ExplorerEnglish) or (Existing = ExplorerChinese)) then
+      if not RegDeleteValue(HKCU, Key, '') then RaiseException(ExplorerError);
+    RegDeleteKeyIfEmpty(HKCU, Key);
+  end;
+end;
+
+procedure UpdateExplorer(Add: Boolean);
+begin
+  UpdateVerb('Directory', '%1', Add);
+  UpdateVerb('Directory\Background', '%V', Add);
+  UpdateVerb('Drive', '%1', Add);
+end;
 
 { Adapted from ReConsole setup. Never persist the process's merged/expanded PATH. }
 procedure UpdatePath(Add: Boolean);
@@ -154,20 +260,45 @@ begin
     Result := 'Finish all sessions, including detached ones, close TerraTerm and stop any ReConsole clients and managers using this folder before continuing.';
 end;
 
+function MatchesUpdate(const Dir: String): Boolean;
+var
+  Location, AppPath, Version, Tasks: String;
+begin
+  Result := RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', Version) and
+    (Version = UpdateFrom) and
+    RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Location) and
+    SameText(Dir, RemoveBackslashUnlessRoot(Location)) and
+    RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', AppPath) and
+    SameText(Dir, AppPath) and FileExists(ExpandConstant('{app}\terraterm.exe')) and
+    RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: Selected Tasks', Tasks) and
+    (Tasks = WizardSelectedTasks(False));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Entry: TFindRec;
   Dir, Previous: String;
+  I: Integer;
 begin
+  Dir := ExpandConstant('{app}');
+  if UpdateFrom <> '' then begin
+    Result := 'This update no longer matches the installed TerraTerm.';
+    if not MatchesUpdate(Dir) then exit;
+    { The GUI started us on its way out. Never shut down a running session. }
+    for I := 1 to 60 do begin
+      if Idle('terraterm.exe') then break;
+      Sleep(250);
+    end;
+    if not MatchesUpdate(Dir) then exit;
+  end;
   Result := BusyMessage;
   if Result <> '' then exit;
-  Dir := ExpandConstant('{app}');
   if (Pos(';', Dir) <> 0) or (Pos('%', Dir) <> 0) then begin
     Result := 'The installer adds this folder to your PATH. Choose a folder without semicolons or percent signs.';
     exit;
   end;
-  Previous := ExpandConstant('{reg:HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TerraTerm_is1,InstallLocation|}');
-  if Previous <> '' then begin
+  if UpdateFrom <> '' then exit;
+  if RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Previous) and (Previous <> '') then begin
     if not SameText(Dir, RemoveBackslashUnlessRoot(Previous)) then
       Result := 'Upgrade TerraTerm in its installed folder or uninstall it first.';
     exit;
@@ -192,19 +323,20 @@ begin
   if CurStep <> ssPostInstall then exit;
   try
     UpdatePath(True);
+    UpdateExplorer(WizardIsTaskSelected('explorer'));
   except
-    PathFailed := True;
+    IntegrationFailed := True;
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
   end;
 end;
 
 function GetCustomSetupExitCode: Integer;
 begin
-  if PathFailed then Result := 10 else Result := 0;
+  if IntegrationFailed then Result := 10 else Result := 0;
 end;
 
 { Remove only registrations pointing at this installation. The launcher checks
-  the complete command and owns both the logon entry and SSH policy. }
+  the complete command before removing the logon entry. }
 procedure RemoveServiceStartup;
 var
   Names: TArrayOfString;
@@ -228,8 +360,6 @@ begin
         RaiseException('Invalid ReConsole instance name.');
     if not SameText(GetSHA256OfFile(Image), '{#LauncherHash}') then
       RaiseException('The installed ReConsole launcher has changed.');
-    if not Exec(Image, Args + 'ssh-disable', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      RaiseException('Cannot disable SSH startup for ' + Instance + '.');
     if not Exec(Image, Args + 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       RaiseException('Cannot remove the ReConsole startup entry for ' + Instance + '.');
   end;
@@ -245,6 +375,7 @@ begin
     if Reason <> '' then RaiseException(Reason);
     RemoveServiceStartup;
     UpdatePath(False);
+    UpdateExplorer(False);
   except
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
     Abort;

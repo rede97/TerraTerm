@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Paired ReConsole sessions over system OpenSSH, independent of the embedded
-//! SSH terminal. Dropping the UI handle cancels only its bridge, never the host.
+//! ReConsole sessions over authenticated SSH. Dropping the UI handle cancels only
+//! its bridge, never a sibling channel or the hosted terminal.
 mod bridge;
 pub mod catalog;
+mod exec;
 mod monitor;
 pub(crate) mod pins;
+mod pool;
 
-pub use bridge::pair;
 pub use monitor::{Monitor, Recent, Row};
+pub(crate) use pool::{Client, Pool, Prompt};
 
 use crate::{i18n::tr, ssh::Host};
 use bridge::Bridge;
-use cpui::Waker;
 use reconsole_protocol::{MAX_REQUEST, valid_name};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf};
+use std::{io, sync::Arc};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncReadExt,
     sync::{mpsc, oneshot},
 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub host: Host,
-    pub imported: bool,
+    pub jumps: Arc<[Host]>,
     pub service: String,
-    pub key: PathBuf,
 }
 
 #[derive(Clone, Debug)]
 pub enum Location {
-    Shell(Option<String>),
+    Shell(String),
     Serial(String),
 }
 
@@ -50,21 +50,11 @@ pub enum Launch {
         location: Location,
         history_mib: u32,
     },
-}
-
-pub(crate) fn pairing_code(value: &str) -> bool {
-    value.len() == 8 && value.bytes().all(|c| c.is_ascii_digit())
-}
-
-/// Only the local service identifier can come from a pairing key. The SSH
-/// destination must always come from a saved, verified profile.
-pub(crate) fn pairing_service(key: &str) -> Option<&str> {
-    let (service, token) = key.strip_prefix("reconsole:pair:v1:")?.split_once(':')?;
-    (valid_name(service)
-        && !service.starts_with('-')
-        && token.len() == 32
-        && token.bytes().all(|b| b.is_ascii_hexdigit()))
-    .then_some(service)
+    Command {
+        command: Vec<String>,
+        cwd: String,
+        history_mib: u32,
+    },
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -109,7 +99,7 @@ fn live_pid(session: &Value) -> io::Result<u32> {
         .ok_or_else(bad_reply)
 }
 
-fn control(c: char) -> bool {
+pub(crate) fn control(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -140,7 +130,7 @@ enum Event {
 
 struct Output {
     tx: mpsc::Sender<Event>,
-    wake: Waker,
+    client: Client,
 }
 
 impl Output {
@@ -149,7 +139,7 @@ impl Output {
             .send(event)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.wake.wake();
+        self.client.wake.wake();
         Ok(())
     }
 }
@@ -171,7 +161,7 @@ impl Connection {
         launch: Launch,
         cols: u16,
         rows: u16,
-        wake: Waker,
+        client: &Client,
     ) -> io::Result<Self> {
         target.validate()?;
         let read_only = matches!(launch, Launch::Observe { .. });
@@ -185,7 +175,7 @@ impl Connection {
                 (Some(name.clone()), Some(*pid))
             }
             Launch::Replay(id) if valid_name(id) => (None, None),
-            Launch::Profile { .. } => (None, None),
+            Launch::Profile { .. } | Launch::Command { .. } => (None, None),
             _ => return Err(invalid("Invalid ReConsole session or launch ID")),
         };
         let (commands, input) = if read_only {
@@ -198,8 +188,9 @@ impl Connection {
         let (tx, events) = mpsc::channel(if read_only { 1 } else { 64 });
         let mut destination = target.clone();
         destination.service.make_ascii_lowercase();
+        let client = client.clone();
         let cancel = worker(async move {
-            let output = Output { tx, wake };
+            let output = Output { tx, client };
             let result = run(&destination, launch, cols, rows, input, &output).await;
             let _ = output.send(Event::Closed(result)).await;
         })?;
@@ -305,6 +296,33 @@ fn started(session: &Value) -> io::Result<(&str, u32)> {
     Ok((name, live_pid(session)?))
 }
 
+fn start_request(launch: Launch) -> Value {
+    match launch {
+        Launch::Replay(id) => json!({"op":"recent.start","id":id}),
+        Launch::Profile {
+            alias,
+            location,
+            history_mib,
+        } => {
+            let mut request =
+                json!({"op":"profile.start","alias":alias,"history":format!("{history_mib}MiB")});
+            match location {
+                Location::Shell(cwd) => request["cwd"] = cwd.into(),
+                Location::Serial(port) => request["port"] = port.into(),
+            }
+            request
+        }
+        Launch::Command {
+            command,
+            cwd,
+            history_mib,
+        } => json!({
+            "op":"start","command":command,"cwd":cwd,"history":format!("{history_mib}MiB")
+        }),
+        Launch::Attach { .. } | Launch::Observe { .. } => unreachable!(),
+    }
+}
+
 async fn run(
     target: &Target,
     launch: Launch,
@@ -316,23 +334,7 @@ async fn run(
     let (name, pid) = match launch {
         Launch::Attach { name, pid } | Launch::Observe { name, pid } => (name, pid),
         create => {
-            let request = match create {
-                Launch::Replay(id) => json!({"op":"recent.start","id":id}),
-                Launch::Profile {
-                    alias,
-                    location,
-                    history_mib,
-                } => {
-                    let mut request = json!({"op":"profile.start","alias":alias,"history":format!("{history_mib}MiB")});
-                    match location {
-                        Location::Shell(cwd) => request["cwd"] = cwd.into(),
-                        Location::Serial(port) => request["port"] = port.into(),
-                    }
-                    request
-                }
-                _ => unreachable!(),
-            };
-            let session = Bridge::call(target, request).await?;
+            let session = Bridge::call(&output.client, target, start_request(create)).await?;
             let (name, pid) = started(&session)?;
             output.send(Event::Started(name.into(), pid)).await?;
             (name.to_owned(), pid)
@@ -340,7 +342,7 @@ async fn run(
     };
     let Some(mut input) = input else {
         let request = json!({"op":"observe", "name":name, "pid":pid});
-        let mut bridge = Bridge::stream(target, request).await?;
+        let mut bridge = Bridge::stream(&output.client, target, request).await?;
         output.send(Event::Ready).await?;
         loop {
             let frame = bridge.event().await?;
@@ -350,21 +352,20 @@ async fn run(
     };
     // A pre-dashboard manager could silently ignore a PID on ordinary attach.
     let request = json!({"op":"attach_for", "name":name, "pid":pid, "cols":cols, "rows":rows});
-    let mut bridge = Bridge::stream(target, request).await?;
+    let mut bridge = Bridge::stream(&output.client, target, request).await?;
     output.send(Event::Ready).await?;
-    // Raw VT can flow even while a large paste is blocked in the other pipe.
+    // Raw VT can flow even while the channel's send window blocks a large paste.
     tokio::select! {
         result = async {
             while let Some(frame) = input.recv().await {
-                bridge.input.write_all(&frame).await?;
-                bridge.input.flush().await?;
+                bridge.io.input.data_bytes(frame).await.map_err(|_|bridge::disconnected())?;
             }
             Ok(())
         } => return result,
         result = async {
             loop {
                 let mut data = Vec::with_capacity(16384);
-                if bridge.output.read_buf(&mut data).await? == 0 {
+                if bridge.io.output.read_buf(&mut data).await? == 0 {
                     break Ok::<_, io::Error>(());
                 }
                 output.send(Event::Data(data)).await?;

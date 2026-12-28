@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One cancellable runtime per embedded connection. No command, credential,
-//! socket or worker survives dropping its tab. This path never enters ReConsole.
+//! Shared russh login. Only embedded tabs own a terminal runtime and forwards;
+//! Remote supplies its own runtime and receives an authenticated transport.
 use super::{
     Forward, Host,
     forward::{Forwards, Routes},
@@ -12,8 +12,14 @@ use russh::{
     ChannelMsg, client,
     keys::{self, PrivateKeyWithHashAlg, known_hosts, ssh_key},
 };
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::TcpStream,
     sync::{mpsc, oneshot},
     time::timeout,
@@ -23,6 +29,7 @@ use zeroize::Zeroizing;
 const TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
+#[derive(Clone)]
 pub enum Prompt {
     Trust(String),
     Password,
@@ -49,7 +56,6 @@ enum Command {
     Remove(Forward),
 }
 
-#[derive(Clone)]
 struct Output {
     tx: mpsc::Sender<Event>,
     wake: Waker,
@@ -62,16 +68,6 @@ impl Output {
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
         self.wake.wake();
         Ok(())
-    }
-    async fn ask(&self, kind: Prompt) -> Result<Zeroizing<String>> {
-        let (reply, answer) = oneshot::channel();
-        self.send(Event::Ask(Question {
-            kind,
-            answer: Zeroizing::default(),
-            reply,
-        }))
-        .await?;
-        Ok(answer.await?)
     }
 }
 
@@ -194,12 +190,58 @@ impl Connection {
     }
 }
 
-pub(super) struct Handler {
-    hostname: String,
-    port: u16,
-    known: PathBuf,
-    output: Output,
-    routes: Routes,
+enum Login<'a> {
+    Terminal(&'a Output, &'a Routes),
+    Remote(mpsc::UnboundedSender<Question>),
+}
+
+impl Login<'_> {
+    async fn ask(&self, kind: Prompt) -> Result<Zeroizing<String>> {
+        let (reply, answer) = oneshot::channel();
+        let question = Question {
+            kind,
+            answer: Zeroizing::default(),
+            reply,
+        };
+        match self {
+            Self::Terminal(output, _) => output.send(Event::Ask(question)).await?,
+            Self::Remote(questions) => questions
+                .send(question)
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?,
+        }
+        Ok(answer.await?)
+    }
+}
+
+struct Offer {
+    key: ssh_key::PublicKey,
+    accept: oneshot::Sender<()>,
+}
+
+pub(crate) struct Handler {
+    offer: Option<oneshot::Sender<Offer>>,
+    routes: Option<Routes>,
+}
+
+pub(crate) type RemoteHandle = client::Handle<Handler>;
+
+// russh accepts these server-initiated channels by default. Keep that behavior
+// for tabs only; dropping ChannelOpenHandle rejects the request on Remote.
+macro_rules! terminal_only {
+    ($method:ident $(, $arg:ty)*) => {
+        async fn $method(
+            &mut self,
+            _: russh::Channel<client::Msg>,
+            $(_: $arg,)*
+            reply: client::ChannelOpenHandle,
+            _: &mut client::Session,
+        ) -> Result<(), Self::Error> {
+            if self.routes.is_some() {
+                reply.accept().await;
+            }
+            Ok(())
+        }
+    };
 }
 
 impl client::Handler for Handler {
@@ -208,53 +250,25 @@ impl client::Handler for Handler {
         &mut self,
         offered: &keys::PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
-        let key = offered.public_key();
-        let check = || -> Result<Option<bool>> {
-            if !self.known.try_exists()? {
-                return Ok(None);
-            }
-            std::fs::File::open(&self.known)?;
-            let list = known_hosts::known_host_keys_path(&self.hostname, self.port, &self.known)?;
-            Ok((!list.is_empty()).then(|| list.iter().any(|(_, saved)| *saved == key)))
-        };
-        match check() {
-            Ok(Some(true)) => return Ok(true),
-            Ok(None) => {}
-            _ => {
-                let _ = self
-                    .output
-                    .send(Event::Closed(Some(
-                        tr("SSH host key changed or cannot be verified. Connection refused.")
-                            .into(),
-                    )))
-                    .await;
-                return Ok(false);
-            }
-        }
-        let fingerprint = format!(
-            "{}  {}",
-            key.algorithm(),
-            key.fingerprint(ssh_key::HashAlg::Sha256)
-        );
-        if self.output.ask(Prompt::Trust(fingerprint)).await.is_err() {
+        // russh runs this callback on a separate task. Only the login future
+        // may own a prompt: cancelling it must also invalidate any pending reply.
+        let Some(tx) = self.offer.take() else {
             return Ok(false);
-        }
-        // Recheck after prompting: a different window may have pinned a key.
-        let lock = std::fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.known.with_extension("lock"))?;
-        lock.lock()?;
-        Ok(match check() {
-            Ok(Some(matches)) => matches,
-            Ok(None) => {
-                known_hosts::learn_known_hosts_path(&self.hostname, self.port, &key, &self.known)
-                    .is_ok()
-            }
-            Err(_) => false,
-        })
+        };
+        let (accept, approved) = oneshot::channel();
+        let offer = Offer {
+            key: offered.public_key(),
+            accept,
+        };
+        Ok(tx.send(offer).is_ok() && approved.await.is_ok())
     }
+
+    terminal_only!(server_channel_open_forwarded_streamlocal, &str);
+    terminal_only!(server_channel_open_agent_forward);
+    terminal_only!(server_channel_open_session);
+    terminal_only!(server_channel_open_direct_tcpip, &str, u32, &str, u32);
+    terminal_only!(server_channel_open_direct_streamlocal, &str);
+    terminal_only!(server_channel_open_x11, &str, u32);
 
     async fn server_channel_open_forwarded_tcpip(
         &mut self,
@@ -266,16 +280,159 @@ impl client::Handler for Handler {
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
     ) -> std::result::Result<(), Self::Error> {
-        self.routes.accept(channel, address, port, reply).await;
+        if let Some(routes) = &self.routes {
+            routes.accept(channel, address, port, reply).await;
+        }
         Ok(())
     }
 }
 
-async fn authenticate(
-    handle: &mut client::Handle<Handler>,
+async fn verify_key(
     host: &Host,
-    output: &Output,
-) -> Result<()> {
+    known: &Path,
+    key: &ssh_key::PublicKey,
+    login: &Login<'_>,
+) -> Result<bool> {
+    let check = || -> Result<Option<bool>> {
+        if !known.try_exists()? {
+            return Ok(None);
+        }
+        // russh treats an unreadable file as an empty one.
+        std::fs::File::open(known)?;
+        let list = known_hosts::known_host_keys_path(&host.hostname, host.port, known)?;
+        Ok((!list.is_empty()).then(|| list.iter().any(|(_, saved)| saved == key)))
+    };
+    if let Some(matches) = check()? {
+        return Ok(matches);
+    }
+    let fingerprint = format!(
+        "{}  {}",
+        key.algorithm(),
+        key.fingerprint(ssh_key::HashAlg::Sha256)
+    );
+    login.ask(Prompt::Trust(fingerprint)).await?;
+
+    // Recheck under the writer lock: another window may have pinned a key.
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(known.with_extension("lock"))?;
+    let _lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await??;
+    if let Some(matches) = check()? {
+        return Ok(matches);
+    }
+    known_hosts::learn_known_hosts_path(&host.hostname, host.port, key, known)?;
+    Ok(true)
+}
+
+async fn handshake(
+    host: &Host,
+    via: Option<&RemoteHandle>,
+    known: &Path,
+    login: &Login<'_>,
+) -> Result<RemoteHandle, russh::Error> {
+    if let Some(jump) = via {
+        // Let this hop resolve the next address. Never dial directly if the
+        // jump rejects the tunnel, and never request a shell or a listener.
+        let tunnel = timeout(
+            TIMEOUT,
+            jump.channel_open_direct_tcpip(
+                host.hostname.as_str(),
+                u32::from(host.port),
+                "127.0.0.1",
+                0,
+            ),
+        )
+        .await
+        .map_err(|_| russh::Error::ConnectionTimeout)??;
+        return negotiate(host, known, login, tunnel.into_stream()).await;
+    }
+    let tcp = timeout(
+        TIMEOUT,
+        TcpStream::connect((host.hostname.as_str(), host.port)),
+    )
+    .await
+    .map_err(|_| russh::Error::ConnectionTimeout)??;
+    tcp.set_nodelay(true)?;
+    negotiate(host, known, login, tcp).await
+}
+
+async fn negotiate(
+    host: &Host,
+    known: &Path,
+    login: &Login<'_>,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+) -> Result<RemoteHandle, russh::Error> {
+    let config = client::Config {
+        keepalive_interval: Some(TIMEOUT),
+        nodelay: true,
+        ..Default::default()
+    };
+    let (tx, offer) = oneshot::channel();
+    let handler = Handler {
+        offer: Some(tx),
+        routes: match login {
+            Login::Terminal(_, routes) => Some((*routes).clone()),
+            Login::Remote(_) => None,
+        },
+    };
+    let mut session = std::pin::pin!(client::connect_stream(Arc::new(config), stream, handler));
+    tokio::select! {
+        result = &mut session => result,
+        Ok(offer) = offer => {
+            if !verify_key(host, known, &offer.key, login).await.unwrap_or(false) {
+                return Err(russh::Error::UnknownKey);
+            }
+            let _ = offer.accept.send(());
+            session.await
+        }
+        _ = tokio::time::sleep(TIMEOUT), if matches!(login, Login::Remote(_)) => {
+            Err(russh::Error::ConnectionTimeout)
+        }
+    }
+}
+
+async fn connect(
+    host: &Host,
+    via: Option<&RemoteHandle>,
+    known: &Path,
+    login: Login<'_>,
+) -> io::Result<RemoteHandle> {
+    let mut handle = handshake(host, via, known, &login)
+        .await
+        .map_err(|error| match error {
+            russh::Error::UnknownKey => io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                tr("SSH host key changed or cannot be verified. Connection refused."),
+            ),
+            _ if matches!(login, Login::Remote(_)) => {
+                io::Error::other(tr("SSH connection failed."))
+            }
+            _ => io::Error::other(error),
+        })?;
+    authenticate(&mut handle, host, &login)
+        .await
+        .map_err(|error| match login {
+            Login::Remote(_) => io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                tr("SSH authentication failed."),
+            ),
+            Login::Terminal(..) => io::Error::other(error),
+        })?;
+    Ok(handle)
+}
+
+pub(crate) async fn connect_remote(
+    host: &Host,
+    via: Option<&RemoteHandle>,
+    known: &Path,
+    questions: mpsc::UnboundedSender<Question>,
+) -> io::Result<RemoteHandle> {
+    connect(host, via, known, Login::Remote(questions)).await
+}
+
+async fn authenticate(handle: &mut RemoteHandle, host: &Host, login: &Login<'_>) -> Result<()> {
     let user = host.user.as_str();
     let client::AuthResult::Failure {
         mut remaining_methods,
@@ -320,8 +477,10 @@ async fn authenticate(
             let key = match keys::load_secret_key(&path, None) {
                 Ok(key) => key,
                 Err(keys::Error::KeyIsEncrypted) => {
-                    let secret = output.ask(Prompt::Passphrase(path.clone())).await?;
-                    keys::load_secret_key(&path, Some(&secret))?
+                    let secret = login.ask(Prompt::Passphrase(path.clone())).await?;
+                    // A slow key derivation must not stall other pooled sessions.
+                    tokio::task::spawn_blocking(move || keys::load_secret_key(path, Some(&secret)))
+                        .await??
                 }
                 Err(_) if host.identity_file.is_empty() => continue,
                 Err(e) => return Err(e.into()),
@@ -347,7 +506,7 @@ async fn authenticate(
         if !remaining_methods.contains(&russh::MethodKind::Password) {
             break;
         }
-        let mut password = output.ask(Prompt::Password).await?;
+        let mut password = login.ask(Prompt::Password).await?;
         match handle
             .authenticate_password(user, std::mem::take(&mut *password))
             .await?
@@ -379,7 +538,7 @@ async fn authenticate(
                         .filter(|c| !c.is_control())
                         .take(120)
                         .collect();
-                    let mut answer = output.ask(Prompt::Challenge(label)).await?;
+                    let mut answer = login.ask(Prompt::Challenge(label)).await?;
                     answers.push(std::mem::take(&mut *answer));
                 }
                 state = handle
@@ -399,27 +558,8 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
     output: &Output,
 ) -> Result<()> {
-    let config = client::Config {
-        keepalive_interval: Some(Duration::from_secs(15)),
-        nodelay: true,
-        ..Default::default()
-    };
     let routes = Routes::default();
-    let handler = Handler {
-        hostname: host.hostname.clone(),
-        port: host.port,
-        known,
-        output: output.clone(),
-        routes: routes.clone(),
-    };
-    let tcp = timeout(
-        TIMEOUT,
-        TcpStream::connect((host.hostname.as_str(), host.port)),
-    )
-    .await??;
-    tcp.set_nodelay(true)?;
-    let mut handle = client::connect_stream(Arc::new(config), tcp, handler).await?;
-    authenticate(&mut handle, host, output).await?;
+    let handle = connect(host, None, &known, Login::Terminal(output, &routes)).await?;
     let mut channel = handle.channel_open_session().await?;
     channel
         .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])

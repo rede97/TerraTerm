@@ -82,7 +82,7 @@ impl Disabled {
 #[serde(default)]
 pub struct Settings {
     pub language: Lang,
-    /// Empty follows the local computer name, even after a rename.
+    /// Self-reported SSH client label. Empty follows the local computer name.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub device_name: String,
     pub skin: Skin,
@@ -354,7 +354,7 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn pairing_name_is_portable_and_only_overrides_are_stored() {
+    fn ssh_client_name_is_portable_and_only_overrides_are_stored() {
         assert_eq!(desktop_name("LAB-PC"), "desktop-lab-pc-terraterm");
         assert_ne!(desktop_name("一"), desktop_name("二"));
         for host in ["", "work.pc", &"电脑".repeat(64)] {

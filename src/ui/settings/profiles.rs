@@ -158,30 +158,14 @@ impl Editor {
     }
 
     fn form(&mut self, ui: &mut Ui<'_>, t: &Tokens, loading: bool) -> Option<Action> {
-        let submitted = kit::editors(ui, |ui| {
-            ui.text(tr("Profile name"))
-                .text_size(FS_CTRL)
-                .text_color(t.text);
-            let name = ui
-                .text_input(&mut self.name)
-                .autofocus()
-                .w_fill()
-                .response();
-            ui.text(tr("Command")).text_size(FS_CTRL).text_color(t.text);
-            let command = ui
-                .text_input(&mut self.command)
-                .mono()
-                .placeholder(tr("Command line, for example cmd.exe /d"))
-                .w_fill()
-                .response();
-            if name.changed() || command.changed() {
-                self.error.clear();
-            }
-            if name.submitted() {
-                ui.focus(&command);
-            }
-            command.submitted()
-        });
+        let submitted = kit::profile_fields(
+            ui,
+            t,
+            &mut self.name,
+            &mut self.command,
+            tr("Command line, for example cmd.exe /d"),
+            &mut self.error,
+        );
         kit::notice(
             ui,
             tr(

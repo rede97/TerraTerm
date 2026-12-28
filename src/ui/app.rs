@@ -48,6 +48,7 @@ fn settings_window(owner: Window) -> Window {
 /// the ReConsole interactive seat nor a russh connection is ever released.
 pub struct TerraTerm {
     windows: Vec<Workspace>,
+    updates: crate::update::Client,
     opening: Option<transfer::Opening>,
     focus: Option<Window>,
     handoffs: Vec<(u32, u32)>,
@@ -57,6 +58,7 @@ struct Workspace {
     window: Window,
     transfer: transfer::State,
     dashboard: super::dashboard::Dashboard,
+    remote: super::ssh::Remote,
     catalog: Catalog,
     locate: Option<Open>,
     runtime: Runtime,
@@ -113,10 +115,23 @@ impl TerraTerm {
             store.configure(&settings)?;
         }
         settings.replace_profiles(profiles::shared::load(&runtime)?);
-        let mut root = Workspace::empty(Window::MAIN, instance, runtime, store, Rc::new(settings));
+        let pool = crate::remote::Pool::new(
+            store.directory().join("ssh_known_hosts"),
+            settings.device_name(),
+        );
+        let updates = crate::update::Client::new(store.directory());
+        let mut root = Workspace::empty(
+            Window::MAIN,
+            instance,
+            runtime,
+            store,
+            Rc::new(settings),
+            pool,
+        );
         root.initial = Some((options.launch, options.cwd));
         Ok(Self {
             windows: vec![root],
+            updates,
             opening: None,
             focus: None,
             handoffs: Vec::new(),
@@ -135,10 +150,12 @@ impl Workspace {
         runtime: Runtime,
         store: Store,
         settings: Rc<Settings>,
+        pool: crate::remote::Pool,
     ) -> Self {
         Self {
             window,
             transfer: Default::default(),
+            remote: super::ssh::Remote::new(pool),
             dashboard: super::dashboard::Dashboard::new(
                 store.directory().join(format!("remote-{instance}.json")),
             ),
@@ -665,6 +682,9 @@ impl Workspace {
         if !settings.keybindings.uses_selection() {
             self.primary_selection = String::new();
         }
+        if self.settings.device_name() != settings.device_name() {
+            self.remote.pool.set_name(settings.device_name());
+        }
         self.settings = settings;
         if ui.window() != settings_window(self.window)
             && let Some(page) = &mut self.page
@@ -679,7 +699,11 @@ impl Workspace {
         Ok(())
     }
 
-    fn settings_frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
+    fn settings_frame(
+        &mut self,
+        ui: &mut Ui<'_>,
+        updates: &mut crate::update::Client,
+    ) -> io::Result<()> {
         // The independently minimized terminal may not receive frames.
         self.receive(ui)?;
         ui.set_title(format_args!("{} — TerraTerm", tr("Settings")));
@@ -694,6 +718,7 @@ impl Workspace {
             chrome::settings_bar(ui, self.settings.skin);
             page.ui(
                 ui,
+                updates,
                 self.settings.skin,
                 &self.catalog.local,
                 &self.catalog.hosts,
@@ -803,12 +828,14 @@ impl Workspace {
         }
         self.dashboard.hosts.finish_edits(ui);
         self.groups.cards(rect, &mut self.cards);
-        let authenticating = !self.palette.open()
-            && !self.flyout.open
-            && self
-                .current()
-                .and_then(|i| self.tabs[i].pane.ssh())
-                .is_some_and(|client| client.question.is_some());
+        let remote_login = self.remote.poll();
+        let authenticating = remote_login
+            || !self.palette.open()
+                && !self.flyout.open
+                && self
+                    .current()
+                    .and_then(|i| self.tabs[i].pane.ssh())
+                    .is_some_and(|client| client.question.is_some());
         let locked = self.palette.open()
             || self.dashboard.modal()
             || authenticating
@@ -1003,6 +1030,7 @@ impl Workspace {
                             &self.tabs,
                             &self.active,
                             &self.catalog,
+                            &mut self.remote,
                         )
                     });
                 if !locked && self.dashboard.open {
@@ -1014,6 +1042,13 @@ impl Workspace {
         self.dirty |=
             self.chrome
                 .finish_drag(ui, &mut self.tabs, &mut self.groups, &self.cards, skin);
+        if remote_login {
+            if !self.dashboard.modal() {
+                self.remote.prompt(ui, &t, None);
+            }
+            // Don't let a password or Escape fall through to another picker.
+            return self.persist();
+        }
         if authenticating
             && let Some(i) = self.current()
             && let Some(client) = self.tabs[i].pane.ssh_mut()
@@ -1053,11 +1088,12 @@ impl App for TerraTerm {
         else {
             return;
         };
+        self.updates.poll(ui);
         let current = &mut self.windows[index];
         let result = if current.window == window {
             current.frame(ui)
         } else {
-            current.settings_frame(ui)
+            current.settings_frame(ui, &mut self.updates)
         };
         if let Err(e) = result {
             ui.toast(e).danger();
@@ -1129,6 +1165,7 @@ impl App for TerraTerm {
             true
         });
         if self.windows.is_empty() {
+            self.updates.on_exit();
             app.quit();
         }
     }

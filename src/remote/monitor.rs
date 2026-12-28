@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Target, bad_reply, bridge::Bridge, control, live_pid, worker};
-use cpui::Waker;
+use super::{Client, Target, bad_reply, bridge::Bridge, control, live_pid, worker};
 use reconsole_protocol::{valid_name, watch};
 use serde_json::{Value, json};
 use std::{
@@ -51,7 +50,7 @@ struct Updates {
 }
 
 struct Feed {
-    wake: Waker,
+    client: Client,
     updates: Mutex<Updates>,
     refresh: Notify,
 }
@@ -62,25 +61,22 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn open(mut target: Target, session: Option<String>, wake: Waker) -> io::Result<Self> {
-        if session.as_deref().is_some_and(|name| !valid_name(name)) {
-            return Err(super::invalid("Invalid session name"));
-        }
+    pub fn open(mut target: Target, client: &Client) -> io::Result<Self> {
         target.validate()?;
         target.service.make_ascii_lowercase();
         let feed = Arc::new(Feed {
-            wake,
+            client: client.clone(),
             updates: Mutex::default(),
             refresh: Notify::new(),
         });
         let writer = feed.clone();
         let cancel = worker(async move {
-            if let Err(error) = monitor(&target, session.as_deref(), &writer).await {
+            if let Err(error) = monitor(&target, &writer).await {
                 let mut updates = writer.updates.lock().unwrap();
                 updates.changed = false;
                 updates.closed = Some(error);
                 drop(updates);
-                writer.wake.wake();
+                writer.client.wake.wake();
             }
         })?;
         Ok(Self {
@@ -123,18 +119,14 @@ impl Monitor {
     }
 }
 
-async fn monitor(target: &Target, session: Option<&str>, feed: &Feed) -> io::Result<()> {
-    let watch = match session {
-        Some(name) => json!({"op":"watch","name":name}),
-        None => json!({"op":"watch"}),
-    };
-    let mut bridge = Bridge::stream(target, watch).await?;
+async fn monitor(target: &Target, feed: &Feed) -> io::Result<()> {
+    let mut bridge = Bridge::stream(&feed.client, target, json!({"op":"watch"})).await?;
     let membership = Notify::new();
     // Keep the framed read alive during unrelated catalog requests. Cancelling
     // a partial read on a refresh would lose stream synchronization.
     tokio::select! {
         result = sessions(&mut bridge, feed, &membership) => result,
-        result = catalog(target, session,feed, &membership) => result,
+        result = catalog(target, feed, &membership) => result,
     }
 }
 
@@ -160,23 +152,16 @@ async fn sessions(bridge: &mut Bridge, feed: &Feed, membership: &Notify) -> io::
         if added {
             membership.notify_one();
         }
-        feed.wake.wake();
+        feed.client.wake.wake();
     }
 }
 
-async fn catalog(
-    target: &Target,
-    session: Option<&str>,
-    feed: &Feed,
-    membership: &Notify,
-) -> io::Result<()> {
+async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Result<()> {
     // Don't race the initial watch baseline or publish a spurious empty list
     // while waiting for it. The first baseline can legitimately have no rows.
     membership.notified().await;
-    let mut restricted = false;
     loop {
-        // List and history are separate permissions. Neither is a prerequisite
-        // for watch, and a slow or denied history call must not hide names.
+        // A slow history query must not delay labels or the watch stream.
         let list = async {
             let missing = {
                 let updates = feed.updates.lock().unwrap();
@@ -190,14 +175,7 @@ async fn catalog(
             if !missing {
                 return;
             }
-            let result = if let Some(name) = session {
-                Bridge::call(target, json!({"op":"info","name":name}))
-                    .await
-                    .map(|info| Value::Array(vec![info]))
-            } else {
-                Bridge::call(target, json!({"op":"list"})).await
-            };
-            if let Ok(result) = result
+            if let Ok(result) = Bridge::call(&feed.client, target, json!({"op":"list"})).await
                 && let Ok(labels) = labels(&result)
             {
                 let mut updates = feed.updates.lock().unwrap();
@@ -205,29 +183,20 @@ async fn catalog(
                     updates.labels = labels;
                     updates.changed = true;
                     drop(updates);
-                    feed.wake.wake();
+                    feed.client.wake.wake();
                 }
             }
         };
         let history = async {
-            if !restricted {
-                let result = if session.is_some() {
-                    Err(io::ErrorKind::PermissionDenied.into())
-                } else {
-                    Bridge::call(target, json!({"op":"recent.list"}))
-                        .await
-                        .and_then(|value| recent(&value))
-                };
-                restricted = result
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
-                feed.updates.lock().unwrap().recent = Some(result);
-                feed.wake.wake();
-            }
+            let result = Bridge::call(&feed.client, target, json!({"op":"recent.list"}))
+                .await
+                .and_then(|value| recent(&value));
+            feed.updates.lock().unwrap().recent = Some(result);
+            feed.client.wake.wake();
         };
         tokio::join!(list, history);
         tokio::select! {
-            _ = feed.refresh.notified() => restricted = false,
+            _ = feed.refresh.notified() => {},
             _ = membership.notified() => {},
             _ = tokio::time::sleep(Duration::from_secs(60)) => {},
         }

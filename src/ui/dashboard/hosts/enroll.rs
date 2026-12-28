@@ -1,27 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::remote::pins::{Access, Source};
+use crate::remote::pins::Source;
 use crate::ui::kit::ButtonKind;
 use crate::ui::pane::render::CHROME_MONO;
 use cpui::Key;
-use std::{
-    path::Path,
-    sync::mpsc::{self, Receiver},
-};
-use zeroize::Zeroizing;
-
-pub(super) const DIALOG: &str = "remote-enrollment";
+use std::path::Path;
 
 pub(super) struct Form {
     selected: Option<Source>,
     filter: String,
     cursor: usize,
     service: String,
-    existing: bool,
-    invite: Zeroizing<String>,
-    key: String,
-    pending: Option<(Pin, Receiver<io::Result<String>>)>,
-    confirmation: Option<(String, PathBuf)>,
     error: Option<String>,
 }
 
@@ -36,11 +25,6 @@ impl Form {
             filter: String::new(),
             cursor: 0,
             service: instance.into(),
-            existing: false,
-            invite: Zeroizing::default(),
-            key: String::new(),
-            pending: None,
-            confirmation: None,
             error: None,
         }
     }
@@ -209,50 +193,6 @@ impl Form {
         });
     }
 
-    pub fn busy(&self) -> bool {
-        self.pending.is_some()
-    }
-    fn submit(
-        &mut self,
-        ui: &Ui<'_>,
-        settings: &Settings,
-        catalog: &Catalog,
-        path: &Path,
-        hosts: &[Host],
-    ) -> io::Result<Option<Vec<Pin>>> {
-        let source = self
-            .selected
-            .as_ref()
-            .ok_or_else(|| io::Error::other(tr("Choose a saved host")))?;
-        let access = if self.existing {
-            Access::Existing(&self.key)
-        } else {
-            Access::Pair(&self.invite)
-        };
-        let (pin, target) = source.prepare(
-            settings,
-            &catalog.hosts,
-            hosts.iter().map(|host| &host.pin),
-            path,
-            &self.service,
-            access,
-        )?;
-        if self.existing {
-            return pin.save(path).map(Some);
-        }
-        let device = settings.device_name().to_owned();
-        let invite = std::mem::take(&mut self.invite);
-        let wake = ui.waker();
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("ReConsole pairing".into())
-            .spawn(move || {
-                let _ = tx.send(remote::pair(&target, &device, &invite));
-                wake.wake();
-            })?;
-        self.pending = Some((pin, rx));
-        Ok(None)
-    }
     pub fn draw(
         &mut self,
         ui: &mut Ui<'_>,
@@ -260,116 +200,73 @@ impl Form {
         settings: &Settings,
         catalog: &Catalog,
         path: &Path,
-        hosts: &[Host],
-    ) -> Option<Vec<Pin>> {
+    ) -> Option<(Vec<Pin>, remote::Target)> {
         let mut saved = None;
-        if let Some((pin, rx)) = self.pending.take() {
-            match rx.try_recv() {
-                Ok(Ok(fingerprint)) => {
-                    self.confirmation = Some((fingerprint, pin.key.clone()));
-                    match pin.save(path) {
-                        Ok(pins) => saved = Some(pins),
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-                Ok(Err(e)) => self.error = Some(e.to_string()),
-                Err(mpsc::TryRecvError::Empty) => self.pending = Some((pin, rx)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.error = Some(io::Error::from(io::ErrorKind::BrokenPipe).to_string());
-                }
-            }
-            ui.open_dialog(DIALOG);
-        }
-        let mut submit = false;
-        ui.dialog(DIALOG).title(tr("Add remote host")).children(|ui| {
-            if let Some((fingerprint, path)) = &self.confirmation {
-                kit::group_title(ui, tr("Pending approval"), t.accent);
-                kit::notice(ui, tr("On the host, open Share this PC. Approve only if the device fingerprints match."), t.muted);
-                ui.row().w_fill().gap(6.).items_center().children(|ui| {
-                    ui.text(fingerprint).w_fill().mono().text_size(FS_LABEL).text_color(t.text);
-                    if kit::square_button(ui, t, Icon::Copy, 24., tr("Copy fingerprint"), false) {
-                        ui.copy_text(fingerprint);
-                    }
-                });
-                ui.text(path.display()).w_fill().mono().text_size(FS_CAPTION).text_color(t.muted);
-            } else if self.busy() {
-                note(ui, t, tr("Connecting…"), false);
-            } else {
+        ui.dialog(DIALOG)
+            .title(tr("Add remote host"))
+            .children(|ui| {
                 ui.column().w_fill().gap(10.).children(|ui| {
                     self.choose_host(ui, t, settings, catalog);
-                    kit::hairline(ui, t);
-                    kit::segmented(ui, t, &mut self.existing, tr("Device access"), true, |group| {
-                        group.item(false, tr("Pair device"));
-                        group.item(true, tr("Existing key"));
+                    field(ui, t, tr("Service name"), |ui| {
+                        ui.text_input(&mut self.service).w_fill();
                     });
-                    if self.existing {
-                        field(ui, t, tr("Device key"), |ui| {
-                            ui.text_input(&mut self.key).placeholder(r"C:\…\device.rckey").w_fill();
-                        });
-                    } else {
-                        field(ui, t, tr("This device"), |ui| {
-                            let name = settings.device_name();
-                            let line = ui.text(name).font(CHROME_MONO).text_size(FS_LABEL)
-                                .text_color(t.text).w_fill().truncate().response();
-                            ui.tooltip(&line, name);
-                        });
-                        field(ui, t, tr("Pairing"), |ui| {
-                            ui.text_input(&mut self.invite).password().revealable()
-                                .placeholder(tr("Paste a key or enter 8 digits")).w_fill();
-                        });
-                        kit::notice(ui, tr("Generate a pairing key or code in Share this PC on the remote host."), t.muted);
+                    field(ui, t, tr("Client name"), |ui| {
+                        let name = settings.device_name();
+                        let line = ui
+                            .text(name)
+                            .font(CHROME_MONO)
+                            .text_size(FS_LABEL)
+                            .text_color(t.text)
+                            .w_fill()
+                            .truncate()
+                            .response();
+                        ui.tooltip(&line, name);
+                    });
+                    ui.text(tr(
+                        "Built-in SSH · Verify the host key and sign in when prompted.",
+                    ))
+                    .text_size(FS_CAPTION)
+                    .text_color(t.muted)
+                    .w_fill();
+                    if let Some(err) = &self.error {
+                        note(ui, t, err, true);
                     }
-                    if self.existing || remote::pairing_code(self.invite.trim()) {
-                        field(ui, t, tr("Service name"), |ui| {
-                            ui.text_input(&mut self.service).w_fill();
-                        });
-                    }
-                    ui.text(tr("Requires non-interactive OpenSSH and a verified host key.")).text_size(FS_CAPTION).text_color(t.muted).w_fill();
                 });
-            }
-            if let Some(err) = &self.error {
-                note(ui, t, err, true);
-            }
-            if !self.busy() {
                 ui.row().w_fill().gap(6.).pt(12.).children(|ui| {
                     ui.spacer();
-                    if self.confirmation.is_some() {
-                        if kit::button(ui, t, tr("Done"), ButtonKind::Primary, 80., None, false) {
-                            ui.close_dialog(DIALOG);
-                        }
-                    } else {
-                        let missing = if self.existing {
-                            self.key.trim().is_empty() || self.service.trim().is_empty()
-                        } else {
-                            self.invite.trim().is_empty() || (remote::pairing_code(self.invite.trim()) && self.service.trim().is_empty())
+                    let disabled = self.service.trim().is_empty()
+                        || self
+                            .selected
+                            .as_ref()
+                            .and_then(|s| s.resolve(settings, &catalog.hosts))
+                            .is_none();
+                    let (cancel, accept) = kit::confirm_actions(
+                        ui,
+                        t,
+                        tr("Cancel"),
+                        tr("Add and connect"),
+                        ButtonKind::Primary,
+                        80.,
+                        disabled,
+                    );
+                    if cancel {
+                        ui.close_dialog(DIALOG);
+                    } else if accept && let Some(source) = &self.selected {
+                        let pin = Pin {
+                            source: source.clone(),
+                            service: self.service.trim().to_ascii_lowercase(),
                         };
-                        let disabled = missing || self.selected.as_ref()
-                            .and_then(|s| s.resolve(settings, &catalog.hosts)).is_none();
-                        let (cancel, accept) = kit::confirm_actions(
-                            ui, t, tr("Cancel"),
-                            if self.existing { tr("Add") } else { tr("Pair device") },
-                            ButtonKind::Primary, 80., disabled,
-                        );
-                        if cancel {
-                            ui.close_dialog(DIALOG);
+                        match pin.save(path, settings, &catalog.hosts) {
+                            Ok(result) => {
+                                saved = Some(result);
+                                ui.close_dialog(DIALOG);
+                            }
+                            Err(e) => self.error = Some(e.to_string()),
                         }
-                        submit = accept;
+                        ui.request_repaint();
                     }
                 });
-            }
-        });
-        if submit {
-            self.error = None;
-            match self.submit(ui, settings, catalog, path, hosts) {
-                Ok(Some(pins)) => {
-                    saved = Some(pins);
-                    ui.close_dialog(DIALOG);
-                }
-                Ok(None) => {}
-                Err(e) => self.error = Some(e.to_string()),
-            }
-            ui.request_repaint();
-        }
+            });
         saved
     }
 }

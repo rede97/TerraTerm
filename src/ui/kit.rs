@@ -65,6 +65,39 @@ pub fn editors<R>(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>) -> R) -> R {
     ui.with_theme(theme, body)
 }
 
+/// Enter advances from the profile name to the command, then submits.
+pub(super) fn profile_fields(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    name: &mut String,
+    command: &mut String,
+    placeholder: &str,
+    error: &mut String,
+) -> bool {
+    use crate::i18n::tr;
+
+    editors(ui, |ui| {
+        ui.text(tr("Profile name"))
+            .text_size(FS_CTRL)
+            .text_color(t.text);
+        let name = ui.text_input(name).autofocus().w_fill().response();
+        ui.text(tr("Command")).text_size(FS_CTRL).text_color(t.text);
+        let command = ui
+            .text_input(command)
+            .mono()
+            .placeholder(placeholder)
+            .w_fill()
+            .response();
+        if name.changed() || command.changed() {
+            error.clear();
+        }
+        if name.submitted() {
+            ui.focus(&command);
+        }
+        command.submitted()
+    })
+}
+
 /// A closed select uses only CPUI's outer ring for keyboard focus. Paint
 /// that state on the same one-pixel edge used by open and editable fields.
 pub fn select<V: PartialEq + Clone>(
@@ -118,7 +151,7 @@ pub fn combobox<V: PartialEq + Clone, T: std::fmt::Display>(
 }
 
 /// Open a built-in link with the user's browser, without invoking a shell.
-pub fn open_url(ui: &mut Ui<'_>, url: &'static str) {
+pub fn open_url(ui: &mut Ui<'_>, url: &str) {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let wide: Vec<_> = url.encode_utf16().chain([0]).collect();

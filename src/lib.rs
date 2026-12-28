@@ -19,6 +19,7 @@ mod ssh;
 mod terminal;
 mod text;
 mod ui;
+mod update;
 mod workspace;
 
 /// The app version, shown on the welcome watermark and in Settings → General.

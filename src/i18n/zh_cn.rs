@@ -9,10 +9,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Pin sidebar" => "固定侧边栏",
         "Float over terminal" => "悬浮在终端上方",
         "Not reported" => "未上报",
-        "Aborting requires management access" => "需要管理权限才能终止会话",
-        "On the host, open Share this PC. Approve only if the device fingerprints match." => {
-            "请在主机上打开“共享本机”，两端设备指纹一致时再批准。"
-        }
         "Copy fingerprint" => "复制指纹",
         "Working directory" => "工作目录",
         "Uptime" => "运行时间",
@@ -26,118 +22,74 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "This session is attached. Aborting ends the process for every client and discards unsaved work." => {
             "此会话正在使用中。终止将断开所有客户端，并丢弃未保存的工作。"
         }
-        "Share this PC" => "共享本机",
-        "Observe" => "只读",
-        "Control" => "控制",
-        "Manage" => "管理",
-        "All sessions" => "所有会话",
         "Service" => "服务",
         "Service settings" => "服务设置",
-        "ReConsole, SSH, sign-in and paired devices" => "ReConsole、SSH、登录自启与已配对设备",
+        "Cannot list SSH clients. Check the local service and update ReConsole." => {
+            "无法列出 SSH 客户端，请检查本机服务并更新 ReConsole。"
+        }
+        "The service or its settings changed. Refresh and review it again." => {
+            "服务或设置已变更，请刷新并重新核对。"
+        }
+        "Active SSH clients" => "活动 SSH 客户端",
+        "Connections" => "连接数",
+        "No active SSH clients." => "暂无活动 SSH 客户端。",
+        "Clients report their own name, app and platform. These labels do not verify identity." => {
+            "名称、应用和平台由客户端自行上报，不能用于验证身份。"
+        }
+        "Connected clients will be disconnected." => "已连接的客户端将断开。",
+        "Anyone signed in to this account over SSH can manage all sessions. Connecting over SSH starts ReConsole if it is stopped." => {
+            "通过 SSH 登录此账户的用户可管理全部会话。如服务未运行，远程连接会自动启动它。"
+        }
+        "SSH client" => "SSH 客户端",
+        "Client name" => "客户端名称",
+        "Shown to remote ReConsole services for identification only. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name." => {
+            "供远端 ReConsole 识别客户端。限 64 个英文字母、数字、- 或 _，留空时根据计算机名自动生成。"
+        }
+        "ReConsole, startup and active SSH clients" => "ReConsole、启动选项与活动 SSH 客户端",
+        "Add and connect" => "添加并连接",
+        "Install SSH public key" => "安装 SSH 公钥",
+        "Paste your OpenSSH public key" => "粘贴 OpenSSH 格式的公钥",
+        "Enter one Ed25519, ECDSA P-256 or RSA public key." => {
+            "请输入一条 Ed25519、ECDSA P-256 或 RSA 公钥。"
+        }
+        "Install only your own key. Its private key will allow SSH login to this account." => {
+            "请只安装你自己的公钥。对应私钥可通过 SSH 登录此账户。"
+        }
+        "Install" => "安装",
+        "Installing…" => "正在安装…",
+        "SSH public key installed." => "SSH 公钥已安装。",
+        "SSH public key already installed." => "SSH 公钥已存在。",
+        "The returned fingerprint does not match the selected key." => {
+            "服务端返回的指纹与所选公钥不符。"
+        }
+        "Check the client name in Settings → General." => "请检查“设置 → 通用”中的客户端名称。",
+        "SSH connected, but ReConsole did not reply. Check its version, SSH PATH and service name." => {
+            "SSH 已连接，但 ReConsole 没有响应。请检查版本、非交互 SSH 的 PATH 和服务名。"
+        }
         "Service stopped" => "服务已停止",
-        "Allow SSH" => "允许 SSH",
         "Start service" => "启动服务",
         "Restart service" => "重启服务",
         "Restart service?" => "重启服务？",
         "Confirm restart" => "确认重启",
         "Startup and access" => "启动与访问",
         "Start at sign-in" => "登录时启动",
-        "Start on SSH request" => "SSH 按需启动",
         "Start ReConsole when you sign in to Windows, without opening TerraTerm." => {
             "登录 Windows 时在后台启动 ReConsole，不打开 TerraTerm。"
         }
-        "Allow paired devices to connect through this account’s SSH login. Applies on the next service start." => {
-            "允许已配对设备通过当前账户的 SSH 登录接入。下次启动服务时生效。"
-        }
-        "Let an authorized SSH request start a stopped service. This does not start OpenSSH." => {
-            "允许已授权的 SSH 请求唤起已停止的服务。此选项不会启动 OpenSSH。"
-        }
-        "Turn off SSH on-demand startup first." => "请先关闭 SSH 按需启动。",
-        "Turn off sign-in startup first." => "请先关闭登录时启动。",
-        "Turn on Allow SSH first." => "请先开启“允许 SSH”。",
-        "Restart to apply the saved SSH setting. Existing connections have not changed." => {
-            "重启服务后才会应用已保存的 SSH 设置，当前连接未改变。"
-        }
-        "SSH will be allowed after restart." => "重启后将允许 SSH 访问。",
-        "SSH will be off after restart." => "重启后将关闭 SSH 访问。",
-        "SSH on-demand startup remains enabled. An authorized connection can start the service again." => {
-            "SSH 按需启动仍然开启，已授权的连接可再次唤起服务。"
-        }
-        "Start the service to view and revoke device access." => "启动服务后可查看和撤销设备授权。",
-        "Startup settings unavailable. Check the matching luncher.exe and the installation that registered this service. Only manual controls are available." => {
-            "无法读取启动配置。请检查同目录的 luncher.exe 及注册该服务的安装目录。当前仅可手动管理服务。"
+        "Startup settings unavailable. Check the matching luncher.exe and the installation that registered this service." => {
+            "无法读取启动配置。请检查同目录的 luncher.exe 及注册该服务的安装目录。"
         }
         "Cannot update startup settings. Check luncher.exe and which installation owns this service." => {
             "无法更新启动配置。请检查 luncher.exe 和注册该服务的安装目录。"
         }
-        "Allow SSH for this start" => "本次启动允许 SSH",
-        "To pair, turn on Allow SSH and start the service in Settings." => {
-            "配对前，请在服务设置中开启“允许 SSH”并启动服务。"
-        }
-        "SSH is off. Turn on Allow SSH in Settings and restart the service to pair." => {
-            "当前服务未允许 SSH。请在服务设置中开启“允许 SSH”，重启服务后再配对。"
-        }
-        "Device access" => "设备授权",
-        "Hide pairing" => "收起配对",
         "Running" => "运行中",
-        "SSH allowed" => "已允许 SSH",
-        "SSH off" => "未允许 SSH",
         "Stop service" => "停止服务",
-        "Paired devices" => "已配对设备",
-        "No paired devices." => "暂无已配对设备。",
-        "Revoke" => "撤销授权",
         "Stop service?" => "停止服务？",
-        "Revoke device access?" => "撤销设备授权？",
-        "Connected clients will be disconnected and the current invite will expire." => {
-            "已连接的客户端将断开，当前配对邀请将失效。"
-        }
         "Terminal sessions will keep running. You can reconnect after restarting the service." => {
             "终端会话会继续运行，重新启动服务后可再次连接。"
         }
         "Confirm stop" => "确认停止",
-        "This device will disconnect and must pair again. Its sessions keep running." => {
-            "此设备将断开连接，再次接入须重新配对。会话会继续运行。"
-        }
-        "Confirm revocation" => "确认撤销授权",
-        "Device pairing" => "设备配对",
-        "Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name." => {
-            "新配对时向远程主机显示。限 64 个英文字母、数字、- 或 _。清空后根据计算机名自动生成。"
-        }
-        "Pairing method" => "配对方式",
-        "Numeric code" => "数字配对码",
-        "Pairing key" => "配对 Key",
-        "QR code" => "二维码",
-        "Approval allows running programs as you, managing all current and future sessions, browsing directories, profiles and history." => {
-            "批准后，对方可用你的身份运行程序、管理所有现有和未来的会话，并访问目录、配置和历史记录。"
-        }
-        "Generating a new invite invalidates the previous one." => {
-            "重新生成后，原配对邀请立即失效。"
-        }
-        "One use. Approve within 10 minutes." => "仅可使用一次，须在 10 分钟内完成审批。",
-        "Generate code" => "生成配对码",
-        "Generate key" => "生成 Key",
-        "Generate QR code" => "生成二维码",
-        "Cancel invite" => "取消邀请",
         "Copied" => "已复制",
-        "Copy key" => "复制 Key",
-        "Copy code" => "复制配对码",
-        "Pending approval" => "等待审批",
-        "Compare the fingerprint with the requesting device. Approving grants management of all current and future sessions." => {
-            "请与申请设备核对指纹。批准后，此设备可管理所有现有和未来的会话。"
-        }
-        "Approve" => "批准",
-        "The other device needs verified, non-interactive OpenSSH login as this user and reconsole on the SSH PATH." => {
-            "对方设备须验证主机密钥，能以当前用户免交互登录 OpenSSH，且 SSH 环境的 PATH 中须有 reconsole。"
-        }
-        "On the other device, open Add remote host → Pair device. Share this invitation privately." => {
-            "请在另一台设备上打开“添加远程主机 → 配对设备”。仅向可信设备传递此邀请。"
-        }
-        "Scan with a compatible client. Keep this QR code private." => {
-            "请用支持扫码配对的客户端扫描，勿公开此二维码。"
-        }
-        "Update ReConsole and restart its service before pairing." => {
-            "请更新 ReConsole 并重启其服务后再配对。"
-        }
         "Install reconsole.exe beside TerraTerm or set TERRATERM_RECONSOLE_DIR to its local folder." => {
             "请将 reconsole.exe 安装到 TerraTerm 同目录，或将 TERRATERM_RECONSOLE_DIR 设为其本机目录。"
         }
@@ -150,29 +102,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Cannot check ReConsole. Verify the installation and Windows account." => {
             "无法查询 ReConsole 状态，请检查安装和 Windows 帐户。"
         }
-        "Cannot read devices. Check the local service and update ReConsole." => {
-            "无法读取设备列表，请检查本机服务并更新 ReConsole。"
-        }
-        "Cannot create an invite. Check that the service allows SSH." => {
-            "无法创建邀请，请确认服务已允许 SSH。"
-        }
-        "The service or device changed. Refresh and review it again." => {
-            "服务或设备已变更，请刷新并重新核对。"
-        }
         "Cannot start ReConsole. Check for another manager or a conflicting installation." => {
             "无法启动 ReConsole，请检查其他运行中的管理器或安装冲突。"
         }
         "Cannot stop ReConsole. Refresh and check the running service." => {
             "无法停止 ReConsole，请刷新并检查正在运行的服务。"
-        }
-        "Cannot cancel the invite. Refresh and check the service." => {
-            "无法取消邀请，请刷新并检查服务。"
-        }
-        "Approval failed. Check the device fingerprint or create a new invitation." => {
-            "审批失败，请核对设备指纹或重新生成配对邀请。"
-        }
-        "Cannot revoke this device. Refresh and check its registration." => {
-            "无法撤销此设备的授权，请刷新并检查注册状态。"
         }
         "Cannot start a ReConsole worker. Try again." => "无法启动 ReConsole 工作线程，请重试。",
         "Session source" => "会话来源",
@@ -201,41 +135,35 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         }
         "SSH profile missing, changed or disabled" => "SSH 配置不存在、已变更或被禁用",
         "This host and service are already pinned" => "已添加此主机和服务",
-        "History requires unrestricted management access" => "查看历史需要不限会话的管理权限",
         "Loading…" => "正在加载…",
         "Choose a saved host" => "选择已保存的主机",
-        "Cannot open this device key for this service" => "无法为此服务打开设备密钥",
         "Save a host in Settings → SSH or ~/.ssh/config first." => {
             "请先在设置 → SSH 或 ~/.ssh/config 中添加主机。"
         }
         "Service name" => "服务名",
-        "Pair device" => "配对设备",
-        "Existing key" => "已有密钥",
-        "Device name" => "设备名",
-        "This device" => "本机设备名",
-        "Device key" => "设备密钥",
-        "Pairing" => "配对凭据",
-        "Paste a key or enter 8 digits" => "粘贴配对 Key 或输入 8 位数字",
-        "Generate a pairing key or code in Share this PC on the remote host." => {
-            "请在远程主机的“共享本机”中生成配对 Key 或数字配对码。"
+        "Built-in SSH · Verify the host key and sign in when prompted." => {
+            "内建 SSH · 请根据提示核对主机密钥并登录。"
         }
-        "Requires non-interactive OpenSSH and a verified host key." => {
-            "需能用 OpenSSH 免交互登录，并已验证主机密钥。"
+        "Remote does not support ProxyCommand. Use ProxyJump instead." => {
+            "远程连接不支持 ProxyCommand，请改用 ProxyJump。"
         }
+        "Remote cannot resolve conditional SSH options or unsupported Include files." => {
+            "远程连接无法解析 SSH 条件配置或不支持的 Include 文件。"
+        }
+        "Invalid or cyclic SSH ProxyJump route (maximum 16 hops)." => {
+            "SSH 跳板路径无效、存在循环或超过 16 跳。"
+        }
+        "SSH login cancelled." => "已取消 SSH 登录。",
+        "SSH connection failed." => "SSH 连接失败。",
         "Invalid ReConsole service reply" => "ReConsole 服务响应无效",
         "Invalid terminal size" => "终端尺寸无效",
         "Invalid ReConsole session or launch ID" => "ReConsole 会话名或启动记录 ID 无效",
         "The new session is not running" => "新会话未运行",
         "Invalid ReConsole service name" => "ReConsole 服务名无效",
-        "Use a local path for the ReConsole device key" => "请使用本机设备密钥文件的绝对路径",
-        "Invalid OpenSSH alias" => "OpenSSH 别名无效",
-        "ReConsole bridge disconnected. Check OpenSSH authentication, known hosts and the remote service." => {
-            "ReConsole 连接已断开。请检查 OpenSSH 身份验证、主机密钥和远端服务。"
+        "ReConsole bridge disconnected. Check SSH authentication, known hosts and the remote service." => {
+            "ReConsole 连接已断开。请检查 SSH 身份验证、主机密钥和远端服务。"
         }
         "ReConsole bridge timed out" => "ReConsole 连接超时",
-        "ReConsole device access denied. Check pairing, approval and permissions." => {
-            "ReConsole 拒绝访问，请检查设备配对、审批与权限。"
-        }
         "The remote session exited" => "远程会话已退出",
         "Update ReConsole on the remote host to use this operation" => {
             "此操作需要更新远端 ReConsole"
@@ -244,15 +172,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "远端 ReConsole 拒绝请求，请检查权限及会话是否被占用"
         }
         "ReConsole request is too large" => "ReConsole 请求过大",
-        "Cannot start Windows OpenSSH" => "无法启动 Windows OpenSSH",
-        "Cannot open the ReConsole device key. Check pairing and service name." => {
-            "无法打开 ReConsole 设备密钥，请检查配对和服务名。"
-        }
-        "Check the device name in Settings → General." => "请检查“设置 → 通用”中的设备名。",
-        "Enter a valid pairing key or 8-digit code." => "请输入有效的配对 Key 或 8 位数字配对码。",
-        "Cannot create the device key. Choose a new file in a local folder." => {
-            "无法创建设备密钥，请选择本机新文件。"
-        }
         "Fingerprint:" => "指纹：",
         "Choose a terminal" => "选择终端",
         "Minimize" => "最小化",
@@ -335,11 +254,22 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Remove from history" => "从历史中移除",
         "Clear history" => "清空历史",
         "Choose folder" => "选择目录",
-        "Search folders…" => "搜索目录…",
+        "Search folders or enter a path…" => "搜索目录或输入远端路径…",
+        "Parent folder" => "上级目录",
+        "Home directory" => "主目录",
+        "Select this folder" => "选用此目录",
+        "Drives" => "驱动器",
+        "Go to folder" => "转到目录",
         "Back" => "返回",
         "Use this folder" => "在此目录启动",
         "More folders…" => "更多目录…",
-        "No saved profiles on this host" => "此主机暂无已保存的 ReConsole 配置",
+        "New remote profile…" => "新建远端配置…",
+        "Launch options" => "启动选项",
+        "Default shell" => "默认 Shell",
+        "Update remote ReConsole for automatic profile discovery." => {
+            "更新远端 ReConsole 可自动发现已安装的程序。"
+        }
+        "Saving…" => "正在保存…",
         "Remove all launch history? Running sessions will not be affected." => {
             "确定清空全部启动历史？不会影响运行中的会话。"
         }
@@ -403,6 +333,12 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "This profile has changed. Reopen it and try again." => "此配置已更改，请重新打开后再试。",
         "Profile name" => "配置名称",
         "Command line, for example cmd.exe /d" => "命令行，例如 cmd.exe /d",
+        "Command line, for example bash -l, zsh or omp" => "命令行，例如 bash -l、zsh 或 omp",
+        "Saved on the remote host. Do not include passwords or tokens." => {
+            "配置保存在远端主机，请勿填写密码或令牌。"
+        }
+        "Unclosed quote or incomplete escape" => "引号未闭合或转义不完整",
+        "Serial commands are not allowed in shell profiles." => "Shell 配置不能使用串口命令。",
         "Arguments are written to the local registry; do not put passwords or tokens in them." => {
             "参数将写入本机注册记录，请勿填写密码或令牌。"
         }
@@ -575,13 +511,39 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "About" => "关于",
         "Native terminal workspace powered by ReConsole" => "基于 ReConsole 的原生终端工作区",
         "Updates" => "更新",
-        "Automatic updates" => "自动更新",
-        "Check for updates automatically" => "自动检查更新",
+        "Background updates" => "后台更新",
+        "Stable" => "稳定版",
+        "Beta" => "Beta 测试版",
         "Manual check" => "手动检查",
         "Check for updates" => "检查更新",
-        "Check for a new version at startup." => "启动时检查是否有新版本。",
-        "Check for a new version now." => "立即检查是否有新版本。",
-        "Not yet available" => "暂未开放",
+        "Portable copy · check GitHub for a newer release." => "便携版可在 GitHub 检查更新。",
+        "Up to date. New versions download automatically and install on exit." => {
+            "已是最新版本。新版本会自动下载，在退出时静默安装。"
+        }
+        "Checking GitHub Releases…" => "正在检查 GitHub 更新…",
+        "No newer release is available." => "已是最新版本。",
+        "New release available." => "有新版本可用。",
+        "Open release" => "前往下载",
+        "Downloading and verifying the installer…" => "正在下载并校验安装包…",
+        "Ready to install on exit. Detached sessions and a running ReConsole service can postpone the update." => {
+            "已就绪，退出后安装。若仍有已分离的会话或 ReConsole 服务占用文件，安装将延后。"
+        }
+        "Could not start the update worker." => "无法启动更新任务。",
+        "The release has no verifiable Windows x64 installer." => {
+            "该版本没有可验证的 Windows x64 安装包。"
+        }
+        "GitHub limited the update check. Try again later." => {
+            "GitHub 限制了更新请求，请稍后再试。"
+        }
+        "Could not check GitHub Releases. Check your connection." => {
+            "无法获取 GitHub 发布信息，请检查网络连接。"
+        }
+        "Installer verification failed. Nothing will be installed." => {
+            "安装包校验失败，已阻止安装。"
+        }
+        "Could not download the update. Check the connection and available disk space." => {
+            "更新下载失败，请检查网络连接及剩余磁盘空间。"
+        }
         "Could not open link" => "无法打开链接",
         "Interface skin" => "界面皮肤",
         "Terra Light" => "Terra 浅色",

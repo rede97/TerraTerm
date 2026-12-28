@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod enroll;
+mod install;
 use super::*;
 use crate::remote::pins::{self, Pin};
 use std::{io, path::PathBuf};
+
+const DIALOG: &str = "remote-enrollment";
+
+enum Editor {
+    Add(enroll::Form),
+    Install(Box<install::Form>),
+}
+
+enum HostCommand {
+    Unpin,
+    Install,
+}
 
 struct Watch {
     target: remote::Target,
@@ -13,13 +26,23 @@ struct Watch {
     history_closed: bool,
 }
 impl Watch {
+    fn open(target: remote::Target, client: &remote::Client) -> io::Result<Self> {
+        let monitor = remote::Monitor::open(target.clone(), client)?;
+        Ok(Self {
+            target,
+            monitor,
+            rows: None,
+            recent: None,
+            sessions_closed: false,
+            history_closed: false,
+        })
+    }
     fn draw(
         &mut self,
         ui: &mut Ui<'_>,
         t: &Tokens,
         tabs: &[Tab],
         active: &str,
-        pin: &Pin,
     ) -> io::Result<Option<Action>> {
         if let Some(update) = self.monitor.drain() {
             self.rows = Some(update?);
@@ -32,16 +55,10 @@ impl Watch {
             note(ui, t, tr("Connecting…"), false);
             return Ok(None);
         };
-        let manage = pin.manage.unwrap_or_else(|| {
-            pin.session.is_some()
-                || !matches!(&self.recent,Some(Err(e)) if e.kind()==io::ErrorKind::PermissionDenied)
-        });
         if section(
             ui,
             t,
-            Section::Session {
-                create: manage && pin.session.is_none(),
-            },
+            Section::Session,
             rows.len(),
             &mut self.sessions_closed,
         ) {
@@ -71,7 +88,6 @@ impl Watch {
                         Icon::Folder,
                         badge,
                         existing.is_some_and(|t| t.mark.name == active),
-                        manage,
                     ) else {
                         return;
                     };
@@ -83,14 +99,8 @@ impl Watch {
                                 .action(),
                         );
                     } else {
-                        let session = Session::remote(
-                            &self.target,
-                            r,
-                            title,
-                            directory,
-                            badge.status(),
-                            manage,
-                        );
+                        let session =
+                            Session::remote(&self.target, r, title, directory, badge.status());
                         action = Some(Action::Inspect(Box::new(session), pick == Pick::Remove));
                     }
                 });
@@ -109,12 +119,6 @@ impl Watch {
         if !self.history_closed {
             match &self.recent {
                 None => note(ui, t, tr("Loading…"), false),
-                Some(Err(e)) if e.kind() == io::ErrorKind::PermissionDenied => note(
-                    ui,
-                    t,
-                    tr("History requires unrestricted management access"),
-                    false,
-                ),
                 Some(Err(e)) => note(ui, t, &e.to_string(), true),
                 Some(Ok(history)) => {
                     if history.is_empty() {
@@ -160,17 +164,14 @@ struct Host {
     confirm_remove: bool,
 }
 impl Host {
-    fn connect(&self, ui: &Ui<'_>, settings: &Settings, catalog: &Catalog) -> io::Result<Watch> {
+    fn connect(
+        &self,
+        client: &remote::Client,
+        settings: &Settings,
+        catalog: &Catalog,
+    ) -> io::Result<Watch> {
         let target = self.pin.target(settings, &catalog.hosts)?;
-        let monitor = remote::Monitor::open(target.clone(), self.pin.session.clone(), ui.waker())?;
-        Ok(Watch {
-            target,
-            monitor,
-            rows: None,
-            recent: None,
-            sessions_closed: false,
-            history_closed: false,
-        })
+        Watch::open(target, client)
     }
     fn draw(
         &mut self,
@@ -180,7 +181,8 @@ impl Host {
         tabs: &[Tab],
         active: &str,
         catalog: &Catalog,
-        remove: &mut bool,
+        client: &remote::Client,
+        command: &mut Option<HostCommand>,
     ) -> Option<Action> {
         let mut action = None;
         let pin = &self.pin;
@@ -241,7 +243,7 @@ impl Host {
             self.watch = if open {
                 None
             } else {
-                Some(self.connect(ui, settings, catalog))
+                Some(self.connect(client, settings, catalog))
             };
             ui.request_repaint();
         }
@@ -249,7 +251,7 @@ impl Host {
         if let Ok(w) = watched {
             match pin
                 .check_target(settings, &catalog.hosts, &w.target)
-                .and_then(|()| w.draw(ui, t, tabs, active, pin))
+                .and_then(|()| w.draw(ui, t, tabs, active))
             {
                 Ok(pick) => action = pick,
                 Err(e) => *watched = Err(e),
@@ -279,7 +281,7 @@ impl Host {
                         None,
                         false,
                     ) {
-                        *remove = true;
+                        *command = Some(HostCommand::Unpin);
                     }
                 } else {
                     let label = if self.pin.source.imported {
@@ -294,10 +296,19 @@ impl Host {
                         .text_size(FS_CAPTION)
                         .text_color(t.muted)
                         .response();
-                    ui.tooltip(
-                        &source,
-                        format_args!("{}\n{}", self.pin.source.endpoint, self.pin.key.display()),
-                    );
+                    ui.tooltip(&source, &self.pin.source.endpoint);
+                    if kit::icon_button(
+                        ui,
+                        t,
+                        Icon::Key,
+                        IconButton::Tool(false),
+                        tr("Install SSH public key"),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        *command = Some(HostCommand::Install);
+                    }
                     if kit::icon_button(
                         ui,
                         t,
@@ -311,7 +322,7 @@ impl Host {
                         if let Some(Ok(w)) = &mut self.watch {
                             w.monitor.refresh();
                         } else {
-                            self.watch = Some(self.connect(ui, settings, catalog));
+                            self.watch = Some(self.connect(client, settings, catalog));
                         }
                         ui.request_repaint();
                     }
@@ -344,7 +355,7 @@ struct Pending {
 pub(in crate::ui) struct Board {
     path: PathBuf,
     hosts: Vec<Host>,
-    editor: Option<enroll::Form>,
+    editor: Option<Editor>,
     pending: Vec<Pending>,
     error: Option<String>,
 }
@@ -362,7 +373,7 @@ impl Board {
         &mut self,
         target: Box<remote::Target>,
         edit: remote::catalog::Edit,
-        ui: &Ui<'_>,
+        client: &remote::Client,
     ) -> io::Result<()> {
         if self
             .pending
@@ -371,7 +382,7 @@ impl Board {
         {
             return Ok(());
         }
-        let request = edit.send(&target, ui.waker())?;
+        let request = edit.send(&target, client)?;
         self.pending.push(Pending {
             target,
             edit,
@@ -414,6 +425,7 @@ impl Board {
         });
     }
     pub fn pause(&mut self) {
+        self.editor = None;
         for host in &mut self.hosts {
             host.watch = None;
             host.confirm_remove = false;
@@ -451,6 +463,7 @@ impl Board {
         tabs: &[Tab],
         active: &str,
         catalog: &Catalog,
+        login: &mut crate::ui::ssh::Remote,
     ) -> Option<Action> {
         let mut action = None;
         let mut remove = None;
@@ -482,8 +495,8 @@ impl Board {
                             });
                     });
                 if hit.clicked() {
-                    self.editor = Some(enroll::Form::new(instance));
-                    ui.open_dialog(enroll::DIALOG);
+                    self.editor = Some(Editor::Add(enroll::Form::new(instance)));
+                    ui.open_dialog(DIALOG);
                     action = Some(Action::LoadHosts);
                 }
                 if kit::icon_button(
@@ -516,12 +529,32 @@ impl Board {
                     );
                 }
                 for (i, host) in self.hosts.iter_mut().enumerate() {
-                    let mut unpin = false;
+                    let mut command = None;
                     let pick = ui.key(i, |ui| {
-                        host.draw(ui, t, settings, tabs, active, catalog, &mut unpin)
+                        host.draw(
+                            ui,
+                            t,
+                            settings,
+                            tabs,
+                            active,
+                            catalog,
+                            login.client(ui),
+                            &mut command,
+                        )
                     });
-                    if unpin {
-                        remove = Some(i);
+                    match command {
+                        Some(HostCommand::Unpin) => remove = Some(i),
+                        Some(HostCommand::Install) => {
+                            match host.pin.target(settings, &catalog.hosts) {
+                                Ok(target) => {
+                                    let form = install::Form::new(host.pin.clone(), target);
+                                    self.editor = Some(Editor::Install(Box::new(form)));
+                                    ui.open_dialog(DIALOG);
+                                }
+                                Err(e) => host.watch = Some(Err(e)),
+                            }
+                        }
+                        None => {}
                     }
                     action = action.take().or(pick);
                 }
@@ -533,13 +566,32 @@ impl Board {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(mut form) = self.editor.take() {
-            if let Some(pins) = form.draw(ui, t, settings, catalog, &self.path, &self.hosts) {
-                self.update(pins);
+        if let Some(Editor::Install(form)) = &self.editor
+            && let Err(e) = form.check(settings, catalog, &self.hosts)
+        {
+            self.error = Some(e.to_string());
+            self.editor = None;
+            ui.close_dialog(DIALOG);
+        }
+        if self.editor.is_some() && login.asking() {
+            login.prompt(ui, t, Some(DIALOG));
+        } else {
+            match &mut self.editor {
+                Some(Editor::Add(form)) => {
+                    if let Some((pins, target)) = form.draw(ui, t, settings, catalog, &self.path) {
+                        self.update(pins);
+                        // Pin::save appends to the locked, freshly loaded list.
+                        if let Some(host) = self.hosts.last_mut() {
+                            host.watch = Some(Watch::open(target, login.client(ui)));
+                        }
+                    }
+                }
+                Some(Editor::Install(form)) => form.draw(ui, t, login.client(ui)),
+                None => {}
             }
-            if ui.is_dialog_open(enroll::DIALOG) || form.busy() {
-                self.editor = Some(form);
-            }
+        }
+        if !ui.is_dialog_open(DIALOG) {
+            self.editor = None;
         }
         action
     }

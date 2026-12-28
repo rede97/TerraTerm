@@ -6,6 +6,7 @@ mod fontpicker;
 pub(super) mod profile_row;
 mod profiles;
 mod shortcuts;
+mod updates;
 
 use super::{
     kit::{self, ButtonKind, CLEAR},
@@ -145,11 +146,11 @@ impl SettingRow {
         Self {
             setting: Setting::DeviceName,
             panel: Panel::General,
-            group: "Device pairing",
+            group: "SSH client",
             key: "device-name",
-            label: "Device name",
+            label: "Client name",
             description: Some(
-                "Shown to remote hosts for new pairings. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name.",
+                "Shown to remote ReConsole services for identification only. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name.",
             ),
         },
         Self {
@@ -897,81 +898,29 @@ impl Page {
             });
         }
 
-        let updates = tr("Updates");
-        let automatic = tr("Check for updates automatically");
-        let manual = tr("Manual check");
-        let check = tr("Check for updates");
-        let all = general || matches(updates) || matches(tr("Not yet available"));
-        let startup = tr("Check for a new version at startup.");
-        let now = tr("Check for a new version now.");
-        let show_auto =
-            all || matches(automatic) || matches(tr("Automatic updates")) || matches(startup);
-        let show_manual = all || matches(manual) || matches(check) || matches(now);
-        if show_auto || show_manual {
-            ui.column().w_fill().gap(8.).children(|ui| {
-                ui.row().items_center().gap(8.).pb(4.).children(|ui| {
-                    kit::group_title(ui, updates, t.muted);
-                    ui.text(tr("Not yet available"))
-                        .text_size(FS_CAPTION)
-                        .text_color(t.muted);
-                });
-                for (show, title, detail, is_toggle) in [
-                    (show_auto, automatic, startup, true),
-                    (show_manual, manual, now, false),
-                ] {
-                    if !show {
-                        continue;
-                    }
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .gap(16.)
-                        .px(12.)
-                        .py(10.)
-                        .bg(t.well)
-                        .border(1., t.line)
-                        .rounded(t.radius_sm)
-                        .children(|ui| {
-                            ui.column().w_fill().gap(2.).children(|ui| {
-                                ui.text(title)
-                                    .text_size(FS_BODY)
-                                    .font_weight(WEIGHT_TITLE)
-                                    .text_color(t.text);
-                                ui.text(detail)
-                                    .w_fill()
-                                    .text_size(FS_DESC)
-                                    .line_height(17.)
-                                    .text_color(t.muted);
-                            });
-                            ui.row().disabled(true).opacity(0.5).children(|ui| {
-                                if is_toggle {
-                                    let mut off = false;
-                                    kit::switch(ui, t, &mut off, "auto-update");
-                                } else {
-                                    kit::button(
-                                        ui,
-                                        t,
-                                        check,
-                                        ButtonKind::Link,
-                                        ABOUT_BUTTON_W,
-                                        None,
-                                        true,
-                                    );
-                                }
-                            });
-                        });
-                }
-            });
-        }
-        show_about || show_auto || show_manual
+        show_about
     }
 
     /// Settings are ordered by panel, then by group. Search regroups the
     /// same controls under their panel names instead.
-    fn groups(&mut self, ui: &mut Ui<'_>, t: &Tokens, local: &[Profile], query: &str) -> bool {
+    fn groups(
+        &mut self,
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        local: &[Profile],
+        query: &str,
+        updates: &mut crate::update::Client,
+    ) -> bool {
         let searching = !query.is_empty();
-        let mut found = (self.panel == Panel::General || searching) && Self::overview(ui, t, query);
+        let mut found = false;
         let mut edited = false;
+        if self.panel == Panel::General || searching {
+            found = Self::overview(ui, t, query);
+            if updates::matches(query) {
+                found = true;
+                updates::panel(ui, t, updates);
+            }
+        }
         for group in
             SettingRow::ALL.chunk_by(|a, b| a.panel == b.panel && (searching || a.group == b.group))
         {
@@ -1034,7 +983,7 @@ impl Page {
                         .items_center()
                         .gap(12.)
                         .children(|ui| {
-                            ui.text(tr("ReConsole, SSH, sign-in and paired devices"))
+                            ui.text(tr("ReConsole, startup and active SSH clients"))
                                 .w_fill()
                                 .text_size(FS_BODY)
                                 .text_color(t.text);
@@ -1076,6 +1025,7 @@ impl Page {
     pub fn ui(
         &mut self,
         ui: &mut Ui<'_>,
+        updates: &mut crate::update::Client,
         skin: Skin,
         local: &[Profile],
         hosts: &[SshHost],
@@ -1130,7 +1080,7 @@ impl Page {
                             .pb(SETTINGS_BOTTOM)
                             .gap(SETTINGS_GROUP_GAP)
                             .children(|ui| {
-                                changed |= self.groups(ui, &t, local, &query);
+                                changed |= self.groups(ui, &t, local, &query, updates);
                                 if searching {
                                     return;
                                 }
