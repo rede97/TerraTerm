@@ -63,7 +63,7 @@ jobs:
           if all(deps[name].get("path") == f"../console_test/crates/{name}" for name in names):
               if os.environ.get("PUBLISH") == "true" and not requested:
                   raise SystemExit("Publishing with path dependencies requires reconsole_rev")
-              rev = requested or "4b49b390ea9ab43b5906028b19b09d9e7397d103"
+              rev = requested or "2991f61a8efe445f0ccb990010f274e839988faa"
           else:
               rev = deps["reconsole"].get("rev", "")
               if not re.fullmatch("[a-f0-9]{40}", rev) or any(
@@ -263,19 +263,39 @@ jobs:
             Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait
             if (!(Test-Path "$dir/terraterm.exe") -or (UserPath) -cne $expected) { throw 'Removed a busy installation' }
           } finally { $busy.Dispose() }
-          $instance = 'terra-ci-' + [Guid]::NewGuid().ToString('N')
-          $startup = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-          $entry = "ReConsole-$instance"
-          $register = Start-Process "$dir/luncher.exe" -ArgumentList @('--service', $instance, 'install') -Wait -PassThru
-          if ($register.ExitCode -or !(Get-ItemPropertyValue $startup -Name $entry)) { throw 'Cannot register sign-in startup' }
           $remove = Start-Process "$dir/unins000.exe" -ArgumentList $silent -Wait -PassThru
           if ($remove.ExitCode -or (Test-Path $link) -or (UserPath) -cne $before) { throw 'Uninstall failed' }
           Check-Explorer $false
-          foreach ($key in $startup,'HKCU:\Software\ReConsole\Startup') {
-            if (Get-ItemPropertyValue $key -Name $entry -ErrorAction SilentlyContinue) { throw 'Uninstall left a startup entry' }
-          }
           foreach ($name in $payload.Keys) {
             if (Test-Path "$dir/$name") { throw "Uninstall left $name" }
+          }
+      - name: Verify sign-in registration and uninstall as a standard Windows user
+        working-directory: app
+        shell: powershell
+        run: |
+          # The hosted runner is elevated. ReConsole deliberately rejects its
+          # token, so install and remove the real package in a fresh user hive.
+          $name = 'TerraCI' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
+          $password = ConvertTo-SecureString ('T!7a' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          $account = New-LocalUser -Name $name -Password $password
+          $stage = Join-Path $env:ProgramData $name
+          try {
+            $users = Get-LocalGroup -SID 'S-1-5-32-545'
+            if (!(Get-LocalGroupMember -Group $users | Where-Object { $_.SID -eq $account.SID })) {
+              Add-LocalGroupMember -Group $users -Member $account
+            }
+            New-Item -ItemType Directory $stage | Out-Null
+            Copy-Item tools/check-startup.ps1,target/dist/terraterm-setup-x64.exe -Destination $stage
+            $credential = [PSCredential]::new("$env:COMPUTERNAME\$name", $password)
+            $check = Start-Process "$PSHOME\powershell.exe" -Credential $credential -LoadUserProfile `
+              -WorkingDirectory $stage -ArgumentList '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File .\check-startup.ps1' `
+              -RedirectStandardOutput "$env:RUNNER_TEMP\startup.out" -RedirectStandardError "$env:RUNNER_TEMP\startup.err" `
+              -Wait -PassThru
+            Get-Content "$env:RUNNER_TEMP\startup.out","$env:RUNNER_TEMP\startup.err"
+            if ($check.ExitCode) { throw "Standard user check failed ($($check.ExitCode))" }
+          } finally {
+            Remove-LocalUser -SID $account.SID
+            Remove-Item -LiteralPath $stage -Force -Recurse -ErrorAction SilentlyContinue
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
