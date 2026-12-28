@@ -17,6 +17,11 @@ on:
       - 'assets/terraterm.png'
       - 'LICENSE*'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new Android version from main (otherwise verify signing only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +30,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+      sha256: ${{ steps.version.outputs.sha256 }}
     defaults:
       run:
         working-directory: android
@@ -32,19 +41,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Test, lint and build the release with JDK 17
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           bash gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
-      - name: Check the release application ID and minimum Android version
+      - name: Check the APK and gate releases on a new version and higher versionCode
+        id: version
+        env:
+          REQUEST_PUBLISH: ${{ inputs.publish }}
         run: |
-          cd app/build/outputs/apk/release
-          apk=app-release-unsigned.apk
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > badging.txt
-          grep -F "package: name='io.github.rede97.terraterm'" badging.txt
-          grep -Fx "minSdkVersion:'29'" badging.txt
-          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
-          sha256sum "$apk" > "$apk.sha256"
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+          info = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "badging.txt").read_text().splitlines()
+          package = re.match(r"package: name='io\.github\.rede97\.terraterm' versionCode='(\d+)' versionName='([^']+)'", info[0])
+          if not package or "minSdkVersion:'29'" not in info or "application-debuggable" in info:
+              raise SystemExit("Expected a non-debuggable TerraTerm release for Android 10+")
+          code, version = package.groups()
+          tag = "android-v" + version
+          def order(name):
+              m = re.fullmatch(r"android-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?", name)
+              if not m:
+                  raise SystemExit("Expected android-vX.Y.Z or android-vX.Y.Z-beta.N")
+              a, b, c, beta = m.groups()
+              return int(a), int(b), int(c), beta is None, int(beta or 0)
+          current = order(tag)
+          tags = subprocess.check_output(["git", "tag", "-l", "android-v*"], text=True).splitlines()
+          new = tag not in tags
+          manual = os.environ["REQUEST_PUBLISH"] == "true"
+          if manual and not new:
+              raise SystemExit(f"{tag} is already published; never replace an Android release")
+          if new and tags:
+              last = max(tags, key=order)
+              source = subprocess.check_output(["git", "show", f"{last}:android/app/build.gradle.kts"], text=True)
+              previous = re.search(r"(?m)^\s*versionCode\s*=\s*(\d+)\s*$", source)
+              if current <= order(last) or not previous or int(code) <= int(previous[1]):
+                  raise SystemExit(f"Increase both versionName and versionCode relative to {last}")
+          publish = new and (os.environ["GITHUB_EVENT_NAME"] == "push" or manual)
+          print(f"{tag} (code {code}), publish: {publish}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"tag={tag}", f"publish={str(publish).lower()}", sep="\n", file=out)
+          PY
+          cd "$(dirname "$apk")"
+          sha256sum app-release-unsigned.apk > app-release-unsigned.apk.sha256
+          echo "sha256=$(cut -d' ' -f1 app-release-unsigned.apk.sha256)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: terraterm-android-unsigned
@@ -53,3 +95,78 @@ jobs:
             android/app/build/outputs/apk/release/app-release-unsigned.apk.sha256
           if-no-files-found: error
           compression-level: 0
+
+  sign:
+    if: >-
+      github.repository == 'rede97/TerraTerm' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || needs.build.outputs.publish == 'true')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: android-release
+    permissions: {}
+    steps:
+      # No checkout, Gradle, or repository code on the runner that sees the key.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terraterm-android-unsigned
+      - name: Verify the unsigned APK
+        env:
+          DIGEST: ${{ needs.build.outputs.sha256 }}
+        run: |
+          printf '%s  app-release-unsigned.apk\n' "$DIGEST" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 app-release-unsigned.apk
+      - name: Sign with the original Android release certificate
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks=$(mktemp "$RUNNER_TEMP/terraterm.XXXXXX")
+          trap 'rm -f -- "$ks"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$ks"
+          unset STORE
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$ks" --ks-type PKCS12 --ks-pass env:PASSWORD \
+            --v4-signing-enabled false --out terraterm-android.apk app-release-unsigned.apk
+          unset PASSWORD
+          "$signer" verify --print-certs terraterm-android.apk |
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 2991736ca4ca40a3b712b4b26ffd78f3247f1c6fd4a2172a4a2400fdd647f908'
+          sha256sum terraterm-android.apk | tee terraterm-android.apk.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.build.outputs.publish == 'true'
+        with:
+          name: terraterm-android-signed
+          path: |
+            terraterm-android.apk
+            terraterm-android.apk.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    if: needs.build.outputs.publish == 'true'
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: android-release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terraterm-android-signed
+      - name: Publish Android without changing the Windows Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sha256sum -c terraterm-android.apk.sha256
+          flags=()
+          if [[ "$TAG" == *-beta.* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest=false "${flags[@]}" --title "TerraTerm for Android ${TAG#android-}" \
+            --notes "Android 10+ · Verify **terraterm-android.apk** against the attached SHA-256 file. Requires ReConsole with direct SSH login, not the legacy pairing protocol. [安装与连接说明](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/ANDROID_CN.md)" \
+            terraterm-android.apk terraterm-android.apk.sha256
