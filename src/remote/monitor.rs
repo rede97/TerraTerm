@@ -72,6 +72,7 @@ impl Monitor {
         let writer = feed.clone();
         let cancel = worker(async move {
             if let Err(error) = monitor(&target, &writer).await {
+                crate::diagnostics::error("remote.watch.failed", error.kind());
                 let mut updates = writer.updates.lock().unwrap();
                 updates.changed = false;
                 updates.closed = Some(error);

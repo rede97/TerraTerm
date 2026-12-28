@@ -36,7 +36,9 @@ impl<T: Send + 'static> Request<T> {
     ) -> io::Result<Self> {
         let (tx, result) = oneshot::channel();
         let cancel = worker(async move {
-            let reply = task.await;
+            let reply = task
+                .await
+                .inspect_err(|error| crate::diagnostics::error("remote.rpc.failed", error.kind()));
             if tx.send(reply).is_ok() {
                 wake.wake();
             }

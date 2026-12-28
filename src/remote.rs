@@ -214,12 +214,34 @@ impl Connection {
                     self.name = Some(name);
                     self.pid = Some(pid);
                 }
-                Ok(Event::Ready) => self.ready = true,
+                Ok(Event::Ready) => {
+                    self.ready = true;
+                    if self.read_only {
+                        crate::diagnostics::event("remote.observing");
+                    } else {
+                        crate::diagnostics::event("remote.attached");
+                    }
+                }
                 Ok(Event::Data(data)) => {
                     feed(&data);
                     n += 1;
                 }
                 Ok(Event::Closed(result)) => {
+                    match &result {
+                        Ok(()) => crate::diagnostics::event("remote.session.closed"),
+                        Err(error) if self.read_only => {
+                            crate::diagnostics::error("remote.observe.failed", error.kind())
+                        }
+                        Err(error) if self.ready => {
+                            crate::diagnostics::error("remote.stream.failed", error.kind())
+                        }
+                        Err(error) if self.name.is_none() => {
+                            crate::diagnostics::error("remote.start.failed", error.kind())
+                        }
+                        Err(error) => {
+                            crate::diagnostics::error("remote.attach.failed", error.kind())
+                        }
+                    }
                     self.ready = false;
                     return result.map(|_| (n, true));
                 }

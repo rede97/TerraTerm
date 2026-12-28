@@ -23,7 +23,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      # Keep the same release optimizer for TerraTerm, ReConsole and its host.
+      CARGO_PROFILE_RELEASE_DEBUG: limited
     defaults:
       run:
         shell: bash
@@ -92,6 +95,8 @@ jobs:
           echo "ReConsole: $commit"
           [[ $commit == "$REF" ]]
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "TERRATERM_SDK_SHA=$commit" >> "$GITHUB_ENV"
+          python -c 'import tomllib; print("TERRATERM_SDK_VERSION=" + tomllib.load(open("../console_test/Cargo.toml", "rb"))["workspace"]["package"]["version"])' >> "$GITHUB_ENV"
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --no-self-update
           rustc -vV | tr -d '\r' | grep -Fx 'host: x86_64-pc-windows-msvc'
           cargo fmt --check
@@ -108,6 +113,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$CORE"
           echo "openconsole-rs: $CORE"
+          echo "TERRATERM_CORE_SHA=$CORE" >> "$GITHUB_ENV"
           tag=$(tr -d '\r\n' < terminal.version)
           git clone --depth 1 --single-branch --branch "$tag" https://github.com/microsoft/terminal.git terminal
           test "$(git -C terminal rev-parse HEAD)" = "$(git rev-parse HEAD:terminal)"
@@ -132,6 +138,24 @@ jobs:
           mkdir "$portable"
           "${SYSTEMROOT:-$SystemRoot}/System32/tar.exe" -xf terraterm-windows-x64.zip -C "$portable"
           "$portable/reconsole.exe" --help
+      - name: Collect symbols from the exact packaged builds
+        working-directory: app
+        run: |
+          symbols=target/symbols
+          mkdir -p "$symbols"
+          printf '%s\n' "TerraTerm=$GITHUB_SHA" "ReConsole=$TERRATERM_SDK_SHA" "Core=$TERRATERM_CORE_SHA" > "$symbols/build.txt"
+          rustc -vV >> "$symbols/build.txt"
+          for image in target/release/terraterm ../console_test/target/release/{reconsole,luncher} ../console_test/hosts/target/release/OpenConsole; do
+            test -s "$image.pdb"
+            cp "$image.pdb" "$symbols/"
+            sha256sum "$image.exe" "$image.pdb" >> "$symbols/build.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraterm-symbols-${{ steps.version.outputs.tag }}-x64
+          path: app/target/symbols/
+          if-no-files-found: error
+          retention-days: 90
       - name: Verify payloads, user PATH, Explorer, unattended upgrades, busy manager protection and removal
         working-directory: app
         shell: pwsh
@@ -334,6 +358,8 @@ jobs:
             --title "TerraTerm $TAG" --generate-notes \
             --notes "$channel
 
-          Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Setup adds the installation folder to your user PATH, offers **Open TerraTerm here** in File Explorer and installs verified updates silently on exit. The portable ZIP leaves the system unchanged and checks for updates manually." \
+          Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Setup adds the installation folder to your user PATH, offers **Open TerraTerm here** in File Explorer and installs verified updates silently on exit. The portable ZIP leaves the system unchanged and checks for updates manually.
+
+          For a bug report, choose **Settings → General → Diagnostics → Export ZIP**. Diagnostics stay local. Crash minidumps can contain sensitive data and are excluded unless you explicitly include one." \
             terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256 \
             terraterm-windows-x64.zip terraterm-windows-x64.zip.sha256

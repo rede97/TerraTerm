@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 fn main() -> std::io::Result<()> {
+    println!("cargo:rustc-check-cfg=cfg(terra_perf)");
+    if std::env::var_os("CARGO_FEATURE_PERF_COUNTERS").is_some()
+        || env!("CARGO_PKG_VERSION_PRE").starts_with("beta.")
+    {
+        println!("cargo:rustc-cfg=terra_perf");
+    }
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let built = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+    println!("cargo:rustc-env=TERRATERM_BUILD_UNIX={built}");
+
     let icon = "assets/terraterm.ico";
     println!("cargo:rerun-if-changed={icon}");
 

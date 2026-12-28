@@ -227,11 +227,13 @@ OSC 9;4 控制进度。OSC 133 命令结束后，标签进度条消失，标题�
 
 Windows、Linux、macOS 均可用 `bun tools/terminal/check.js --portable` 检查四种网格尺寸，无需图形界面或 OpenConsole。也可直接在现有终端运行 `bun tools/terminal/system-tui.ts` 或 `bun tools/terminal/demo.js`。输出单帧用 `bun tools/terminal/system-tui.ts --once --cols 80 --rows 24`。跨平台的是测试脚本，不代表 TerraTerm 已移植到 Linux、macOS。
 
-### CPU 渲染性能诊断
+### 诊断与问题反馈
 
-默认构建不包含性能计数器。运行 `cargo build --locked --release --features perf-counters --bin terraterm` 编译诊断版本。终端活动时约每秒写入一次 `%LOCALAPPDATA%\TerraTerm\perf-<进程号>.log`，退出时写入最后一组。单文件每 3,600 组从头覆盖，不记录按键或终端文本。
+在「设置 → 通用 → 诊断」中选择「导出 ZIP」，指定保存目录。请在反馈时附上复现步骤和大致时间。压缩包包含构建信息、Windows 版本、近期事件、已有的性能统计和崩溃报告。日志不记录终端内容、按键、命令、主机名或凭据。程序不会自动上传任何诊断文件。**崩溃转储可能含敏感内存数据**，默认不导出，仅向可信接收方提供。
 
-比较 `wheels`（滚轮输入批次）与 `reports`（发给应用的滚轮事件）、`changed_rows`（变化行）与 `painted_rows`（实际重绘行，含缓冲区修复）。`frame`、`layout`、`paint`、`update`、`write` 分别记录整帧、布局、绘制、输出处理和输入写入的平均与最大耗时，单位为微秒。`wheel_to_output_proxy` 是从上报滚轮到**任意标签**下一次收到输出的间隔，并非 SSH 往返延迟或画面显示延迟。日常使用时去掉该 feature 重新构建即可。
+`%LOCALAPPDATA%\TerraTerm\diagnostics\` 保留最近六次启动的记录，不清理仍在运行的进程。稳定版记录错误，Beta 和调试版还记录连接与会话事件。Beta 默认启用 `perf.log`，其他版本可用 `cargo build --locked --release --features perf-counters --bin terraterm` 开启。终端活动时约每秒采样一次，每 3,600 组从头覆盖。
+
+比较 `wheels`（滚轮输入批次）与 `reports`（发给应用的滚轮事件）、`changed_rows`（变化行）与 `painted_rows`（实际重绘行，含缓冲区修复）。`frame`、`layout`、`paint`、`update`、`write` 分别记录整帧、布局、绘制、输出处理和输入写入的平均与最大耗时，单位为微秒。`wheel_to_output_proxy` 是从上报滚轮到**任意标签**下一次收到输出的间隔，并非 SSH 往返延迟或画面显示延迟。
 
 ## 致谢与许可
 

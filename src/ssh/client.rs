@@ -110,7 +110,7 @@ impl Connection {
             runtime.block_on(async move {
                 let output = Output {tx,wake};
                 tokio::select! {
-                    _ = stopped => {},
+                    _ = stopped => crate::diagnostics::event("ssh.cancelled"),
                     result = run(&host,forwards,known,cols,rows,input,&output) => {
                         let _ = output.send(Event::Closed(result.err().map(|e| e.to_string()))).await;
                     }
@@ -399,8 +399,25 @@ async fn connect(
     known: &Path,
     login: Login<'_>,
 ) -> io::Result<RemoteHandle> {
+    match login {
+        Login::Terminal(..) => crate::diagnostics::event("ssh.connect"),
+        Login::Remote(_) if via.is_some() => crate::diagnostics::event("remote.ssh.tunnel"),
+        Login::Remote(_) => crate::diagnostics::event("remote.ssh.connect"),
+    }
     let mut handle = handshake(host, via, known, &login)
         .await
+        .inspect_err(|error| match error {
+            russh::Error::IO(error) => {
+                crate::diagnostics::error("ssh.connect.failed", error.kind())
+            }
+            russh::Error::ConnectionTimeout => {
+                crate::diagnostics::error("ssh.connect.failed", io::ErrorKind::TimedOut)
+            }
+            russh::Error::UnknownKey => {
+                crate::diagnostics::error("ssh.trust.failed", io::ErrorKind::PermissionDenied)
+            }
+            _ => crate::diagnostics::error("ssh.handshake.failed", io::ErrorKind::Other),
+        })
         .map_err(|error| match error {
             russh::Error::UnknownKey => io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -419,7 +436,9 @@ async fn connect(
                 tr("SSH authentication failed."),
             ),
             Login::Terminal(..) => io::Error::other(error),
-        })?;
+        })
+        .inspect_err(|error| crate::diagnostics::error("ssh.auth.failed", error.kind()))?;
+    crate::diagnostics::event("ssh.authenticated");
     Ok(handle)
 }
 
@@ -571,6 +590,7 @@ async fn run(
         forwards.add(&handle, rule).await?;
     }
     output.send(Event::Rules(forwards.list(), None)).await?;
+    crate::diagnostics::event("ssh.terminal.ready");
     loop {
         tokio::select! {
             cmd = commands.recv() => match cmd {
@@ -588,8 +608,18 @@ async fn run(
             },
             event = channel.wait() => match event {
                 Some(ChannelMsg::Data {data} | ChannelMsg::ExtendedData {data,..}) => output.send(Event::Data(data)).await?,
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
-                Some(ChannelMsg::Failure) => return Err(tr("SSH server rejected the terminal request.").into()),
+                Some(ChannelMsg::Eof | ChannelMsg::Close) => {
+                    crate::diagnostics::event("ssh.terminal.closed");
+                    break;
+                }
+                None => {
+                    crate::diagnostics::event("ssh.disconnected");
+                    break;
+                }
+                Some(ChannelMsg::Failure) => {
+                    crate::diagnostics::event("ssh.terminal.rejected");
+                    return Err(tr("SSH server rejected the terminal request.").into());
+                }
                 _ => {}
             }
         }

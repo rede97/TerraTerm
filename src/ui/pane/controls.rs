@@ -109,7 +109,7 @@ impl Wheel {
         let arrows = live.is_some() && mode.has(Modes::ALT_SCREEN | Modes::ALT_SCROLL);
         if mouse.is_none() && !arrows {
             screen.scroll_by(delta.rows);
-            #[cfg(feature = "perf-counters")]
+            #[cfg(terra_perf)]
             crate::perf::wheel(0);
             return;
         }
@@ -130,7 +130,7 @@ impl Wheel {
                 delta.rows
             };
             if self.partial.abs() < 1. {
-                #[cfg(feature = "perf-counters")]
+                #[cfg(terra_perf)]
                 crate::perf::wheel(0);
                 return;
             }
@@ -156,7 +156,7 @@ impl Wheel {
         for _ in 1..count {
             out.extend_from_within(start..end);
         }
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         crate::perf::wheel(if mouse.is_some() { count } else { 0 });
     }
 }

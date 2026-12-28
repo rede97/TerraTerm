@@ -347,8 +347,29 @@ impl Worker {
         thread::Builder::new()
             .name("TerraTerm registry".into())
             .spawn(move || {
+                let mut run = |job| execute(&runtime, &mut history, job);
                 for job in requests {
-                    if tx.send(execute(&runtime, &mut history, job)).is_err() {
+                    let result = match job {
+                        Job::Join(_, Some(_), _) => run(job).inspect_err(|error| {
+                            crate::diagnostics::error("workspace.restore.failed", error.kind())
+                        }),
+                        Job::Join(..) | Job::Claim(..) => run(job).inspect_err(|error| {
+                            crate::diagnostics::error("workspace.attach.failed", error.kind())
+                        }),
+                        Job::Start(..) | Job::Serial(..) | Job::Duplicate(..) | Job::Replay(..) => {
+                            run(job).inspect_err(|error| {
+                                crate::diagnostics::error("workspace.launch.failed", error.kind())
+                            })
+                        }
+                        Job::Terminate(_) => run(job).inspect_err(|error| {
+                            crate::diagnostics::error("workspace.terminate.failed", error.kind())
+                        }),
+                        _ => run(job),
+                    };
+                    if matches!(result, Ok(Event::Joined { .. })) {
+                        crate::diagnostics::event("workspace.attached");
+                    }
+                    if tx.send(result).is_err() {
                         break;
                     }
                     wake.wake();

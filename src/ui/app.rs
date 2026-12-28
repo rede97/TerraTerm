@@ -288,8 +288,12 @@ impl Workspace {
             Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, LaunchHistory::Skip, size),
             Launch::Restore | Launch::New | Launch::Profile(_) => {
                 if matches!(launch, Launch::Restore) && self.settings.restore {
-                    let layout = self.store.layout()?;
+                    let layout = self
+                        .store
+                        .layout()
+                        .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
                     if !layout.tabs.is_empty() {
+                        crate::diagnostics::event("layout.restore.begin");
                         self.restoring = Some((layout.active, layout.groups));
                         self.dirty = true;
                         for mark in layout.tabs {
@@ -543,6 +547,7 @@ impl Workspace {
         if self.worker.as_ref().is_some_and(|w| w.pending == 0)
             && let Some((active, saved)) = self.restoring.take()
         {
+            crate::diagnostics::event("layout.restore.end");
             if SPLIT_PANES && !saved.is_empty() {
                 let names: Vec<_> = self.tabs.iter().map(|t| t.mark.name.as_str()).collect();
                 self.groups.restore(&names, &saved);
@@ -565,6 +570,7 @@ impl Workspace {
             let t = &mut self.tabs[index];
             match t.pane.update() {
                 Err(e) => {
+                    crate::diagnostics::error("terminal.update", e.kind());
                     self.message = Some(format!("{} · {e}", t.label()));
                     self.remove(index);
                     continue;
@@ -699,6 +705,12 @@ impl Workspace {
         Ok(())
     }
 
+    fn exporting(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(SettingsPage::diagnostics_busy)
+    }
+
     fn settings_frame(
         &mut self,
         ui: &mut Ui<'_>,
@@ -751,7 +763,7 @@ impl Workspace {
     }
 
     fn frame(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         crate::perf::frame(ui);
         self.taskbar.bind(ui);
         let visible = self.dashboard.animate(ui);
@@ -806,7 +818,10 @@ impl Workspace {
         }
         // System close, Alt+F4 and the caption button all come through here.
         // Drain in-flight starts/stops before deciding which tabs will remain.
-        if self.close_pending && self.worker.as_ref().is_none_or(|w| w.pending == 0) {
+        if self.close_pending
+            && !self.exporting()
+            && self.worker.as_ref().is_none_or(|w| w.pending == 0)
+        {
             self.close_pending = false;
             self.chrome.cancel();
             if self.tabs.iter().any(|tab| !tab.resident && !tab.shared()) {
@@ -1096,6 +1111,7 @@ impl App for TerraTerm {
             current.settings_frame(ui, &mut self.updates)
         };
         if let Err(e) = result {
+            crate::diagnostics::error("ui.frame", e.kind());
             ui.toast(e).danger();
         }
         if let Some(open) = current.locate.take()
@@ -1118,9 +1134,19 @@ impl App for TerraTerm {
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
-        let Some(workspace) = self.windows.iter_mut().find(|w| w.window == window) else {
+        let Some(workspace) = self
+            .windows
+            .iter_mut()
+            .find(|w| w.window == window || settings_window(w.window) == window)
+        else {
             return true;
         };
+        if workspace.exporting() {
+            return false;
+        }
+        if workspace.window != window {
+            return true;
+        }
         if workspace.picker.is_some() {
             return false;
         }
@@ -1184,9 +1210,15 @@ impl App for TerraTerm {
 }
 
 pub fn run(options: Options) -> io::Result<()> {
-    let app = TerraTerm::new(options)?;
+    crate::diagnostics::init();
+    let app = TerraTerm::new(options)
+        .inspect_err(|e| crate::diagnostics::error("app.start", e.kind()))?;
     let result = cpui::run(app.window_options(), app).map_err(|e| io::Error::other(e.to_string()));
-    #[cfg(feature = "perf-counters")]
+    match &result {
+        Ok(()) => crate::diagnostics::event("app.exit"),
+        Err(e) => crate::diagnostics::error("ui.run", e.kind()),
+    }
+    #[cfg(terra_perf)]
     crate::perf::flush();
     result
 }

@@ -48,6 +48,7 @@ impl Connection {
                     Ok(())
                 };
                 if let Err(e) = run() {
+                    crate::diagnostics::error("workspace.observe.failed", e.kind());
                     let _ = tx.send(Err(e));
                 }
                 drop(tx);

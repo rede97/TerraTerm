@@ -2,6 +2,7 @@
 //! Contents of the native settings window. Font and shortcut edits take
 //! effect on confirmation; other controls apply their changes immediately.
 mod colors;
+mod diagnostics;
 mod fontpicker;
 pub(super) mod profile_row;
 mod profiles;
@@ -318,6 +319,7 @@ pub struct Page {
     defaults: Settings,
     query: String,
     shortcuts: shortcuts::Editor,
+    diagnostics: diagnostics::Panel,
     service: super::sharing::Panel,
     picker: Option<FontPicker>,
     colors: colors::Gallery,
@@ -333,6 +335,7 @@ impl Page {
             defaults: Settings::default(),
             query: String::new(),
             shortcuts: shortcuts::Editor::default(),
+            diagnostics: diagnostics::Panel::new(),
             service: super::sharing::Panel::new(instance.to_owned()),
             picker: None,
             colors: colors::Gallery::default(),
@@ -341,8 +344,13 @@ impl Page {
         }
     }
 
+    pub(super) fn diagnostics_busy(&self) -> bool {
+        self.diagnostics.busy()
+    }
+
     pub(super) fn show_target(&mut self, ui: &mut Ui<'_>, target: SettingsTarget) {
         if self.picker.is_none()
+            && !self.diagnostics_busy()
             && !self.colors.open()
             && !self.profiles.open()
             && !self.ssh.open()
@@ -920,6 +928,10 @@ impl Page {
                 found = true;
                 updates::panel(ui, t, updates);
             }
+            if diagnostics::matches(query) {
+                found = true;
+                ui.key("diagnostics", |ui| self.diagnostics.ui(ui, t));
+            }
         }
         for group in
             SettingRow::ALL.chunk_by(|a, b| a.panel == b.panel && (searching || a.group == b.group))
@@ -1032,6 +1044,7 @@ impl Page {
         ssh_path: &std::path::Path,
         ssh_error: Option<&str>,
     ) -> Event {
+        self.diagnostics.poll(ui);
         let mut reload = false;
         let t = skin.tokens();
         let mut changed = self.shortcuts.input(ui, &mut self.draft.keybindings);
@@ -1142,7 +1155,7 @@ impl Page {
             reload |= self
                 .ssh
                 .dialog(ui, &t, ssh_path, &mut self.draft.disabled, &mut changed);
-        } else if ui.key_pressed(Key::Escape) {
+        } else if !self.diagnostics_busy() && ui.key_pressed(Key::Escape) {
             // Unlike take_key, this leaves Escape with an open select or combobox.
             return Event::Close;
         }

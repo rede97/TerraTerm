@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in, process-wide counters. All panes report on the same UI thread.
+//! Beta and explicit diagnostic builds. All panes report on the same UI thread.
 use std::{
     cell::RefCell,
-    env,
-    fs::{self, File},
+    fs::File,
     io::{self, BufWriter, Seek, Write},
-    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -75,13 +73,7 @@ struct Log {
 
 impl Log {
     fn open() -> io::Result<Self> {
-        let dir = PathBuf::from(
-            env::var_os("LOCALAPPDATA")
-                .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?,
-        )
-        .join("TerraTerm");
-        fs::create_dir_all(&dir)?;
-        let file = File::create(dir.join(format!("perf-{}.log", std::process::id())))?;
+        let file = File::create_new(crate::diagnostics::directory()?.join("perf.log"))?;
         Ok(Self {
             out: BufWriter::with_capacity(1024, file),
             lines: 0,

@@ -491,7 +491,7 @@ impl Screen {
                 }
             }
         }
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         crate::perf::publish(changed);
         self.cursor = frame.cursor;
         self.modes = frame.modes;
@@ -510,6 +510,7 @@ impl Screen {
             if now < deadline {
                 return Some(deadline - now);
             }
+            crate::diagnostics::event("render.sync.timeout");
         }
         self.publish();
         None
@@ -685,25 +686,26 @@ impl Terminal {
     }
 
     pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         let start = Instant::now();
         let result = match &self.transport {
             Transport::Hosted(host) => host.stream.input(bytes),
             Transport::Ssh(client) => client.input(bytes),
             Transport::Shared(client) => client.input(bytes),
         };
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         crate::perf::input(bytes.len(), start.elapsed());
-        result
+        result.inspect_err(|e| crate::diagnostics::error("terminal.input", e.kind()))
     }
 
     pub fn resize(&mut self, size: Size, old: Size) -> io::Result<()> {
         if !self.screen.closed && (size.cols != old.cols || size.rows != old.rows) {
             match &self.transport {
-                Transport::Hosted(host) => host.stream.resize(size.cols, size.rows)?,
-                Transport::Ssh(client) => client.resize(size.cols, size.rows)?,
-                Transport::Shared(client) => client.resize(size.cols, size.rows)?,
+                Transport::Hosted(host) => host.stream.resize(size.cols, size.rows),
+                Transport::Ssh(client) => client.resize(size.cols, size.rows),
+                Transport::Shared(client) => client.resize(size.cols, size.rows),
             }
+            .inspect_err(|e| crate::diagnostics::error("terminal.resize", e.kind()))?;
         }
         self.screen.resize(size);
         Ok(())
@@ -714,7 +716,7 @@ impl Terminal {
         if screen.closed {
             return Ok(None);
         }
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         let (started, mut bytes, mut commits) = (Instant::now(), 0, 0);
         // Rearm before receiving: a concurrent enqueue either belongs to this
         // bounded batch or leaves a wake for the next, even when minimized.
@@ -732,7 +734,7 @@ impl Terminal {
                     match host.output.try_recv() {
                         Ok(result) => {
                             let (buf, n) = result?;
-                            #[cfg(feature = "perf-counters")]
+                            #[cfg(terra_perf)]
                             {
                                 bytes += n;
                             }
@@ -744,7 +746,7 @@ impl Terminal {
                                 match record {
                                     Output::Bytes(data) => screen.feed(data),
                                     Output::Commit(mark) => {
-                                        #[cfg(feature = "perf-counters")]
+                                        #[cfg(terra_perf)]
                                         {
                                             commits += 1;
                                         }
@@ -816,7 +818,7 @@ impl Terminal {
                 Transport::Shared(client) => client.input(&responses)?,
             }
         }
-        #[cfg(feature = "perf-counters")]
+        #[cfg(terra_perf)]
         if received != 0 {
             crate::perf::output(bytes, received, commits, started.elapsed());
         }

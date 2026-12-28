@@ -36,6 +36,7 @@ fn fetch(cache: Option<&Cache>, mut progress: impl FnMut(u8) -> io::Result<()>) 
         Ok(version) if version > current => version,
         Ok(_) => return State::Current,
         Err(e) => {
+            crate::diagnostics::error("update.check", e.kind());
             return State::Failed(match e.kind() {
                 io::ErrorKind::InvalidData => {
                     "The release has no verifiable Windows x64 installer."
@@ -52,7 +53,10 @@ fn fetch(cache: Option<&Cache>, mut progress: impl FnMut(u8) -> io::Result<()>) 
     };
     let release = match release::installer(version) {
         Ok(release) => release,
-        Err(_) => return State::Failed("The release has no verifiable Windows x64 installer."),
+        Err(e) => {
+            crate::diagnostics::error("update.checksum", e.kind());
+            return State::Failed("The release has no verifiable Windows x64 installer.");
+        }
     };
     let mut last = None;
     let result = cache.stage(&release, |percent| {
@@ -63,13 +67,18 @@ fn fetch(cache: Option<&Cache>, mut progress: impl FnMut(u8) -> io::Result<()>) 
         Ok(())
     });
     match result {
-        Ok(file) => State::Ready(release.version, file),
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            State::Failed("Installer verification failed. Nothing will be installed.")
+        Ok(file) => {
+            crate::diagnostics::event("update.ready");
+            State::Ready(release.version, file)
         }
-        Err(_) => State::Failed(
-            "Could not download the update. Check the connection and available disk space.",
-        ),
+        Err(e) => {
+            crate::diagnostics::error("update.stage", e.kind());
+            State::Failed(if e.kind() == io::ErrorKind::InvalidData {
+                "Installer verification failed. Nothing will be installed."
+            } else {
+                "Could not download the update. Check the connection and available disk space."
+            })
+        }
     }
 }
 
@@ -157,7 +166,7 @@ impl Client {
             && let Err(error) = file.handoff()
         {
             // The next startup retries after a fresh release and digest check.
-            eprintln!("TerraTerm update: {error}");
+            crate::diagnostics::error("update.handoff", error.kind());
         }
     }
 }

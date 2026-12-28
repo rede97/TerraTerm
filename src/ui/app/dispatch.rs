@@ -103,12 +103,14 @@ impl Workspace {
         };
         match self.tabs[index].kind() {
             Kind::Viewer | Kind::Controller => {
+                crate::diagnostics::event("shared.detach");
                 self.remove(index);
             }
             Kind::Russh => {
                 ui.toast(tr("Built-in SSH is temporary and cannot detach."));
             }
             Kind::Shell | Kind::Serial => {
+                crate::diagnostics::event("local.detach");
                 self.remove(index);
                 ui.toast(tr("Detached · reconnect from Sessions"));
             }
@@ -325,7 +327,11 @@ impl Workspace {
                 }
                 self.dirty = true;
                 self.persist()?;
-                ui.close_window();
+                if self.exporting() {
+                    self.close_pending = true;
+                } else {
+                    ui.close_window();
+                }
             }
             Action::EndUnmarked => {
                 for i in (0..self.tabs.len()).rev() {

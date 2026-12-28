@@ -160,6 +160,13 @@ impl Client {
         // A click supersedes an in-flight read, never a mutation. The worker
         // rechecks the exact state the user saw before applying the change.
         let changing = !matches!(request, Request::Refresh);
+        match request {
+            Request::Refresh => {}
+            Request::Start => crate::diagnostics::event("service.start"),
+            Request::Restart => crate::diagnostics::event("service.restart"),
+            Request::Stop => crate::diagnostics::event("service.stop"),
+            Request::ToggleSignIn => crate::diagnostics::event("service.startup.toggle"),
+        }
         self.pending = None;
         match submit(self.instance.clone(), expected, request, wake) {
             Ok(rx) => self.pending = Some(Pending { rx, changing }),
@@ -178,14 +185,31 @@ impl Client {
             }
             Ok(result) => result,
         };
+        let changing = pending.changing;
         self.pending = None;
         self.refresh = Instant::now() + Duration::from_secs(5);
         match result {
             Err(message) => {
+                if changing {
+                    crate::diagnostics::event("service.change.failed");
+                } else {
+                    crate::diagnostics::event("service.status.failed");
+                }
                 self.error = Some(message);
                 self.state = None;
             }
-            Ok(state) => self.state = Some(state),
+            Ok(state) => {
+                // An older manager can reject every periodic client list request.
+                if matches!(state.clients, Some(Err(_)))
+                    && !matches!(
+                        self.state.as_ref().and_then(|s| s.clients.as_ref()),
+                        Some(Err(_))
+                    )
+                {
+                    crate::diagnostics::event("service.clients.failed");
+                }
+                self.state = Some(state);
+            }
         }
     }
 
@@ -435,6 +459,7 @@ fn submit(
                 wake.wake();
             }
         })
+        .inspect_err(|error| crate::diagnostics::error("service.worker.failed", error.kind()))
         .map_err(|_| unavailable)?;
     Ok(rx)
 }

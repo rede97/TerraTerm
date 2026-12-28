@@ -545,6 +545,23 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "更新下载失败，请检查网络连接及剩余磁盘空间。"
         }
         "Could not open link" => "无法打开链接",
+        "Diagnostics" => "诊断",
+        "Diagnostic logs" => "诊断日志",
+        "Save a ZIP locally. Nothing is uploaded." => "将 ZIP 压缩包保存到本地，不会上传任何数据。",
+        "Export ZIP…" => "导出 ZIP…",
+        "Choose a folder for the diagnostics ZIP" => "选择诊断压缩包的保存目录",
+        "Include the latest crash minidump in this export" => {
+            "附带最近一次崩溃的微型转储（仅本次）"
+        }
+        "Minidumps may contain sensitive data. Share with care." => {
+            "崩溃转储可能包含敏感数据，请谨慎分享。"
+        }
+        "Choosing a folder…" => "正在选择保存目录…",
+        "Exporting diagnostics…" => "正在导出诊断数据…",
+        "Diagnostics saved:" => "诊断数据已保存：",
+        "Export failed. Check folder permissions and free space." => {
+            "导出失败，请检查目录写入权限和剩余磁盘空间。"
+        }
         "Interface skin" => "界面皮肤",
         "Terra Light" => "Terra 浅色",
         "Show terminal source" => "显示终端来源",

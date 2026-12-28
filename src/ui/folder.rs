@@ -38,9 +38,11 @@ use windows_sys::Win32::{
     },
 };
 
+pub(super) type Selection = mpsc::Receiver<Result<Option<PathBuf>>>;
+
 pub(super) struct Picker {
     pub profile: Option<Profile>,
-    pub result: mpsc::Receiver<Result<Option<PathBuf>>>,
+    pub result: Selection,
 }
 
 impl Picker {
@@ -49,35 +51,45 @@ impl Picker {
         profile: Option<Profile>,
         initial: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let Ok(RawWindowHandle::Win32(handle)) = ui.window_handle().map(|h| h.as_raw()) else {
-            return Err(io::Error::other(tr("Could not open the folder picker")));
-        };
-        let main = handle.hwnd.get();
-        let wake = ui.waker();
-        let (tx, result) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("TerraTerm folder picker".into())
-            .spawn(move || {
-                let outcome = choose(main, initial.as_deref());
-                if tx.send(outcome).is_ok() {
-                    wake.wake();
-                }
-            })?;
+        let result = select(ui, tr("Open folder…"), initial)?;
         Ok(Self { profile, result })
     }
 }
 
-fn choose(main: isize, initial: Option<&Path>) -> Result<Option<PathBuf>> {
+/// Keep the calling window alive until the picker has returned its result.
+pub(super) fn select(
+    ui: &Ui<'_>,
+    title: &'static str,
+    initial: Option<PathBuf>,
+) -> io::Result<Selection> {
+    let Ok(RawWindowHandle::Win32(handle)) = ui.window_handle().map(|h| h.as_raw()) else {
+        return Err(io::Error::other(tr("Could not open the folder picker")));
+    };
+    let main = handle.hwnd.get();
+    let wake = ui.waker();
+    let (tx, result) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("TerraTerm folder picker".into())
+        .spawn(move || {
+            let outcome = choose(main, title, initial.as_deref());
+            if tx.send(outcome).is_ok() {
+                wake.wake();
+            }
+        })?;
+    Ok(result)
+}
+
+fn choose(main: isize, title: &str, initial: Option<&Path>) -> Result<Option<PathBuf>> {
     // SAFETY: this fresh thread owns the apartment. All COM references are
     // released inside show before balancing initialization, including on error.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let result = show(main, initial);
+    let result = show(main, title, initial);
     unsafe { CoUninitialize() };
     result
 }
 
-fn show(main: isize, initial: Option<&Path>) -> Result<Option<PathBuf>> {
-    // SAFETY: the main window rejects close while the picker is pending. Use a
+fn show(main: isize, title: &str, initial: Option<&Path>) -> Result<Option<PathBuf>> {
+    // SAFETY: the calling window rejects close while the picker is pending. Use a
     // same-thread owner like CPUI to avoid coupling the two input queues.
     unsafe {
         let dialog: IFileOpenDialog =
@@ -89,7 +101,7 @@ fn show(main: isize, initial: Option<&Path>) -> Result<Option<PathBuf>> {
                 | FOS_PATHMUSTEXIST
                 | FOS_NOCHANGEDIR,
         )?;
-        dialog.SetTitle(&HSTRING::from(tr("Open folder…")))?;
+        dialog.SetTitle(&HSTRING::from(title))?;
         // A recent directory may no longer exist. Let Explorer choose in that case.
         if let Some(dir) = initial
             && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(

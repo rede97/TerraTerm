@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TerraTerm: a CPUI workspace for ReConsole's registered, persistent sessions.
 mod activity;
+mod diagnostics;
 mod i18n;
 mod keymap;
 mod pages;
-#[cfg(feature = "perf-counters")]
+#[cfg(terra_perf)]
 mod perf;
 mod profiles;
 mod recent;

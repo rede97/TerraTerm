@@ -236,13 +236,25 @@ impl Driver {
             tokio::select! {
                 _ = channels.join_next(), if !channels.is_empty() => {},
                 _ = sleep(self.idle), if channels.is_empty() => {
-                    if self.retire(true) { return; }
+                    if self.retire(true) {
+                        crate::diagnostics::event("remote.ssh.idle");
+                        return;
+                    }
                 }
                 next = self.requests.recv() => {
                     let Some(mut open) = next else { return };
                     if open.result.is_closed() { continue; }
                     if session.as_ref().is_none_or(|s| s.closed()) {
-                        match timeout(LOGIN, self.connect(&mut open)).await.map_err(timed_out).and_then(|result| result) {
+                        if session.is_some() {
+                            crate::diagnostics::event("remote.ssh.reconnect");
+                        }
+                        let login = timeout(LOGIN, self.connect(&mut open))
+                            .await
+                            .map_err(timed_out)
+                            .inspect_err(|error| {
+                                crate::diagnostics::error("remote.ssh.login.failed", error.kind())
+                            });
+                        match login.and_then(|result| result) {
                             Ok(handle) => session = Some(Arc::new(handle)),
                             Err(error) => {
                                 self.retire(false);
@@ -295,6 +307,7 @@ async fn serve(session: Arc<Session>, result: oneshot::Sender<io::Result<Channel
 }
 
 fn cancelled() -> io::Error {
+    crate::diagnostics::event("remote.ssh.cancelled");
     io::Error::new(io::ErrorKind::Interrupted, tr("SSH login cancelled."))
 }
 

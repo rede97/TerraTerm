@@ -124,6 +124,7 @@ impl Workspace {
 
     fn can_transfer(&self) -> bool {
         !self.close_pending
+            && !self.exporting()
             && self.restoring.is_none()
             && !self.chrome.captured()
             && self.picker.is_none()
@@ -410,6 +411,7 @@ impl TerraTerm {
                 && w.tabs.is_empty()
                 && !w.dirty
                 && !w.busy()
+                && !w.exporting()
                 && w.picker.is_none()
                 && w.profile_launch.is_none()
             {

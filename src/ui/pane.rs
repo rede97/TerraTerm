@@ -247,7 +247,7 @@ impl Pane {
         if tag & BACKGROUND != 0 {
             render::background(frame, rect, screen);
         } else if let Some(layout) = self.layout {
-            #[cfg(feature = "perf-counters")]
+            #[cfg(terra_perf)]
             let start = std::time::Instant::now();
             let _painted = layout.paint_content(
                 frame,
@@ -257,7 +257,7 @@ impl Pane {
                 self.blink_hidden,
                 &self.controls,
             );
-            #[cfg(feature = "perf-counters")]
+            #[cfg(terra_perf)]
             crate::perf::paint(_painted, screen.visible_rows(), start.elapsed());
         }
     }

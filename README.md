@@ -228,11 +228,13 @@ Progress uses OSC 9;4. OSC 133 completion clears the tab's progress and updates 
 
 For Linux, macOS or Windows, `bun tools/terminal/check.js --portable` checks four grid sizes without a GUI or native host. Run `bun tools/terminal/system-tui.ts` or `bun tools/terminal/demo.js` directly in an existing terminal. For one frame, use `bun tools/terminal/system-tui.ts --once --cols 80 --rows 24`. These portable checks exercise the scripts, not a Linux or macOS build of TerraTerm.
 
-### CPU rendering diagnostics
+### Diagnostics and bug reports
 
-The default build has no performance instrumentation. For a diagnostic build, run `cargo build --locked --release --features perf-counters --bin terraterm`. While the terminal is active it writes samples about once a second to `%LOCALAPPDATA%\TerraTerm\perf-<pid>.log` and flushes on exit. Each file restarts after 3,600 samples. No keystrokes or terminal text are logged.
+In **Settings → General → Diagnostics**, choose **Export ZIP** and select a folder. Nothing is uploaded. Include the steps to reproduce the problem and the approximate time. The ZIP contains build and Windows versions, recent event codes and any available performance samples or crash reports. Logs do not record terminal text, keystrokes, commands, hostnames or credentials. A crash minidump **can contain sensitive memory**. It is excluded by default; only include it for a trusted recipient.
 
-Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_rows` with `painted_rows` (including buffer repair). `frame`, `layout`, `paint`, `update` and `write` report average and peak time in microseconds. `wheel_to_output_proxy` measures from a wheel report to the next output from **any** tab, not SSH round-trip time or display latency. Rebuild without the feature for everyday use.
+TerraTerm keeps the six most recent runs under `%LOCALAPPDATA%\TerraTerm\diagnostics\`, without deleting data from running processes. Stable builds record errors; Beta and debug builds also record connection and session events. Beta enables `perf.log` by default. For other builds, use `cargo build --locked --release --features perf-counters --bin terraterm`. Active terminals sample about once a second. The file restarts after 3,600 samples.
+
+Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_rows` with `painted_rows` (including buffer repair). `frame`, `layout`, `paint`, `update` and `write` report average and peak time in microseconds. `wheel_to_output_proxy` measures from a wheel report to the next output from **any** tab, not SSH round-trip time or display latency.
 
 ## Credits and license
 
