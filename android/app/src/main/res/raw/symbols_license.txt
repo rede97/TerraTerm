@@ -5,6 +5,7 @@ Modified for TerraTerm: selected icon sets only, no hinting. Original icon sourc
 | Codicons               | https://github.com/microsoft/vscode-codicons          | 0.0.45          | CC BY 4.0   |
 | Devicons               | https://github.com/devicons/devicon                   | 2.17.0          | MIT         |
 | Font Awesome           | https://github.com/FortAwesome/Font-Awesome           | 6.5.1           | CC BY 4.0   |
+| Font Awesome Extension | https://github.com/AndreLZGava/font-awesome-extension | 0.0.3           | MIT         |
 | MaterialDesign         | https://github.com/Templarian/MaterialDesign-Font     | Oct 6, 2022     | Apache 2.0  |
 | Octicons               | https://github.com/primer/octicons                    | 18.3.0          | MIT         |
 | Seti and original      | https://github.com/jesseweed/seti-ui                  | 0.8.1           | MIT         |
@@ -16,6 +17,10 @@ Codicons © Microsoft Corporation (CC BY 4.0). Font Awesome © Fonticons, Inc. (
 The Creative Commons Attribution 4.0 terms are at https://creativecommons.org/licenses/by/4.0/.
 
 Material Design Icons © Pictogrammers. See the Apache 2.0 text in About.
+
+Font Awesome Extension by André Luiz Gava and the original Nerd Fonts file icons
+are distributed under the MIT terms below, per the Nerd Fonts license audit:
+https://github.com/ryanoasis/nerd-fonts/blob/v3.5.1/license-audit.md
 
 
 patched-fonts_NerdFontsSymbolsOnly_LICENSE

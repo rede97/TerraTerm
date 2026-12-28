@@ -86,7 +86,7 @@ internal class ShellTab(
     private val launchedHere = launchShell != null
     private var terminalTitle by mutableStateOf<String?>(null)
     private var terminalDirectory by mutableStateOf<String?>(null)
-    private val directories = TerminalDirectory { terminalDirectory = it }
+    private val hints = TerminalHints { terminalDirectory = it }
 
     fun label(remote: SessionLabel?): SessionLabel {
         val base = remote ?: initial
@@ -183,8 +183,7 @@ internal class ShellTab(
                                     val count = input.read(bytes)
                                     if (count < 0) break
                                     withContext(Dispatchers.Main.immediate) {
-                                        directories.accept(bytes, count)
-                                        emulator.append(bytes, count)
+                                        hints.appendTo(emulator, bytes, count)
                                         onScreenChanged?.invoke()
                                     }
                                 }

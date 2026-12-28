@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,6 +34,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +85,17 @@ internal fun Divider() {
 }
 
 private val symbolFont = FontFamily(Font(R.font.nerd_symbols_mono))
+private val symbolStyle = SpanStyle(fontFamily = symbolFont, fontWeight = FontWeight.Normal)
+private val privateUse = Regex("\\p{Co}+")
+
+// Match private-use code points (including supplementary Material icons), leaving
+// the host, title text, emoji and CJK in their normal Material typefaces.
+@Composable
+internal fun sessionLabelText(text: String): AnnotatedString = remember(text) {
+    AnnotatedString(text, spanStyles = privateUse.findAll(text).map {
+        AnnotatedString.Range(symbolStyle, it.range.first, it.range.last + 1)
+    }.toList())
+}
 
 @Composable
 private fun PlatformIcon(platform: HostPlatform?) {
@@ -158,11 +172,12 @@ internal fun SessionText(label: SessionLabel, host: String? = null) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (host == null) heading else "$host / $heading", Modifier.weight(1f, fill = false),
+        Text(sessionLabelText(if (host == null) heading else "$host / $heading"), Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         label.subtitleProfile?.let { profile ->
-            Text(profile, Modifier.widthIn(max = 92.dp), color = muted, style = MaterialTheme.typography.labelSmall,
+            Text(sessionLabelText(profile), Modifier.widthIn(max = 92.dp), color = muted,
+                style = MaterialTheme.typography.labelSmall,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -173,7 +188,7 @@ internal fun SessionText(label: SessionLabel, host: String? = null) {
             label.launchDirectory -> stringResource(R.string.launch_directory, label.directory)
             else -> label.directory
         }
-        Text(directory, color = muted, style = MaterialTheme.typography.bodySmall,
+        Text(sessionLabelText(directory), color = muted, style = MaterialTheme.typography.bodySmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

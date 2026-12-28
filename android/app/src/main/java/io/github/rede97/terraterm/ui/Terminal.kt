@@ -81,7 +81,7 @@ private fun sample(colors: TerminalPalette) = buildAnnotatedString {
     append(" Test ")
     ansi(1, "failed")
     append(": 1/42\n\nAaBb 0O 1lI  0123456789\nHello, 世界！你好，世界！\n한국어 · 안녕하세요 · 日本語\n")
-    ansi(6, "\ue0b0 \ue0b2 \uf425 \uf013 \ue0a0")
+    ansi(6, "\ue0b0 \ue0b2 \uf425 \uf013 \ue0a0 \ue26b \ue612 \udb83\udd57")
     append("  ← Nerd Font icons\n$ cat README.m")
     withStyle(SpanStyle(color = colors.cursorText, background = colors.cursor)) { append("d") }
 }

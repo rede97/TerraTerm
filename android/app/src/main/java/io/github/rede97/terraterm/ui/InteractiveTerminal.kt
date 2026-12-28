@@ -128,7 +128,8 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                     .padding(horizontal = 6.dp, vertical = 4.dp).clipToBounds(),
                     update = { surface ->
                         surface.bind(tab.emulator, typeface, size, active, tab::measure,
-                            tab::send, keys::consume, keys::paste, if (local) ::showLocalEditor else null)
+                            tab::send, keys::consume, keys::paste, if (local) ::showLocalEditor else null,
+                            directInput = { tabs.current === tab && keys.active && !keys.local })
                     })
                 if (tab.live && settings.extraKeys) KeyPanel(colors, settings.keyPanelHeight, keys)
             }
@@ -196,7 +197,7 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
         .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             val title = connections.label(tab).heading ?: stringResource(R.string.terminal)
-            Text("${tab.hostTitle} / $title", style = MaterialTheme.typography.bodyMedium,
+            Text(sessionLabelText("${tab.hostTitle} / $title"), style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(stringResource(state) + if (tab.live) " · ${tab.cols}×${tab.rows}" else "",
                 style = MaterialTheme.typography.labelSmall, color = when {

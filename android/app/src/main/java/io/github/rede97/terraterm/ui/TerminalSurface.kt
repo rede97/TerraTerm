@@ -11,11 +11,12 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.Selection
-import android.view.GestureDetector
+import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -42,13 +43,14 @@ internal class TerminalSurface(context: Context) : View(context) {
     private var columns = 0
     private var rows = 0
     private var topRow = 0
-    private var dragPixels = 0f
+    private lateinit var pointer: TerminalPointer
+    private lateinit var directInput: () -> Boolean
     private val ime = context.getSystemService(InputMethodManager::class.java)!!
     private var wantsIme = false
     private var localEditor: (() -> Unit)? = null
     private var editor: TerminalEditor? = null
     private var accent = 0
-    private val interactive get() = isEnabled && isShown && hasWindowFocus()
+    private val interactive get() = isEnabled && isShown && hasWindowFocus() && directInput()
     private var inputGeneration = 0
 
     init {
@@ -69,13 +71,15 @@ internal class TerminalSurface(context: Context) : View(context) {
         modifiers: () -> Int,
         paste: (String) -> Unit,
         localEditor: (() -> Unit)?,
+        directInput: () -> Boolean,
     ) {
         val changed = !this::emulator.isInitialized || this.emulator !== emulator
         val fontChanged = !::renderer.isInitialized || preedit.typeface != typeface || preedit.textSize != textSizePx.toFloat()
         val direct = enabled && localEditor == null
         val resumeDirect = direct && this.localEditor != null
-        val inputChanged = changed || isEnabled != direct
+        val inputChanged = changed || isEnabled != direct || isClickable != enabled
         this.localEditor = localEditor
+        this.directInput = directInput
         if (inputChanged) stopEditing()
         this.emulator = emulator
         this.resize = resize
@@ -106,6 +110,10 @@ internal class TerminalSurface(context: Context) : View(context) {
             }
         }
         if (changed || fontChanged) {
+            pointer = TerminalPointer(
+                emulator, renderer.fontWidth, renderer.fontLineSpacing, ViewConfiguration.get(context).scaledTouchSlop,
+                canReport = { interactive && topRow == 0 }, scrollTranscript = ::scrollTranscript, send = { this.send(it) },
+            )
             columns = 0
             updateGrid()
             invalidate()
@@ -156,36 +164,60 @@ internal class TerminalSurface(context: Context) : View(context) {
         }
     }
 
-    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean {
-            dragPixels = 0f
-            return true
+    private fun scrollTranscript(lines: Int) {
+        val target = (topRow + lines).coerceIn(-emulator.screen.activeTranscriptRows, 0)
+        if (target != topRow) {
+            topRow = target
+            invalidate()
         }
-
-        override fun onSingleTapUp(e: MotionEvent): Boolean {
-            clicked = true
-            return true
-        }
-
-        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
-            dragPixels += distanceY
-            val lines = (dragPixels / renderer.fontLineSpacing).toInt()
-            dragPixels -= lines * renderer.fontLineSpacing
-            val target = (topRow + lines).coerceIn(-emulator.screen.activeTranscriptRows, 0)
-            if (target != topRow) {
-                topRow = target
-                invalidate()
-            }
-            return true
-        }
-    }).apply { setIsLongpressEnabled(false) }
-
-    private var clicked = false
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        clicked = false
-        val handled = gestures.onTouchEvent(event)
-        return if (clicked) performClick() else handled
+        if (!::pointer.isInitialized) return false
+        val x = event.x - paddingLeft
+        val top = paddingTop + topInset
+        val y = (if (event.pointerCount == 2) (event.y + event.getY(1)) / 2 else event.y) - top
+        // Android sends the complete button mask on DOWN/MOVE/UP as well as duplicate
+        // generic BUTTON_PRESS/RELEASE events. Use just the touch stream for buttons.
+        val mouse = event.isFromSource(InputDevice.SOURCE_MOUSE) || event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        val buttons = when {
+            !mouse -> 0
+            event.buttonState == 0 -> MotionEvent.BUTTON_PRIMARY
+            else -> event.buttonState
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (interactive && !isFocused) requestFocus()
+                pointer.down(x, y, buttons)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount == 2 && !mouse) pointer.startLocalScroll(y)
+                else pointer.cancel()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!mouse && event.pointerCount == 1) {
+                    for (i in 0 until event.historySize) {
+                        pointer.move(event.getHistoricalX(i) - paddingLeft, event.getHistoricalY(i) - top, 0)
+                    }
+                }
+                pointer.move(x, y, buttons)
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> pointer.cancel()
+            MotionEvent.ACTION_UP -> if (pointer.up(x, y)) performClick()
+        }
+        return true
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::pointer.isInitialized && event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val ticks = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (ticks != 0f) {
+                pointer.wheel(event.x - paddingLeft, event.y - paddingTop - topInset, ticks,
+                    event.metaState and KeyEvent.META_SHIFT_ON != 0)
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
     }
 
     override fun performClick(): Boolean {
@@ -322,6 +354,7 @@ internal class TerminalSurface(context: Context) : View(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus && ::pointer.isInitialized) pointer.reset()
         if (hasWindowFocus && isEnabled) focusForTyping()
     }
 
@@ -343,6 +376,7 @@ internal class TerminalSurface(context: Context) : View(context) {
     }
 
     private fun stopEditing() {
+        if (::pointer.isInitialized) pointer.reset()
         resetEditor()
         if (!wantsIme) return
         wantsIme = false

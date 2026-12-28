@@ -5,9 +5,9 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class TerminalDirectoryTest {
+class TerminalHintsTest {
     private val seen = mutableListOf<String?>()
-    private val directory = TerminalDirectory { seen.add(it) }
+    private val directory = TerminalHints { seen.add(it) }
     private val osc = "\u001b]"
     private val st = "\u001b\\"
     private val bel = "\u0007"
