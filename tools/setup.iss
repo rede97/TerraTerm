@@ -29,7 +29,6 @@ RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
-Name: "addpath"; Description: "Add TerraTerm and ReConsole to my user PATH for SSH (does not enable sharing)"; Flags: unchecked
 
 [Files]
 Source: "{#Payload}\terraterm.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -163,8 +162,8 @@ begin
   Result := BusyMessage;
   if Result <> '' then exit;
   Dir := ExpandConstant('{app}');
-  if WizardIsTaskSelected('addpath') and ((Pos(';', Dir) <> 0) or (Pos('%', Dir) <> 0)) then begin
-    Result := 'Select a folder without semicolons or percent signs to add it to PATH.';
+  if (Pos(';', Dir) <> 0) or (Pos('%', Dir) <> 0) then begin
+    Result := 'The installer adds this folder to your PATH. Choose a folder without semicolons or percent signs.';
     exit;
   end;
   Previous := ExpandConstant('{reg:HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TerraTerm_is1,InstallLocation|}');
@@ -192,7 +191,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then exit;
   try
-    UpdatePath(WizardIsTaskSelected('addpath'));
+    UpdatePath(True);
   except
     PathFailed := True;
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);

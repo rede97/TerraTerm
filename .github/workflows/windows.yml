@@ -143,8 +143,9 @@ jobs:
             [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
           }
           $before = UserPath
+          $expected = if ($before) { "$before;$dir" } else { $dir }
           $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
-          if ($setup.ExitCode -or (UserPath) -cne $before) { throw 'Default install failed or modified PATH' }
+          if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'Install did not register the user PATH' }
           $payload = @{
             'terraterm.exe' = 'target/release/terraterm.exe'
             'reconsole.exe' = '../console_test/target/release/reconsole.exe'
@@ -166,10 +167,8 @@ jobs:
           }
           $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'TerraTerm.lnk'
           if (!(Test-Path $link)) { throw 'Missing Start menu shortcut' }
-          $argsList += '/TASKS=addpath'
           $setup = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
-          $expected = if ($before) { "$before;$dir" } else { $dir }
-          if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'PATH opt-in failed' }
+          if ($setup.ExitCode -or (UserPath) -cne $expected) { throw 'Upgrade failed or duplicated the PATH entry' }
           $busy = [IO.File]::OpenRead("$dir/reconsole.exe")
           try {
             $upgrade = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
