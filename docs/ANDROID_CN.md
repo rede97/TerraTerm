@@ -12,9 +12,13 @@
 
 用 Android Studio 打开仓库中的 `android/`，Gradle JDK 选 **17**，安装 Android SDK Platform 35 和 Build-Tools 35.0.0。最低系统为 Android 10（API 29），支持真机和 x86_64 模拟器。命令行在 `android/` 运行 `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`（macOS/Linux 使用 `./gradlew`）。调试包名为 `io.github.rede97.terraterm.debug`，可与正式版共存。
 
-构建不需要 NDK、CMake 或 Rust。Android CI 运行单元测试、Lint 和 Release 构建，签名在本机完成。
+构建不需要 NDK、CMake 或 Rust。本地 Debug 使用 Android 的调试签名，不需要发布密钥。
 
-发布维护者：每次发布递增 `versionCode` 并更新 `versionName`。核对 CI 提交与未签名 APK 的校验值后，在签名电脑上运行 `.\sign-release.ps1 -Apk <未签名 APK 路径>`，只发布生成的 `terraterm-android.apk` 及 `.sha256`。使用独立的 `android-v<版本号>` 标签和 `--latest=false`，Beta 还需 `--prerelease`。签名密码绑定本机 Windows 账户，请用 `.\sign-release.ps1 -Backup <离线备份路径.p12>` 导出独立加密的备份，并分开保管密码。
+### 发布维护
+
+- 在 `android/app/build.gradle.kts` 同时递增 `versionCode` 和 `versionName`（`X.Y.Z` 或 `X.Y.Z-beta.N`）。推送到 `main` 后，[Android 工作流](https://github.com/rede97/TerraTerm/actions/workflows/android.yml) 运行测试、Lint 和 Release 构建，仅对新版本自动签名并发布 APK 和 SHA-256。`android-v` 标签独立于 Windows，Beta 标记为预发布，均不占用 Latest。
+- 版本不变时普通提交只做构建检查。手动从 `main` 运行工作流，默认验证签名而不发布；勾选 `publish` 可重试尚未发布的版本。不能替换已有标签。
+- 仅签名作业使用 `android-release` 环境的 `ANDROID_KEYSTORE_BASE64` 和 `ANDROID_KEYSTORE_PASSWORD`。环境只允许 `main` 分支。GitHub Secrets 不能当作可下载的备份。原签名电脑上可运行 `.\sign-release.ps1 -Backup <离线备份路径.p12>`，将导出的加密备份与密码分开保管。
 
 ## 连接主机
 
