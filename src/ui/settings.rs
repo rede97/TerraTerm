@@ -116,11 +116,20 @@ fn segments<V: PartialEq, const N: usize>(
     value: &mut V,
     options: [(V, &str); N],
 ) -> bool {
-    kit::segmented(ui, t, value, tr(row.label), false, |group| {
-        for (choice, label) in options {
-            group.item(choice, label);
-        }
-    })
+    let draw = |ui: &mut Ui<'_>, fill| {
+        kit::segmented(ui, t, value, tr(row.label), fill, |group| {
+            for (choice, label) in options {
+                group.item(choice, label);
+            }
+        })
+    };
+    if row.setting == Setting::Language {
+        // Changing the UI language must not move the segment under the pointer.
+        let width = (240. * ui.theme().text_scale).ceil();
+        ui.row().w(width).children(|ui| draw(ui, true))
+    } else {
+        draw(ui, false)
+    }
 }
 
 /// Keep display order, search text and stable control keys together. Translate

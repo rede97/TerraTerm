@@ -21,7 +21,7 @@ impl Lang {
     /// What the language picker calls it, in the language it names.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => tr("Follow the system"),
+            Self::Auto => tr("System"),
             Self::ZhCn => zh_cn::NAME,
             Self::EnUs => "English",
         }

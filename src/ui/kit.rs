@@ -710,6 +710,41 @@ pub fn dialog_footer(ui: &mut Ui<'_>, t: &Tokens, actions: impl FnOnce(&mut Ui<'
 }
 
 const BADGE_SIZES: [f32; 3] = [16., 18., 22.];
+const RESIDENT_BLUE: Color = Color::hex(0x536d86);
+
+// The earth passes in front of the sun, as in the app icon.
+fn resident_sun(ui: &mut Ui<'_>, border: Color) {
+    ui.column()
+        .absolute()
+        .left(-3.)
+        .top(-2.)
+        .size(7., 7.)
+        .rounded(3.5)
+        .bg(white(1.))
+        .border(1., border)
+        .children(|_| {});
+}
+
+pub(super) fn resident_icon(ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    let side = theme.font_size + 2.;
+    ui.stack().size(side, side).children(|ui| {
+        ui.stack()
+            .absolute()
+            .left(3.)
+            .top(2.)
+            .right(0.)
+            .bottom(1.)
+            .children(|ui| {
+                resident_sun(ui, theme.border_strong);
+                ui.column()
+                    .fill()
+                    .rounded(side / 2.)
+                    .bg(RESIDENT_BLUE)
+                    .children(|_| {});
+            });
+    });
+}
 
 fn badge_index(number: usize) -> usize {
     match number {
@@ -756,21 +791,12 @@ pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super:
     let colored = embedded || remote || resident;
     ui.stack().size(side, side).mr(4.).children(|ui| {
         if resident {
-            // The earth passes in front of the sun, as in the app icon.
-            ui.column()
-                .absolute()
-                .left(-3.)
-                .top(-2.)
-                .size(7., 7.)
-                .rounded(3.5)
-                .bg(white(1.))
-                .border(1., t.line_strong)
-                .children(|_| {});
+            resident_sun(ui, t.line_strong);
         }
         let mut bg = if embedded || remote {
             Color::hex(0x326b72)
         } else if resident {
-            Color::hex(0x536d86)
+            RESIDENT_BLUE
         } else {
             t.text.alpha(0.08)
         };

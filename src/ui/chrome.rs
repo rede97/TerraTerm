@@ -24,7 +24,7 @@ use crate::{
     settings::Settings,
     workspace::StopTarget,
 };
-use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Place, Rect, Style, Ui};
+use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Key, Place, Rect, Response, Style, Ui};
 use groups::{DropTarget, Groups};
 use reconsole::{Activity, ActivityKind};
 use std::time::Duration;
@@ -54,7 +54,8 @@ pub(super) struct Chrome {
     departure: Option<(u32, POINT)>,
     button_press: Option<(Hit, Option<TabClick>)>,
     confirming: Option<usize>,
-    menu_target: Option<u32>,
+    // Pane identity and opening time. Each invocation gets fresh menu focus.
+    menu_target: Option<(u32, Duration)>,
     divider: Option<usize>,
     last_frame: Duration,
 }
@@ -130,6 +131,34 @@ fn choice_button(ui: &mut Ui<'_>, t: &Tokens, choice: TabClick, over: bool, gap:
                 p.icon(icon, Rect::new(0., 0., 11., 11.), ink);
             });
         });
+}
+
+// Keep CPUI's menu items for keyboard navigation, shortcuts and check marks.
+// An explicitly anchored overlay supplies its own row highlight.
+fn menu_row(ui: &mut Ui<'_>, draw: impl FnOnce(&mut Ui<'_>) -> Response) -> bool {
+    let theme = ui.theme();
+    let (item, row) = ui
+        .stack()
+        .w_fill()
+        .rounded(theme.radius_sm)
+        .hover(|s| s.bg(theme.muted))
+        .children_with_response(|ui| {
+            let item = draw(ui);
+            if item.focused() {
+                ui.column()
+                    .absolute()
+                    .inset(0.)
+                    .rounded(theme.radius_sm)
+                    .border(1., theme.ring)
+                    .children(|_| {});
+            }
+            item
+        });
+    item.clicked() || row.clicked()
+}
+
+fn menu_command(ui: &mut Ui<'_>, label: &str, icon: Icon) -> bool {
+    menu_row(ui, |ui| ui.menu_item(label).icon(icon).response())
 }
 
 impl Chrome {
@@ -281,7 +310,7 @@ impl Chrome {
             if surface.secondary_clicked() {
                 // The strip is one hit surface. Pin to the pane, not to the
                 // active tab or the index which may shift while the menu is open.
-                self.menu_target = Some(tabs[i].pane.id());
+                self.menu_target = Some((tabs[i].pane.id(), now));
                 return None;
             }
             if input.pressed && (surface.pressed() || surface.clicked()) {
@@ -421,79 +450,111 @@ impl Chrome {
         let mut chosen = None;
         let id = tab.pane.id();
         let name = &tab.mark.name;
-        if tab.kind().can_duplicate()
-            && ui
-                .menu_item(if tab.serial.is_some() {
-                    tr("Duplicate to another port…")
-                } else {
-                    tr("Duplicate tab")
-                })
-                .icon(Icon::Copy)
-                .clicked()
-        {
-            chosen = Some(Action::Duplicate(id));
+        if tab.kind().can_duplicate() {
+            let label = if tab.serial.is_some() {
+                tr("Duplicate to another port…")
+            } else {
+                tr("Duplicate tab")
+            };
+            if menu_command(ui, label, Icon::Copy) {
+                chosen = Some(Action::Duplicate(id));
+            }
         }
-        if ui
-            .menu_item(tr("Move to new window"))
-            .icon(Icon::FloatingWindow)
-            .clicked()
-        {
+        if menu_command(ui, tr("Move to new window"), Icon::FloatingWindow) {
             chosen = Some(Action::MoveToWindow(id));
         }
         ui.menu_separator();
-        if ui
-            .menu_item(Command::Details.label())
-            .icon(Icon::Info)
-            .clicked()
-        {
+        if menu_command(ui, Command::Details.label(), Icon::Info) {
             chosen = Command::Details.action(Some(tab), &[]);
         }
         if tab.shared() {
             if tab.kind() == Kind::Viewer
-                && ui
-                    .menu_item(tr("Connect when free"))
-                    .icon(Icon::Keyboard)
-                    .clicked()
+                && menu_command(ui, tr("Connect when free"), Icon::Keyboard)
             {
                 chosen = Some(Action::Claim(name.clone()));
             }
-            if ui
-                .menu_item(tr("Close connection"))
-                .icon(Icon::Unlink)
-                .clicked()
-            {
+            if menu_command(ui, tr("Close connection"), Icon::Unlink) {
                 chosen = Some(Action::Detach(name.clone()));
             }
             return chosen;
         }
         if tab.hosted() {
-            if ui
-                .menu_item(tr("Keep in background"))
-                .checked(tab.resident)
-                .clicked()
-            {
+            if menu_row(ui, |ui| {
+                ui.row().w_fill().pl(8.).gap(0.).children(|ui| {
+                    kit::resident_icon(ui);
+                    ui.menu_item(tr("Keep in background"))
+                        .checked(tab.resident)
+                        .response()
+                })
+            }) {
                 chosen = Some(Action::ToggleResident(index));
             }
-            let mut detach = ui.menu_item(tr("Detach")).icon(Icon::Unlink);
-            if let Some(key) = keys.get(Command::Detach) {
-                detach = detach.shortcut(key);
-            }
-            if detach.clicked() {
+            if menu_row(ui, |ui| {
+                let mut detach = ui.menu_item(tr("Detach")).icon(Icon::Unlink);
+                if let Some(key) = keys.get(Command::Detach) {
+                    detach = detach.shortcut(key);
+                }
+                detach.response()
+            }) {
                 chosen = Some(Action::Detach(name.clone()));
             }
         }
         ui.menu_separator();
-        if ui
-            .menu_item(if tab.embedded() {
-                tr("Disconnect…")
-            } else {
-                tr("Abort…")
-            })
-            .icon(Icon::Stop)
-            .danger()
-            .clicked()
-        {
+        let label = if tab.embedded() {
+            tr("Disconnect…")
+        } else {
+            tr("Abort…")
+        };
+        if menu_row(ui, |ui| {
+            ui.menu_item(label).icon(Icon::Stop).danger().response()
+        }) {
             chosen = Command::CloseTab.action(Some(tab), &[]);
+        }
+        chosen
+    }
+
+    fn menu_anchor(&self, strip: Rect, index: usize) -> Option<Rect> {
+        let (left, width) = self.strip.rect(index);
+        let visible = Rect::new(strip.x + left, strip.y, width, strip.h).intersect(strip);
+        (visible.w > 0.).then_some(visible)
+    }
+
+    fn show_tab_menu(
+        &mut self,
+        ui: &mut Ui<'_>,
+        strip: Rect,
+        tabs: &[Tab],
+        keys: &Keymap,
+    ) -> Option<Action> {
+        let target = self.menu_target.take()?;
+        let (index, tab) = tabs
+            .iter()
+            .enumerate()
+            .find(|(_, tab)| tab.pane.id() == target.0)?;
+        let anchor = self.menu_anchor(strip, index)?;
+        if ui.take_key(Key::Escape) {
+            return None;
+        }
+
+        let theme = ui.theme();
+        let (chosen, panel) = ui
+            .overlay(Place::Below(anchor))
+            .min_w(192.)
+            .p(4.)
+            .gap(0.)
+            .bg(theme.surface)
+            .border(1., theme.border)
+            .rounded(theme.radius)
+            .shadow(16., 4., theme.shadow)
+            .children_with_response(|ui| ui.key(target, |ui| Self::tab_menu(ui, tab, index, keys)));
+        let outside = ui.input().pressed
+            && ui
+                .pointer()
+                .is_some_and(|(x, y)| !panel.rect().contains(x, y));
+        if chosen.is_none() && !outside {
+            self.menu_target = Some(target);
+        } else {
+            ui.request_repaint();
         }
         chosen
     }
@@ -539,24 +600,16 @@ impl Chrome {
                 let surface = ui.canvas(width, BAR_H).track_pointer().paint(|_| {});
                 ui.grab(&surface);
                 self.strip_left = surface.rect().x;
+                if !enabled || ui.input().secondary {
+                    self.menu_target = None;
+                }
                 if enabled {
                     action = self.input(ui, &surface, tabs, active, settings);
-                    let menu = ui.context_menu(&surface).children(|ui| {
-                        let id = self.menu_target?;
-                        let (index, tab) =
-                            tabs.iter().enumerate().find(|(_, t)| t.pane.id() == id)?;
-                        Self::tab_menu(ui, tab, index, &settings.keybindings)
-                    });
-                    match menu {
-                        Some(Some(choice)) => {
-                            action = Some(choice);
-                            self.menu_target = None;
-                        }
-                        None => self.menu_target = None,
-                        Some(None) => {}
+                    if let Some(choice) =
+                        self.show_tab_menu(ui, surface.rect(), tabs, &settings.keybindings)
+                    {
+                        action = Some(choice);
                     }
-                } else {
-                    self.menu_target = None;
                 }
                 let moving = self.strip.dragging();
                 let hover = ui
@@ -564,6 +617,7 @@ impl Chrome {
                     .filter(|_| enabled && surface.hovered() && !moving)
                     .and_then(|(x, y)| self.hit((x - surface.rect().x, y - surface.rect().y)));
                 let preview = hover
+                    .filter(|_| !self.menu_open())
                     .and_then(|hit| self.preview(ui, &surface, tabs, &settings.keybindings, hit));
                 let abort_held = enabled
                     && !self.captured()
@@ -1265,6 +1319,29 @@ fn window_controls(ui: &mut Ui<'_>, t: &Tokens) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_follows_the_clicked_tab_through_scrolling_and_clipping() {
+        let mut chrome = Chrome::default();
+        chrome
+            .strip
+            .layout([180.; 4].into_iter(), 4., 460., 36., Some(0));
+        let strip = Rect::new(30., 0., chrome.strip.width(), BAR_H);
+        assert_eq!(
+            chrome.menu_anchor(strip, 1),
+            Some(Rect::new(214., 0., 180., BAR_H))
+        );
+        chrome.strip.wheel(208.);
+        assert_eq!(chrome.menu_anchor(strip, 0), None);
+        assert_eq!(
+            chrome.menu_anchor(strip, 1),
+            Some(Rect::new(30., 0., 156., BAR_H))
+        );
+        assert_eq!(
+            chrome.menu_anchor(strip, 2),
+            Some(Rect::new(190., 0., 180., BAR_H))
+        );
+    }
 
     #[test]
     fn persistent_close_detaches_unless_abort_is_explicit() {

@@ -628,7 +628,6 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Restore default" => "恢复默认",
         "Interface language" => "界面语言",
         "The language of the interface and of these settings." => "界面与设置使用的语言。",
-        "Follow the system" => "跟随系统",
 
         "Reconnect tabs on startup" => "启动时自动重连标签",
         "Inline tab confirmation" => "便捷标签确认",
