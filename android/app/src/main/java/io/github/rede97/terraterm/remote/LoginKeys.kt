@@ -17,6 +17,7 @@ import java.security.spec.ECGenParameterSpec
 internal object LoginKeys {
     private const val STORE = "AndroidKeyStore"
     private const val DEVICE_ALIAS = "terraterm.ssh.device"
+    private const val SECOND_SLOT = "terraterm.ssh.device.2"
 
     private fun alias(host: Host): String {
         val target = listOf(host.id, host.address, host.port, host.user, host.service, host.program,
@@ -44,29 +45,47 @@ internal object LoginKeys {
         return this
     }
 
-    fun devicePublicKey(create: Boolean = false): SshPublicKey? = access {
-        getCertificate(DEVICE_ALIAS)?.let { return@access SshPublicKey(it.publicKey.p256()) }
-        // Generating under an existing alias would replace its private key, even if its certificate is unreadable.
-        if (containsAlias(DEVICE_ALIAS)) throw RemoteError(Failure.LocalKey)
-        if (!create) return@access null
+    private fun KeyStore.identityAt(name: String): SshIdentity {
+        val entry = getEntry(name, null) as? KeyStore.PrivateKeyEntry ?: throw RemoteError(Failure.LocalKey)
+        return SshIdentity(entry.certificate.publicKey.p256(), entry.privateKey)
+    }
 
+    private fun KeyStore.deviceAlias() = when {
+        containsAlias(DEVICE_ALIAS) -> DEVICE_ALIAS
+        containsAlias(SECOND_SLOT) -> SECOND_SLOT
+        else -> null
+    }
+
+    private fun KeyStore.publicKeyAt(name: String): SshPublicKey {
+        val certificate = getCertificate(name) ?: throw RemoteError(Failure.LocalKey)
+        return SshPublicKey(certificate.publicKey.p256())
+    }
+
+    // First launch prepares the key. Display and installation need only its certificate.
+    fun devicePublicKey(replace: Boolean = false): SshPublicKey = access {
+        val current = deviceAlias()
+        if (!replace && current != null) return@access publicKeyAt(current)
+
+        // Verify the new certificate before removing the old key on explicit rotation.
+        val next = if (current == DEVICE_ALIAS) SECOND_SLOT else DEVICE_ALIAS
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, STORE)
-        generator.initialize(KeyGenParameterSpec.Builder(DEVICE_ALIAS, KeyProperties.PURPOSE_SIGN)
+        generator.initialize(KeyGenParameterSpec.Builder(next, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256).build())
-        SshPublicKey(generator.generateKeyPair().public.p256())
+        generator.generateKeyPair()
+        val key = publicKeyAt(next)
+        if (current != null) deleteEntry(current)
+        key
     }
 
-    private fun identity(alias: String): SshIdentity = access {
-        val entry = getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: throw RemoteError(Failure.LocalKey)
-        SshIdentity(entry.certificate.publicKey.p256(), entry.privateKey)
+    // A login can use the opaque handle, never generate a replacement as a side effect.
+    fun deviceIdentity(): SshIdentity = access {
+        identityAt(deviceAlias() ?: throw RemoteError(Failure.LocalKey))
     }
-
-    fun deviceIdentity(): SshIdentity = identity(DEVICE_ALIAS)
 
     fun identity(host: Host): SshIdentity {
         if (!host.keyInstalled || host.keyFingerprint == null || host.pin == null) throw RemoteError(Failure.LocalKey)
-        val identity = identity(alias(host))
+        val identity = access { identityAt(alias(host)) }
         if (host.keyFingerprint != identity.sshKey.fingerprint) throw RemoteError(Failure.LocalKey)
         return identity
     }

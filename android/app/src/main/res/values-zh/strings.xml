@@ -4,11 +4,15 @@
     <string name="settings">设置</string>
     <string name="back">返回</string>
     <string name="save">保存</string>
+    <string name="clear_field">清空%1$s</string>
     <string name="edit">编辑</string>
     <string name="cancel">取消</string>
     <string name="remove">移除</string>
 
-    <string name="introduction">会话留在电脑上运行。先添加电脑的 SSH 地址。</string>
+    <string name="remote">远程主机</string>
+    <string name="my_sessions">我的会话</string>
+    <string name="held_sessions">持有会话</string>
+    <string name="no_held_sessions">本机暂未接入会话</string>
     <string name="prepare">在电脑上准备</string>
     <string name="prepare_service">安装 ReConsole</string>
     <string name="prepare_service_body">在 Windows 或 Linux 上安装支持 SSH 直接登录的版本。仍需配对的 v0.2.0 发布版不兼容。</string>
@@ -16,10 +20,7 @@
     <string name="prepare_ssh_body">确认可用拥有这些会话的账户登录这台电脑。</string>
     <string name="prepare_path">检查 ReConsole 路径</string>
     <string name="prepare_path_body">若 SSH 找不到 reconsole，在主机配置里填写远端绝对路径。</string>
-    <string name="sessions">会话</string>
-    <string name="history">启动历史</string>
     <string name="disconnected">未连接</string>
-    <string name="saved_summary">已保存 %1$d 台主机 · 尚未同步</string>
 
     <string name="add_host">添加主机</string>
     <string name="edit_host">编辑主机</string>
@@ -38,17 +39,20 @@
     <string name="duplicate_host">这台主机的相同账户和服务实例已保存。</string>
 
     <string name="no_terminal">尚未打开终端</string>
-    <string name="select_session">在概览连接主机，选择已有会话或新建终端。</string>
+    <string name="select_session">在「远程主机」连接电脑，接入已有会话或新建终端。</string>
     <string name="go_dashboard">前往概览</string>
-    <string name="device">客户端身份</string>
+    <string name="device">本机身份</string>
     <string name="device_name">本机名称</string>
     <string name="restore_default">恢复默认</string>
     <string name="invalid_name">限 1–64 位英文字母、数字、短横线或下划线。</string>
-    <string name="name_help">新建连接会向主机上报本机名称、TerraTerm 和 Android。名称用于识别客户端，不授予访问权限。</string>
-    <string name="hosts">SSH 主机与指纹</string>
-    <string name="hosts_summary">管理本机保存的地址与服务实例</string>
+    <string name="name_help">新建连接时用这个名称标识本机。改名不会改变 SSH 密钥。</string>
+    <string name="settings_connections">连接</string>
+    <string name="hosts">远程主机</string>
+    <plurals name="hosts_count">
+        <item quantity="other">%1$d 台</item>
+    </plurals>
+    <string name="settings_preferences">偏好设置</string>
     <string name="keyboard">终端与键盘</string>
-    <string name="keyboard_summary">配色方案、字号与辅助按键</string>
     <string name="color_scheme">配色方案</string>
     <string name="follow_appearance">跟随应用外观</string>
     <string name="follow_scheme_help">浅色使用 One Half Light，深色使用 Cursor Dark。选择固定方案只改变终端配色。</string>
@@ -69,6 +73,7 @@
     <string name="follow_system">跟随系统</string>
     <string name="light">浅色</string>
     <string name="dark">深色</string>
-    <string name="about">关于与开源许可</string>
+    <string name="about">关于 TerraTerm</string>
+    <string name="licenses">开源许可</string>
     <string name="credits">界面设计参考 Jiumi（© 2026 ybblab，Apache 2.0），基于 AndroidX 和 Kotlin 构建。</string>
 </resources>

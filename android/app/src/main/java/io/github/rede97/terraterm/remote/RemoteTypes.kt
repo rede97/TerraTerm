@@ -7,7 +7,7 @@ import java.io.InputStream
 import java.io.OutputStream
 
 internal enum class Failure {
-    Network, Login, BadPrivateKey, Bridge, Protocol, Service, LocalKey, Timeout,
+    Network, Login, Bridge, Protocol, Service, LocalKey, Timeout,
 }
 
 internal class RemoteError(val failure: Failure) : IOException()
@@ -46,5 +46,3 @@ internal data class RemoteSession(
             launchDirectory = directory == null && launch?.directory != null)
     }
 }
-
-internal data class Recent(val cwd: String, val command: List<String>)

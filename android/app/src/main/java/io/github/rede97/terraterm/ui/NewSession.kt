@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,8 +39,8 @@ internal fun NewSession(client: Connection, showTerminal: () -> Unit) {
         open = true
     }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Glyph.Add, null, Modifier.size(18.dp), Blue)
-            Text(stringResource(R.string.new_session), color = Blue)
+            Icon(Glyph.Add, null, Modifier.size(18.dp))
+            Text(stringResource(R.string.new_session))
         }
     }
     if (!open || client.stage != Stage.Online) return
@@ -59,14 +58,14 @@ internal fun NewSession(client: Connection, showTerminal: () -> Unit) {
         text = {
             when {
                 error != null -> FailureText(error)
-                catalog == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = Blue)
+                catalog == null -> StatusProgress()
                 catalog.profiles.isEmpty() -> Hint(stringResource(R.string.no_profiles))
                 else -> {
                     var cwd by rememberSaveable(catalog.home) { mutableStateOf(catalog.home) }
                     val directory = cwd.ifEmpty { catalog.home }
                     val valid = ReConsoleJson.validPath(directory) && directory.startsWith('/') == catalog.home.startsWith('/')
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Field(R.string.remote_directory, cwd, { cwd = it },
+                        Field(Glyph.Folder, R.string.remote_directory, cwd, { cwd = it },
                             error = if (valid) null else R.string.absolute_directory, keyboard = KeyboardType.Text, last = true)
                         LazyColumn(Modifier.heightIn(max = 384.dp)) {
                             items(catalog.profiles) { profile ->

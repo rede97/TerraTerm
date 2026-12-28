@@ -92,6 +92,7 @@ private val SegmentThumb = RoundedCornerShape(8.dp)
 @Composable
 internal fun SlidingBar(
     labels: List<String>, selected: Int, select: (Int) -> Unit, modifier: Modifier = Modifier,
+    icon: ((Int) -> ImageVector)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
@@ -116,10 +117,12 @@ internal fun SlidingBar(
                 val active = index == selected
                 val ink by animateColorAsState(if (active) colors.onSurface else colors.onSurfaceVariant,
                     label = "segmentLabel")
-                Box(Modifier.weight(1f).fillMaxHeight().selectable(
+                Row(Modifier.weight(1f).fillMaxHeight().selectable(
                     selected = active, role = Role.Tab, interactionSource = null, indication = null,
                     onClick = { select(index) },
-                ).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                ).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                    if (icon != null) Icon(icon(index), null, Modifier.size(16.dp), ink)
                     Text(label, style = MaterialTheme.typography.bodySmall, color = ink,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)

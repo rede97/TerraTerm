@@ -124,17 +124,6 @@ class ReConsoleTest {
         }
     }
 
-    @Test fun historyPreservesArgumentBoundariesButNotDisplayControls() {
-        val channel = Channel("""{"ok":[{"id":"A_b-2","cwd":"/a\u001bdir","command":["tool","a b","","x\u202ey"]}]}""")
-        assertEquals(listOf(Recent("/a dir", listOf("tool", "a b", "", "x y"))), service.history(channel))
-        assertEquals(setOf("op", "client"), channel.request("recent.list").keySet())
-        for (command in listOf("[12]", "[]", "[\"\"]", "[\"ok\",null]")) {
-            fails(Failure.Protocol) {
-                service.history(Channel("""{"ok":[{"id":"a","cwd":"/","command":$command}]}"""))
-            }
-        }
-    }
-
     @Test fun watchPublishesOnlySnapshotsAndReplacesWholeRows() {
         val channel = Channel(ack, "",
             """{"event":"initial","sessions":[{"name":"old","status":"unavailable"},

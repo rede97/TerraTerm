@@ -13,7 +13,6 @@ import java.io.InputStreamReader
 /** Parse complete frames, never a Reader backed directly by the SSH stream. */
 internal object ReConsoleJson {
     private const val MAX_SESSIONS = 4096
-    private const val MAX_RECENT = 100
     private const val MAX_PROFILES = 4096
     private const val MAX_CATALOG_ARGS = 128 * 1024
     private const val MAX_ARGS = 4096
@@ -118,27 +117,6 @@ internal object ReConsoleJson {
 
     fun acknowledge(bytes: ByteArray): Unit = reply(bytes) {
         if (!nextBoolean()) invalid()
-    }
-
-    fun history(bytes: ByteArray): List<Recent> = reply(bytes) {
-        val ids = HashSet<String>()
-        array(MAX_RECENT) {
-            var id: String? = null
-            var cwd: String? = null
-            var command: List<String>? = null
-            fields {
-                when (it) {
-                    "id" -> id = identifier()
-                    "cwd" -> cwd = text().display(1024)
-                    "command" -> command = array(MAX_ARGS) { text().display(1024) }
-                    else -> skipValue()
-                }
-            }
-            if (!ids.add(id ?: invalid())) invalid()
-            val directory = cwd?.takeUnless { it.isBlank() } ?: invalid()
-            val argv = command?.takeUnless { it.firstOrNull().isNullOrBlank() } ?: invalid()
-            Recent(directory, argv)
-        }
     }
 
     // These strings are sent back verbatim. Reject unsafe values instead of applying display().

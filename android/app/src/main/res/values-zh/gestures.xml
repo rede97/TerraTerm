@@ -1,0 +1,11 @@
+<resources>
+    <string name="mouse_gestures">鼠标与手势</string>
+    <string name="mouse_reporting">向远端程序发送点击和滚动</string>
+    <string name="mouse_reporting_help">关闭后，点按和滚动仅在本机生效，不影响键盘输入。</string>
+    <string name="gesture_plain">普通终端</string>
+    <string name="gesture_plain_help">点按唤起键盘，单指上下滑动按字符行滚动。</string>
+    <string name="gesture_tracking">鼠标跟踪</string>
+    <string name="gesture_tracking_help">程序启用鼠标跟踪时，点按相当于鼠标点击，滑动相当于转动滚轮。</string>
+    <string name="gesture_history">本地历史</string>
+    <string name="gesture_history_help">在非全屏模式下，双指滑动或使用 Shift + 滚轮可查看本地历史。</string>
+</resources>

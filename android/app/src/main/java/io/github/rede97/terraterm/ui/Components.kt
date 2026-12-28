@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.HostPlatform
@@ -48,16 +51,22 @@ import io.github.rede97.terraterm.remote.SessionLabel
 
 internal val GroupShape = RoundedCornerShape(16.dp)
 internal val ControlShape = RoundedCornerShape(10.dp)
+internal val PageTitleHeight = 52.dp
+internal val PageTopGap = 8.dp
+internal val PagePadding = PaddingValues(start = 16.dp, top = PageTopGap, end = 16.dp, bottom = 16.dp)
 
 @Composable
-internal fun Header(title: String, back: (() -> Unit)? = null, action: @Composable () -> Unit = {}) {
+internal fun Header(
+    title: String, back: (() -> Unit)? = null, icon: ImageVector? = null, action: @Composable () -> Unit = {},
+) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (back == null) 20.dp else 4.dp, end = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = PageTitleHeight).padding(start = if (back == null) 20.dp else 4.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (back != null) IconButton(onClick = back) {
             Icon(Glyph.Back, stringResource(R.string.back), Modifier.size(21.dp))
         }
+        if (icon != null) Icon(icon, null, Modifier.padding(end = 8.dp).size(21.dp))
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         action()
@@ -65,9 +74,9 @@ internal fun Header(title: String, back: (() -> Unit)? = null, action: @Composab
 }
 
 @Composable
-internal fun Groups(content: @Composable ColumnScope.() -> Unit) {
+internal fun Groups(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(PagePadding),
         verticalArrangement = Arrangement.spacedBy(16.dp), content = content,
     )
 }
@@ -80,8 +89,28 @@ internal fun Group(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun Divider() {
-    HorizontalDivider(Modifier.padding(start = 60.dp, end = 16.dp), thickness = 0.5.dp)
+internal fun LabeledGroup(label: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Hint(label)
+        Group(content)
+    }
+}
+
+@Composable
+internal fun ValueItem(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)? = null) {
+    Item(icon, title, onClick = onClick) {
+        Row(Modifier.widthIn(max = 144.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+                color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onClick != null) Icon(Glyph.Next, null, Modifier.size(16.dp), muted)
+        }
+    }
+}
+@Composable
+internal fun Divider(start: Dp = 60.dp) {
+    HorizontalDivider(Modifier.padding(start = start, end = 16.dp), thickness = 0.5.dp)
 }
 
 private val symbolFont = FontFamily(Font(R.font.nerd_symbols_mono))
@@ -220,6 +249,12 @@ internal fun ItemRow(
 internal fun Hint(text: String) {
     Text(text, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+internal fun StatusProgress(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    LinearProgressIndicator(modifier.fillMaxWidth(), color = colors.secondary, trackColor = colors.secondaryContainer)
 }
 
 @Composable

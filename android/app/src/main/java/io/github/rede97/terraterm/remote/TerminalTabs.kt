@@ -2,6 +2,7 @@
 package io.github.rede97.terraterm.remote
 
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,8 @@ import java.io.IOException
 
 internal class TerminalTabs(private val scope: CoroutineScope) {
     val tabs = mutableStateListOf<ShellTab>()
+    // A remote watch row marked "attached" can belong to another client.
+    val held by derivedStateOf { tabs.filter { it.state == ShellState.Attached } }
     var current by mutableStateOf<ShellTab?>(null)
         private set
 

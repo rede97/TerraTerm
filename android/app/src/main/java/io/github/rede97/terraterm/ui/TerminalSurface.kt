@@ -44,6 +44,7 @@ internal class TerminalSurface(context: Context) : View(context) {
     private var rows = 0
     private var topRow = 0
     private lateinit var pointer: TerminalPointer
+    private var mouseReporting = false
     private lateinit var directInput: () -> Boolean
     private val ime = context.getSystemService(InputMethodManager::class.java)!!
     private var wantsIme = false
@@ -72,6 +73,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         paste: (String) -> Unit,
         localEditor: (() -> Unit)?,
         directInput: () -> Boolean,
+        mouseReporting: Boolean,
     ) {
         val changed = !this::emulator.isInitialized || this.emulator !== emulator
         val fontChanged = !::renderer.isInitialized || preedit.typeface != typeface || preedit.textSize != textSizePx.toFloat()
@@ -80,6 +82,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         val inputChanged = changed || isEnabled != direct || isClickable != enabled
         this.localEditor = localEditor
         this.directInput = directInput
+        this.mouseReporting = mouseReporting
         if (inputChanged) stopEditing()
         this.emulator = emulator
         this.resize = resize
@@ -112,7 +115,8 @@ internal class TerminalSurface(context: Context) : View(context) {
         if (changed || fontChanged) {
             pointer = TerminalPointer(
                 emulator, renderer.fontWidth, renderer.fontLineSpacing, ViewConfiguration.get(context).scaledTouchSlop,
-                canReport = { interactive && topRow == 0 }, scrollTranscript = ::scrollTranscript, send = { this.send(it) },
+                canReport = { this.mouseReporting && interactive && topRow == 0 },
+                scrollTranscript = ::scrollTranscript, send = { this.send(it) },
             )
             columns = 0
             updateGrid()

@@ -39,11 +39,27 @@ class HostTest {
         }
     }
 
-    @Test fun previouslyInstalledKeysKeepTheirIdentityWithoutChangingFileLogins() {
+    @Test fun renamingAnExistingPasswordHostKeepsItsLoginAndTrust() {
+        val existing = lab.copy(authentication = Authentication.restore(null, "Password", installed = false),
+            pin = "server")
+        val renamed = existing.copy(alias = "Work").edited(existing)
+        assertEquals(Authentication.Password, renamed.authentication)
+        assertEquals("server", renamed.pin)
+        assertNull(renamed.keyFingerprint)
+    }
+    @Test fun retiredFileLoginsPromptWithoutOfferingAnyKeystoreIdentity() {
+        for (installed in listOf(false, true)) {
+            val explicitFile = Authentication.restore("PrivateKey", "Password", installed)
+            assertEquals(Authentication.Password, explicitFile)
+            assertFalse(explicitFile.storedKey)
+        }
+        assertEquals(Authentication.Password, Authentication.restore(null, "PrivateKey", installed = false))
+    }
+
+    @Test fun previouslyInstalledKeysKeepTheirOwnKeystoreIdentity() {
         val legacy = Authentication.restore(null, "PrivateKey", installed = true)
         assertEquals(Authentication.HostKey, legacy)
-        assertEquals(Authentication.PrivateKey, Authentication.restore(null, "PrivateKey", installed = false))
-        assertEquals(Authentication.PrivateKey, Authentication.restore("PrivateKey", "PrivateKey", installed = true))
+        assertEquals(Authentication.HostKey, Authentication.restore("HostKey", "PrivateKey", installed = true))
         assertEquals(Authentication.DeviceKey, Authentication.restore("DeviceKey", "Password", installed = true))
         val host = lab.copy(authentication = legacy, pin = "SSH", keyFingerprint = "dedicated", keyInstalled = true)
         assertEquals(Authentication.Password, host.withoutHostKey().authentication)

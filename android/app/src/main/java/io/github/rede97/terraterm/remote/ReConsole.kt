@@ -9,6 +9,10 @@ import java.io.DataOutputStream
 
 /** One request per non-PTY exec channel. SSH authenticates the account, not this label. */
 internal class ReConsole(name: String) {
+    companion object {
+        const val PROTOCOL = "ReConsole v1"
+    }
+
     private val client = JsonObject().apply {
         require(validDeviceName(name))
         addProperty("name", name)
@@ -29,8 +33,6 @@ internal class ReConsole(name: String) {
         out.flush()
         return DataInputStream(bridge.input)
     }
-
-    fun history(bridge: Bridge): List<Recent> = ReConsoleJson.history(request(bridge, "recent.list").frame())
 
     fun installKey(bridge: Bridge, key: SshPublicKey): Boolean {
         val reply = request(bridge, "ssh.install_key") { addProperty("public_key", key.line) }.frame(64 * 1024)

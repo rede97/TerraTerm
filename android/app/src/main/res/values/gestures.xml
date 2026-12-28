@@ -1,0 +1,11 @@
+<resources>
+    <string name="mouse_gestures">Mouse and gestures</string>
+    <string name="mouse_reporting">Send taps and scrolling to remote apps</string>
+    <string name="mouse_reporting_help">Turn this off to keep taps and scrolling on this device. Keyboard input is unaffected.</string>
+    <string name="gesture_plain">Plain terminal</string>
+    <string name="gesture_plain_help">Tap to open the keyboard. Swipe to scroll one row at a time.</string>
+    <string name="gesture_tracking">Mouse tracking</string>
+    <string name="gesture_tracking_help">Apps can receive taps as clicks and swipes as mouse wheel events.</string>
+    <string name="gesture_history">Local history</string>
+    <string name="gesture_history_help">Outside full-screen apps, swipe with two fingers or use Shift + scroll wheel.</string>
+</resources>

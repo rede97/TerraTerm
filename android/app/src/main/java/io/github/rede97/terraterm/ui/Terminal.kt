@@ -44,7 +44,7 @@ internal fun EmptyTerminal(schemeName: String, dashboard: () -> Unit) {
     val colors = terminalPalette(schemeName)
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.terminal))
-        Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 6.dp)
+        Box(Modifier.fillMaxSize().padding(PagePadding)
             .background(colors.background, GroupShape).padding(20.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -108,7 +108,23 @@ private fun TerminalPreview(settings: LocalSettings, colors: TerminalPalette) {
 }
 
 @Composable
-internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Unit) {
+private fun TerminalSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(checked, role = Role.Switch, onValueChange = onChange)
+        .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        val colors = MaterialTheme.colorScheme
+        Switch(checked, onCheckedChange = null, colors = SwitchDefaults.colors(
+            checkedTrackColor = colors.onSurface, checkedThumbColor = colors.surface,
+            uncheckedTrackColor = colors.onSurface.copy(alpha = 0.18f), uncheckedThumbColor = colors.surface,
+            uncheckedBorderColor = Color.Transparent,
+        ))
+    }
+}
+
+@Composable
+internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Unit, gestures: () -> Unit) {
     val sizes = remember { listOf(10, 12, 14, 16, 18) }
     val colors = terminalPalette(settings.colorScheme)
     val scheme = if (settings.colorScheme.isEmpty()) stringResource(R.string.follow_appearance) + " · " + colors.name
@@ -122,19 +138,32 @@ internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Un
             SlidingBar(remember { sizes.map { it.toString() } }, sizes.indexOf(settings.fontSize),
                 { settings.changeFontSize(sizes[it]) }, Modifier.padding(horizontal = 16.dp))
             Divider()
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(settings.extraKeys, role = Role.Switch, onValueChange = settings::showExtraKeys)
-                .padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.extra_keys), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(settings.extraKeys, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = Blue,
-                    checkedThumbColor = Color.White, uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant))
-            }
+            TerminalSwitch(stringResource(R.string.extra_keys), settings.extraKeys, settings::showExtraKeys)
             if (settings.extraKeys) {
                 val heights = remember { listOf(72, 88, 104) }
                 Item(Glyph.Keyboard, stringResource(R.string.key_panel_height))
                 SlidingBar(remember { heights.map { "$it dp" } }, heights.indexOf(settings.keyPanelHeight),
                     { settings.changeKeyPanelHeight(heights[it]) }, Modifier.padding(horizontal = 16.dp))
             }
+            Divider()
+            Item(Glyph.Mouse, stringResource(R.string.mouse_gestures), onClick = gestures)
+        }
+    }
+}
+
+@Composable
+internal fun GesturePreferences(settings: LocalSettings) {
+    Groups {
+        Group {
+            TerminalSwitch(stringResource(R.string.mouse_reporting), settings.mouseReporting, settings::changeMouseReporting)
+        }
+        Hint(stringResource(R.string.mouse_reporting_help))
+        Group {
+            Item(Glyph.Terminal, stringResource(R.string.gesture_plain), stringResource(R.string.gesture_plain_help))
+            Divider()
+            Item(Glyph.Mouse, stringResource(R.string.gesture_tracking), stringResource(R.string.gesture_tracking_help))
+            Divider()
+            Item(Glyph.Phone, stringResource(R.string.gesture_history), stringResource(R.string.gesture_history_help))
         }
     }
 }

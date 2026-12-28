@@ -5,11 +5,15 @@
     <string name="settings">Settings</string>
     <string name="back">Back</string>
     <string name="save">Save</string>
+    <string name="clear_field">Clear %1$s</string>
     <string name="edit">Edit</string>
     <string name="cancel">Cancel</string>
     <string name="remove">Remove</string>
 
-    <string name="introduction">Keep your sessions on your computer. Add its SSH address to get started.</string>
+    <string name="remote">Remote</string>
+    <string name="my_sessions">My sessions</string>
+    <string name="held_sessions">Sessions held</string>
+    <string name="no_held_sessions">No active sessions on this device</string>
     <string name="prepare">Prepare your computer</string>
     <string name="prepare_service">Install ReConsole</string>
     <string name="prepare_service_body">Install a Windows or Linux build with direct SSH login. The v0.2.0 release still requires pairing and is not compatible.</string>
@@ -17,10 +21,7 @@
     <string name="prepare_ssh_body">Sign in to the computer with the account that owns your sessions.</string>
     <string name="prepare_path">Check the ReConsole path</string>
     <string name="prepare_path_body">If SSH cannot find reconsole, set the absolute path in the host profile.</string>
-    <string name="sessions">Sessions</string>
-    <string name="history">Launch history</string>
     <string name="disconnected">Not connected</string>
-    <string name="saved_summary">Saved hosts: %1$d · No data synced</string>
 
     <string name="add_host">Add host</string>
     <string name="edit_host">Edit host</string>
@@ -39,17 +40,21 @@
     <string name="duplicate_host">This account and service are already saved for this host.</string>
 
     <string name="no_terminal">No open terminal</string>
-    <string name="select_session">Open a session or start a shell from a connected host on Dashboard.</string>
+    <string name="select_session">Under Remote, connect to a host and open a session or start a shell.</string>
     <string name="go_dashboard">Go to Dashboard</string>
-    <string name="device">Client identity</string>
+    <string name="device">Device identity</string>
     <string name="device_name">Device name</string>
     <string name="restore_default">Restore default</string>
     <string name="invalid_name">Use 1–64 ASCII letters, numbers, - or _.</string>
-    <string name="name_help">New SSH connections report this name, TerraTerm and Android. The name identifies the client; it does not grant access.</string>
-    <string name="hosts">SSH hosts and fingerprints</string>
-    <string name="hosts_summary">Manage saved addresses and services</string>
+    <string name="name_help">New connections use this name to identify this device. Renaming it does not change its SSH key.</string>
+    <string name="settings_connections">Connections</string>
+    <string name="hosts">Remote hosts</string>
+    <plurals name="hosts_count">
+        <item quantity="one">%1$d host</item>
+        <item quantity="other">%1$d hosts</item>
+    </plurals>
+    <string name="settings_preferences">Preferences</string>
     <string name="keyboard">Terminal and keyboard</string>
-    <string name="keyboard_summary">Color scheme, font size and extra keys</string>
     <string name="color_scheme">Color scheme</string>
     <string name="follow_appearance">Follow app appearance</string>
     <string name="follow_scheme_help">One Half Light in light mode, Cursor Dark in dark mode. A fixed scheme only changes the terminal.</string>
@@ -71,7 +76,8 @@
     <string name="follow_system">System default</string>
     <string name="light">Light</string>
     <string name="dark">Dark</string>
-    <string name="about">About and open source licenses</string>
+    <string name="about">About TerraTerm</string>
+    <string name="licenses">Open source licenses</string>
     <string name="gpl" translatable="false">GPL-3.0-or-later</string>
     <string name="apache" translatable="false">Apache License 2.0</string>
     <string name="credits">Interface inspired by Jiumi (© 2026 ybblab, Apache 2.0). Built with AndroidX and Kotlin.</string>

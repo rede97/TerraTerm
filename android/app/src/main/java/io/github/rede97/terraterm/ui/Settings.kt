@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -19,58 +22,55 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
 import io.github.rede97.terraterm.Appearance
 import io.github.rede97.terraterm.BuildConfig
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
-import io.github.rede97.terraterm.validDeviceName
+import io.github.rede97.terraterm.remote.Connections
 
 internal enum class Section(val title: Int, val parent: Section? = null) {
-    Device(R.string.device), DeviceKey(R.string.device_keys_title), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
+    Device(R.string.device), Hosts(R.string.hosts), Keyboard(R.string.keyboard),
     Appearance(R.string.appearance), About(R.string.about),
-    Schemes(R.string.color_scheme, Keyboard),
+    Schemes(R.string.color_scheme, Keyboard), Gestures(R.string.mouse_gestures, Keyboard),
     Gpl(R.string.gpl, About), Apache(R.string.apache, About), Ssh(R.string.ssh_licenses, About),
     Fonts(R.string.font_licenses, About), TTerm(R.string.tterm, About),
 }
 
 @Composable
-internal fun Settings(settings: LocalSettings, open: (Section) -> Unit) {
+internal fun Settings(connections: Connections, open: (Section) -> Unit) {
+    val settings = connections.settings
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.settings))
         Groups {
-            Group {
-                Item(Glyph.Phone, stringResource(R.string.device), settings.deviceName, { open(Section.Device) })
+            IdentityCard(connections) { open(Section.Device) }
+            LabeledGroup(stringResource(R.string.settings_connections)) {
+                val count = settings.hosts.size
+                ValueItem(Glyph.Computer, stringResource(R.string.hosts),
+                    pluralStringResource(R.plurals.hosts_count, count, count)) { open(Section.Hosts) }
+            }
+            LabeledGroup(stringResource(R.string.settings_preferences)) {
+                ValueItem(Glyph.Terminal, stringResource(R.string.keyboard),
+                    terminalPalette(settings.colorScheme).name) { open(Section.Keyboard) }
                 Divider()
-                Item(Glyph.Key, stringResource(R.string.device_keys_title), stringResource(R.string.device_keys_summary),
-                    { open(Section.DeviceKey) })
-                Divider()
-                Item(Glyph.Computer, stringResource(R.string.hosts), stringResource(R.string.hosts_summary), { open(Section.Hosts) })
+                ValueItem(Glyph.Theme, stringResource(R.string.appearance),
+                    themeLabels()[settings.appearance.ordinal]) { open(Section.Appearance) }
             }
             Group {
-                Item(Glyph.Terminal, stringResource(R.string.keyboard), stringResource(R.string.keyboard_summary),
-                    { open(Section.Keyboard) })
-                Divider()
-                Item(Glyph.Theme, stringResource(R.string.appearance), themeLabels()[settings.appearance.ordinal],
-                    { open(Section.Appearance) })
-            }
-            Group {
-                Item(Glyph.Info, stringResource(R.string.about), BuildConfig.VERSION_NAME, { open(Section.About) })
+                ValueItem(Glyph.Info, stringResource(R.string.about), BuildConfig.VERSION_NAME) { open(Section.About) }
             }
         }
     }
@@ -78,17 +78,16 @@ internal fun Settings(settings: LocalSettings, open: (Section) -> Unit) {
 
 @Composable
 internal fun SettingsPage(
-    section: Section, settings: LocalSettings, open: (Section) -> Unit, edit: (Host?) -> Unit, back: () -> Unit,
+    section: Section, connections: Connections, open: (Section) -> Unit, edit: (Host?) -> Unit, back: () -> Unit,
 ) {
+    val settings = connections.settings
     Column(Modifier.fillMaxSize()) {
-        Header(stringResource(section.title), back) {
-            if (section == Section.Hosts && settings.hosts.isNotEmpty()) AddHostButton { edit(null) }
-        }
+        Header(stringResource(section.title), back)
         when (section) {
-            Section.Device -> Device(settings)
-            Section.DeviceKey -> Groups { DeviceKeyPanel() }
+            Section.Device -> DeviceIdentity(connections)
             Section.Hosts -> SavedHosts(settings.hosts, edit)
-            Section.Keyboard -> TerminalPreferences(settings) { open(Section.Schemes) }
+            Section.Keyboard -> TerminalPreferences(settings, { open(Section.Schemes) }, { open(Section.Gestures) })
+            Section.Gestures -> GesturePreferences(settings)
             Section.Schemes -> ColorSchemes(settings)
             Section.Appearance -> AppearanceSettings(settings)
             Section.About -> About(open)
@@ -97,36 +96,6 @@ internal fun SettingsPage(
             Section.Ssh -> License(R.raw.ssh_licenses)
             Section.Fonts -> License(R.raw.jetbrains_ofl, R.raw.symbols_license)
             Section.TTerm -> License(R.raw.tterm)
-        }
-    }
-}
-
-@Composable
-private fun Device(settings: LocalSettings) {
-    var name by rememberSaveable { mutableStateOf(settings.deviceName) }
-    val valid = validDeviceName(name)
-    Groups {
-        Group {
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-                Field(R.string.device_name, name, { name = it }, if (valid) null else R.string.invalid_name, last = true)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { name = settings.defaultName }, enabled = name != settings.defaultName) {
-                        Text(stringResource(R.string.restore_default))
-                    }
-                    TextButton(onClick = { settings.rename(name) }, enabled = valid && name != settings.deviceName) {
-                        Text(stringResource(R.string.save))
-                    }
-                }
-            }
-        }
-        Hint(stringResource(R.string.name_help))
-        settings.hosts.forEach { host ->
-            host.keyFingerprint?.let { fingerprint ->
-                Group {
-                    HostItem(host, subtitle = host.destination)
-                    Fingerprint(stringResource(R.string.phone_key), fingerprint)
-                }
-            }
         }
     }
 }
@@ -151,19 +120,21 @@ private fun AppearanceSettings(settings: LocalSettings) {
 }
 
 @Composable
-private fun Choices(title: String, options: List<String>, selected: Int, choose: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Hint(title)
-        Group {
-            Column(Modifier.selectableGroup()) {
-                options.forEachIndexed { index, label ->
-                    val active = index == selected
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(active, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        if (active) Icon(Glyph.Check, null, Modifier.size(18.dp), Blue)
-                    }
+internal fun Choices(
+    title: String, options: List<String>, selected: Int,
+    icon: ((Int) -> ImageVector)? = null, choose: (Int) -> Unit,
+) {
+    LabeledGroup(title) {
+        Column(Modifier.selectableGroup()) {
+            options.forEachIndexed { index, label ->
+                val active = index == selected
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .selectable(active, role = Role.RadioButton) { choose(index) }.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (icon != null) Icon(icon(index), null, Modifier.padding(end = 12.dp).size(18.dp),
+                        MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    if (active) Icon(Glyph.Check, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -172,6 +143,7 @@ private fun Choices(title: String, options: List<String>, selected: Int, choose:
 
 @Composable
 private fun About(open: (Section) -> Unit) {
+    val context = LocalContext.current
     Groups {
         Group {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -184,6 +156,16 @@ private fun About(open: (Section) -> Unit) {
                 }
             }
             Divider()
+            Item(Glyph.Link, "GitHub", "rede97/TerraTerm", onClick = {
+                val url = "https://github.com/rede97/TerraTerm"
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, url, Toast.LENGTH_LONG).show()
+                }
+            })
+        }
+        LabeledGroup(stringResource(R.string.licenses)) {
             Item(Glyph.Info, stringResource(R.string.gpl), "TerraTerm", { open(Section.Gpl) })
             Divider()
             Item(Glyph.Terminal, "Termux · v0.118.3", "terminal-emulator · terminal-view · GPL-3.0", { open(Section.Gpl) })
@@ -204,7 +186,7 @@ private fun About(open: (Section) -> Unit) {
 @Composable
 private fun License(vararg resources: Int) {
     val context = LocalContext.current
-    SelectionContainer(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+    SelectionContainer(Modifier.verticalScroll(rememberScrollState()).padding(PagePadding)) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             for (resource in resources) {
                 val license = remember(resource) {

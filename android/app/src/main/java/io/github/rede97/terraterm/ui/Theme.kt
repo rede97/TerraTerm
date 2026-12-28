@@ -17,19 +17,25 @@ import androidx.core.view.WindowCompat
 import io.github.rede97.terraterm.Appearance
 import io.github.rede97.terraterm.MainActivity
 
-internal val Blue = Color(0xFF0A84FF)
+// Primary is neutral UI ink. Reserve the desktop SSH badge colour for figures and status.
 private val Ink = Color(0xFF1D1D1F)
 private val Paper = Color(0xFFF5F5F7)
 private val Error = Color(0xFFE5484D)
 
 private val light = lightColorScheme(
-    primary = Ink, onPrimary = Color.White, background = Color(0xFFF0F0F3), onBackground = Ink,
+    primary = Ink, onPrimary = Color.White,
+    secondary = Color(0xFF326B72), secondaryContainer = Color(0xFFDFEDEF), tertiary = Color(0xFF21764C),
+    background = Color(0xFFF0F0F3), onBackground = Ink,
+    surfaceContainerLow = Paper, surfaceTint = Color.Transparent,
     surface = Color(0xFFFBFBFC), onSurface = Ink, onSurfaceVariant = Color(0xFF68686E),
     surfaceVariant = Color(0xFFEBEBEF), surfaceContainerHigh = Color.White,
     outline = Color(0xFFB9B9C0), outlineVariant = Color(0xFFDDDDE3), error = Error,
 )
 private val dark = darkColorScheme(
-    primary = Paper, onPrimary = Color.Black, background = Color.Black, onBackground = Paper,
+    primary = Paper, onPrimary = Color.Black,
+    secondary = Color(0xFF78BCC3), secondaryContainer = Color(0xFF20383B), tertiary = Color(0xFF55C58B),
+    background = Color.Black, onBackground = Paper,
+    surfaceContainerLow = Color(0xFF242426), surfaceTint = Color.Transparent,
     surface = Color(0xFF1C1C1E), onSurface = Paper, onSurfaceVariant = Color(0xFFA4A4AC),
     surfaceVariant = Color(0xFF2C2C2E), surfaceContainerHigh = Color(0xFF363638),
     outline = Color(0xFF56565B), outlineVariant = Color(0xFF38383A), error = Error,

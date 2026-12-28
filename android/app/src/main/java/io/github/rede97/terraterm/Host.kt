@@ -44,16 +44,17 @@ internal fun validProgram(program: String): Boolean {
 }
 
 internal enum class Authentication {
-    Password, DeviceKey, PrivateKey, HostKey;
+    Password, DeviceKey, HostKey;
 
     val storedKey get() = this == DeviceKey || this == HostKey
 
     companion object {
-        // Older builds used PrivateKey for both an imported file and a dedicated Keystore alias.
-        fun restore(method: String?, legacy: String, installed: Boolean): Authentication = when {
-            method != null -> valueOf(method)
-            legacy == PrivateKey.name && installed -> HostKey
-            else -> valueOf(legacy)
+        fun restore(method: String?, legacy: String, installed: Boolean): Authentication {
+            val saved = method ?: legacy
+            // Only the old "authentication" field used PrivateKey for a dedicated
+            // Keystore alias. A file login must prompt, not silently offer a different key.
+            if (saved == "PrivateKey") return if (method == null && installed) HostKey else Password
+            return valueOf(saved)
         }
     }
 }
@@ -85,7 +86,7 @@ internal data class Host(
     val port: Int,
     val user: String,
     val service: String,
-    val authentication: Authentication = Authentication.Password,
+    val authentication: Authentication = Authentication.DeviceKey,
     val pin: String? = null,
     val program: String = "reconsole",
     val keyFingerprint: String? = null,

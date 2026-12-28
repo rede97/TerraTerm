@@ -2,8 +2,6 @@
 package io.github.rede97.terraterm.remote
 
 import android.app.Application
-import android.content.ContentResolver
-import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -30,15 +28,45 @@ internal class Connections(application: Application) : AndroidViewModel(applicat
     val settings = LocalSettings(application)
     val terminals = TerminalTabs(viewModelScope)
     private val active = mutableStateMapOf<String, Connection>()
+    var deviceKey by mutableStateOf<SshPublicKey?>(null)
+        private set
+    var loadingDeviceKey by mutableStateOf(false)
+        private set
+    val installingKey get() = active.values.any { it.installation == Installation.Sending }
+
+    init { loadDeviceKey() }
+
+    fun loadDeviceKey(replace: Boolean = false) {
+        if (loadingDeviceKey || replace && (deviceKey == null || installingKey)) return
+        loadingDeviceKey = true
+        viewModelScope.launch {
+            try {
+                deviceKey = withContext(Dispatchers.IO) { LoginKeys.devicePublicKey(replace) }
+            } catch (_: RemoteError) {
+                deviceKey = null
+            } finally {
+                loadingDeviceKey = false
+            }
+        }
+    }
 
     operator fun get(id: String) = active[id]
+
+    fun label(tab: ShellTab): SessionLabel {
+        val client = active[tab.hostId]
+        val target = tab.target
+        val row = if (tab.live && target != null) client?.sessions?.firstOrNull { it.target == target } else null
+        return tab.label(if (row == null) null else client?.label(row))
+    }
 
     fun open(host: Host) {
         active[host.id]?.let {
             if (it.stage != Stage.Failed) return
             disconnect(host.id)
         }
-        val client = Connection(host, settings, terminals, viewModelScope, getApplication<Application>().contentResolver)
+        val client = Connection(host, settings, terminals, viewModelScope) {
+            deviceKey.takeUnless { loadingDeviceKey }
+        }
         active[host.id] = client
         client.start()
     }
@@ -60,11 +88,11 @@ internal class Connections(application: Application) : AndroidViewModel(applicat
     }
 
     fun background() {
-        // The system document picker also stops the activity, before a login has begun.
-        active.values.toList().forEach { if (it.stage != Stage.Credentials) disconnect(it.host.id) }
+        active.values.forEach { it.close() }
+        active.clear()
     }
 
-    override fun onCleared() { active.values.forEach { it.close() } }
+    override fun onCleared() = background()
 }
 
 internal enum class Stage { Probing, Verify, Changed, Credentials, Authenticating, Checking, Online, Failed }
@@ -76,7 +104,7 @@ internal class Connection(
     private val settings: LocalSettings,
     val terminals: TerminalTabs,
     private val scope: CoroutineScope,
-    private val resolver: ContentResolver,
+    private val deviceKey: () -> SshPublicKey?,
 ) {
     var host by mutableStateOf(target)
         private set
@@ -88,12 +116,12 @@ internal class Connection(
         private set
     var sessions by mutableStateOf<List<RemoteSession>>(emptyList())
         private set
-    var history by mutableStateOf<List<Recent>?>(null)
-        private set
-    var historyFailure by mutableStateOf<Failure?>(null)
-        private set
-    var installation by mutableStateOf(Installation.Idle)
-        private set
+    private var installedKey: SshPublicKey? = null
+    private var installState by mutableStateOf(Installation.Idle)
+    var installation: Installation
+        get() = if ((installState == Installation.Added || installState == Installation.Existing) &&
+            installedKey !== deviceKey()) Installation.Idle else installState
+        private set(value) { installState = value }
     var installationFailure by mutableStateOf<Failure?>(null)
         private set
     var catalog by mutableStateOf<ShellCatalog?>(null)
@@ -107,7 +135,6 @@ internal class Connection(
     private var labelJob: Job? = null
     private var catalogJob: Job? = null
     private var action: Job? = null
-    private var recent: Job? = null
     private var upload: Job? = null
     private val pulse = AtomicLong()
 
@@ -125,11 +152,11 @@ internal class Connection(
         stage = Stage.Credentials
         if (host.pin == null) {
             connect(Stage.Probing) { transport ->
-                withContext(Dispatchers.IO) { transport.connect(null, null, null) }
+                withContext(Dispatchers.IO) { transport.connect(expected = null) }
                 throw RemoteError(Failure.Protocol) // A probe must stop at host verification.
             }
         } else if (host.authentication.storedKey) {
-            login("", null, host.authentication)
+            login(host.authentication)
         }
     }
 
@@ -137,23 +164,18 @@ internal class Connection(
         if (stage != Stage.Verify || host.pin != null) return
         persist(host.copy(pin = presented))
         stage = Stage.Credentials
-        if (host.authentication.storedKey) login("", null, host.authentication)
+        if (host.authentication.storedKey) login(host.authentication)
     }
 
-    fun login(password: String, uri: Uri?, method: Authentication) {
+    fun login(method: Authentication, password: String? = null) {
         if (stage != Stage.Credentials) return
         val pin = host.pin ?: return
+        val secret = password?.encodeToByteArray()
         connect(Stage.Authenticating) { transport ->
-            withContext(Dispatchers.IO) {
-                val key = if (method == Authentication.PrivateKey) uri?.let { privateKey(it) } else null
-                val secret = if (method.storedKey) null else password.encodeToByteArray()
-                try {
-                    ensureActive()
-                    transport.connect(pin, secret, key, method)
-                } finally {
-                    key?.fill(0)
-                    secret?.fill(0)
-                }
+            try {
+                withContext(Dispatchers.IO) { transport.connect(pin, method, secret) }
+            } finally {
+                secret?.fill(0)
             }
             stage = Stage.Checking
             pulse.set(SystemClock.elapsedRealtime())
@@ -199,30 +221,6 @@ internal class Connection(
 
     fun label(row: RemoteSession) = row.label(labels)
 
-    private fun privateKey(uri: Uri): ByteArray {
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw RemoteError(Failure.BadPrivateKey)
-        val buffer = ByteArray(256 * 1024 + 1)
-        try {
-            val input = resolver.openInputStream(uri) ?: throw RemoteError(Failure.BadPrivateKey)
-            input.use {
-                var size = 0
-                while (size < buffer.size) {
-                    val count = it.read(buffer, size, buffer.size - size)
-                    if (count < 0) break
-                    size += count
-                }
-                if (size == 0 || size == buffer.size) throw RemoteError(Failure.BadPrivateKey)
-                return buffer.copyOf(size)
-            }
-        } catch (_: IOException) {
-            throw RemoteError(Failure.BadPrivateKey)
-        } catch (_: SecurityException) {
-            throw RemoteError(Failure.BadPrivateKey)
-        } finally {
-            buffer.fill(0)
-        }
-    }
-
     fun loadCatalog() {
         if (stage != Stage.Online || catalogJob?.isActive == true) return
         catalog = null
@@ -235,7 +233,6 @@ internal class Connection(
     fun newShell(profile: ShellProfile, directory: String) {
         val current = catalog ?: return
         val link = transport ?: return
-        history = null
         terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) {
             service.launch(link::openBridge, current, profile, directory)
         }
@@ -252,25 +249,22 @@ internal class Connection(
         return true
     }
 
-    fun loadHistory() {
-        if (stage != Stage.Online || recent?.isActive == true) return
-        history = null
-        historyFailure = null
-        recent = request({ historyFailure = it }) { transport ->
-            history = withContext(Dispatchers.IO) { transport.openBridge().use(service::history) }
-        }
-    }
-
     /** Only the confirm action may call this. A failed request never changes the login method. */
     fun installPublicKey() {
         if (stage != Stage.Online || upload?.isActive == true) return
+        val key = deviceKey()
+        if (key == null) {
+            installationFailure = Failure.LocalKey
+            installation = Installation.Failed
+            return
+        }
         installation = Installation.Sending
         installationFailure = null
         upload = request({ installationFailure = it; installation = Installation.Failed }) { transport ->
             val added = withContext(Dispatchers.IO) {
-                val key = LoginKeys.devicePublicKey(create = true) ?: throw RemoteError(Failure.LocalKey)
                 transport.openBridge().use { service.installKey(it, key) }
             }
+            installedKey = key
             persist(host.copy(authentication = Authentication.DeviceKey))
             installation = if (added) Installation.Added else Installation.Existing
         }
@@ -331,7 +325,7 @@ internal class Connection(
         close()
         failure = reason
         stage = when (reason) {
-            Failure.Login, Failure.BadPrivateKey, Failure.LocalKey -> Stage.Credentials
+            Failure.Login, Failure.LocalKey -> Stage.Credentials
             else -> Stage.Failed
         }
     }
@@ -342,12 +336,10 @@ internal class Connection(
         labels = emptyMap()
         catalogJob?.cancel()
         action?.cancel()
-        recent?.cancel()
         upload?.cancel()
         val transport = ssh
         ssh = null
         if (transport != null) Dispatchers.IO.asExecutor().execute { transport.close() }
         sessions = emptyList()
-        history = null
     }
 }

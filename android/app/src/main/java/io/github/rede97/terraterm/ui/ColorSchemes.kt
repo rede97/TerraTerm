@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,7 +84,7 @@ internal fun ColorSchemes(settings: LocalSettings) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minWidth),
         modifier = Modifier.fillMaxSize().selectableGroup(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PagePadding,
         verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -99,7 +98,7 @@ internal fun ColorSchemes(settings: LocalSettings) {
                         Text(stringResource(R.string.follow_scheme_help), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (follows) Icon(Glyph.Check, null, Modifier.size(18.dp), Blue)
+                    if (follows) Icon(Glyph.Check, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -122,8 +121,9 @@ internal fun ColorSchemes(settings: LocalSettings) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(scheme.name, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) Blue else Color.Unspecified, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (selected) Icon(Glyph.Check, null, Modifier.size(16.dp), Blue)
+                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (selected) Icon(Glyph.Check, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
                 }
             }
         }

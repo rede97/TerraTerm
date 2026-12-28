@@ -32,6 +32,8 @@ internal class LocalSettings(context: Context) {
         private set
     var keyPanelHeight by mutableIntStateOf(prefs.getInt("keyPanelHeight", 88))
         private set
+    var mouseReporting by mutableStateOf(prefs.getBoolean("mouseReporting", true))
+        private set
     var hosts by mutableStateOf(loadHosts())
         private set
 
@@ -66,6 +68,11 @@ internal class LocalSettings(context: Context) {
         if (keyPanelHeight == value) return
         keyPanelHeight = value
         prefs.edit { putInt("keyPanelHeight", value) }
+    }
+
+    fun changeMouseReporting(value: Boolean) {
+        mouseReporting = value
+        prefs.edit { putBoolean("mouseReporting", value) }
     }
 
     private fun loadHosts(): List<Host> {

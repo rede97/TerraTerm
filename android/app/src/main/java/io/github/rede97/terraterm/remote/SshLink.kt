@@ -84,10 +84,7 @@ internal class SshLink(private val host: Host) : Closeable {
 
     val platformHint get() = established.get()?.serverVersion?.let(::sshPlatformHint)
 
-    fun connect(
-        expected: String?, password: ByteArray?, privateKey: ByteArray?,
-        method: Authentication = Authentication.Password,
-    ) {
+    fun connect(expected: String?, method: Authentication = host.authentication, password: ByteArray? = null) {
         val client = JSch()
         val keys = SshHostKeys(client, expected)
         client.hostKeyRepository = keys
@@ -110,7 +107,6 @@ internal class SshLink(private val host: Host) : Closeable {
                     when (method) {
                         Authentication.Password -> session.setPassword(password ?: throw RemoteError(Failure.Login))
                         Authentication.DeviceKey -> client.addIdentity(LoginKeys.deviceIdentity(), null)
-                        Authentication.PrivateKey -> client.loadIdentity(privateKey ?: throw RemoteError(Failure.BadPrivateKey), password)
                         Authentication.HostKey -> client.addIdentity(LoginKeys.identity(host), null)
                     }
                 }
@@ -123,8 +119,7 @@ internal class SshLink(private val host: Host) : Closeable {
             keys.rejected?.let { throw Untrusted(it) }
             throw e.asRemoteError(Failure.Network)
         } finally {
-            // JSch copies and clears Session.password in connect's finally. Never retain the
-            // caller's arrays in the repository or a decrypted identity for later execs.
+            // Do not retain the password callback or Keystore handle for later execs.
             keys.loadCredentials = null
             client.removeAllIdentity()
             if (!connected) close()
@@ -171,20 +166,6 @@ internal class SshLink(private val host: Host) : Closeable {
             // Closes every channel's pipe writer, waking readers even on an idle watch.
             established.getAndSet(null)?.disconnect()
         }
-    }
-}
-
-private fun JSch.loadIdentity(key: ByteArray, passphrase: ByteArray?) {
-    try {
-        addIdentity("ssh", key, null, passphrase)
-        if (passphrase == null && identityRepository.identities.single().isEncrypted) {
-            throw RemoteError(Failure.BadPrivateKey)
-        }
-    } catch (_: JSchException) {
-        throw RemoteError(Failure.BadPrivateKey)
-    } catch (_: IndexOutOfBoundsException) {
-        // A truncated SSH agent blob can fail before JSch's PEM parser wraps malformed input.
-        throw RemoteError(Failure.BadPrivateKey)
     }
 }
 

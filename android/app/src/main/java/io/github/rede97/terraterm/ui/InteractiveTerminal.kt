@@ -54,7 +54,6 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.ShellState
 import io.github.rede97.terraterm.remote.ShellTab
-import io.github.rede97.terraterm.remote.SessionLabel
 
 private fun ShellTab.applyColors(colors: TerminalPalette) {
     // The emulator uses the shared defaults again on RIS/OSC reset. All tabs use the same preference.
@@ -106,7 +105,7 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
             onDispose { keys.reset() }
         }
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
+            Row(Modifier.fillMaxWidth().padding(bottom = PageTopGap).heightIn(min = PageTitleHeight).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { SessionMenu(connections, tab) }
                 IconButton(enabled = active, onClick = {
@@ -129,7 +128,8 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                     update = { surface ->
                         surface.bind(tab.emulator, typeface, size, active, tab::measure,
                             tab::send, keys::consume, keys::paste, if (local) ::showLocalEditor else null,
-                            directInput = { tabs.current === tab && keys.active && !keys.local })
+                            directInput = { tabs.current === tab && keys.active && !keys.local },
+                            mouseReporting = settings.mouseReporting)
                     })
                 if (tab.live && settings.extraKeys) KeyPanel(colors, settings.keyPanelHeight, keys)
             }
@@ -137,10 +137,10 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                 val host = settings.hosts.find(tab::canReconnect)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     if (host != null) TextButton(onClick = { reconnect(host) }) {
-                        Text(stringResource(R.string.retry), color = Blue)
+                        Text(stringResource(R.string.retry))
                     }
                     TextButton(onClick = dashboard) {
-                        Text(stringResource(R.string.go_dashboard), color = Blue)
+                        Text(stringResource(R.string.go_dashboard))
                     }
                 }
             }
@@ -174,13 +174,6 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
     }
 }
 
-private fun Connections.label(tab: ShellTab): SessionLabel {
-    val client = get(tab.hostId)
-    val target = tab.target
-    val row = if (tab.live && target != null) client?.sessions?.firstOrNull { it.target == target } else null
-    return tab.label(if (row == null) null else client?.label(row))
-}
-
 @Composable
 private fun SessionMenu(connections: Connections, tab: ShellTab) {
     val tabs = connections.terminals
@@ -201,7 +194,7 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(stringResource(state) + if (tab.live) " · ${tab.cols}×${tab.rows}" else "",
                 style = MaterialTheme.typography.labelSmall, color = when {
-                    tab.bell -> Blue
+                    tab.bell -> MaterialTheme.colorScheme.secondary
                     tab.live -> MaterialTheme.colorScheme.onSurfaceVariant
                     else -> MaterialTheme.colorScheme.error
                 })
@@ -214,7 +207,7 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
                 Column {
                     SessionText(connections.label(item), item.hostTitle)
                 }
-            }, trailingIcon = { if (item === tab) Icon(Glyph.Check, null, Modifier.size(16.dp), Blue) },
+            }, trailingIcon = { if (item === tab) Icon(Glyph.Check, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary) },
                 onClick = { show = false; tabs.select(item) })
         }
     }

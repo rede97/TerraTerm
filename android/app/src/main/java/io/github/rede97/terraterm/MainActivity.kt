@@ -69,11 +69,16 @@ private fun Workspace(connections: Connections) {
     var section by rememberSaveable { mutableStateOf<Section?>(null) }
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var inspecting by rememberSaveable { mutableStateOf<String?>(null) }
+    var security by rememberSaveable(inspecting) { mutableStateOf(false) }
     var resuming by rememberSaveable { mutableStateOf(false) }
     val detail = inspecting?.let { id -> settings.hosts.find { it.id == id } }
     val tabs = rememberSaveableStateHolder()
     val topLevel = section == null && editor == null && detail == null && client == null
     val manage: (Host?) -> Unit = { if (it == null) editor = "" else inspecting = it.id }
+    fun hostChanged(id: String) {
+        connections.edited(id)
+        if (settings.hosts.none { it.id == id }) inspecting = null
+    }
     fun connect(host: Host, resume: Boolean = false) {
         resuming = resume
         connections.open(host)
@@ -89,12 +94,10 @@ private fun Workspace(connections: Connections) {
             }
             editor != null -> {
                 val id = editor.orEmpty()
-                if (id.isNotEmpty()) {
-                    connections.edited(id)
-                    if (settings.hosts.none { it.id == id }) inspecting = null
-                }
+                if (id.isNotEmpty()) hostChanged(id)
                 editor = null
             }
+            detail != null && security -> security = false
             detail != null -> inspecting = null
             section != null -> section = section?.parent
             else -> tab = Tab.Dashboard
@@ -109,18 +112,20 @@ private fun Workspace(connections: Connections) {
                 when {
                     client != null -> ConnectionPage(client, back)
                     editor != null -> EditHost(settings, settings.hosts.find { it.id == editor }, back)
-                    detail != null -> HostDetails(detail, connections[detail.id], connect = { connect(detail) },
-                        edit = { editor = detail.id }, disconnect = { connections.disconnect(detail.id) }, back = back)
-                    current != null -> SettingsPage(current, settings, { section = it }, manage, back)
+                    detail != null -> HostDetails(detail, connections[detail.id], settings,
+                        security = security, openSecurity = { security = true }, connect = { connect(detail) },
+                        edit = { editor = detail.id }, disconnect = { connections.disconnect(detail.id) },
+                        changed = { security = false; hostChanged(detail.id) }, back = back)
+                    current != null -> SettingsPage(current, connections, { section = it }, manage, back)
                     else -> tabs.SaveableStateProvider(tab.name) {
                         when (tab) {
-                            Tab.Dashboard -> Dashboard(settings.hosts, manage, connections, { tab = Tab.Terminal }) {
+                            Tab.Dashboard -> Dashboard(connections, manage, { tab = Tab.Terminal }) {
                                 connect(it)
                             }
                             Tab.Terminal -> Terminal(connections, reconnect = { connect(it, resume = true) }) {
                                 tab = Tab.Dashboard
                             }
-                            Tab.Settings -> Settings(settings) { section = it }
+                            Tab.Settings -> Settings(connections) { section = it }
                         }
                     }
                 }

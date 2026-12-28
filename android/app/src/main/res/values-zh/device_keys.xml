@@ -1,13 +1,25 @@
 <resources>
+    <string name="identity_platform">本机身份 · Android %1$s</string>
+    <string name="identity_preparing">正在准备 SSH 密钥…</string>
+    <string name="identity_ready">SSH 密钥已就绪</string>
+    <string name="identity_unavailable">SSH 密钥不可用</string>
+    <string name="device_info">设备信息</string>
+    <string name="rename_device">修改本机名称</string>
+    <string name="device_key_replaced">密钥已更换。使用新密钥登录前，请在各台主机上授权新公钥。</string>
+    <string name="platform">系统版本</string>
     <string name="device_keys_title">本机 SSH 密钥</string>
-    <string name="device_keys_summary">生成本机密钥，复制 OpenSSH 公钥</string>
-    <string name="device_keys_missing">尚未生成本机 SSH 密钥</string>
-    <string name="device_keys_generate">生成本机 SSH 密钥</string>
-    <string name="device_keys_fingerprint">本机公钥指纹 · ECDSA P-256</string>
-    <string name="device_keys_copy">复制 OpenSSH 公钥</string>
+    <string name="device_keys_fingerprint">公钥指纹 · ECDSA P-256</string>
+    <string name="device_public_key">OpenSSH 公钥</string>
+    <string name="show_public_key">查看完整公钥</string>
+    <string name="hide_public_key">收起公钥</string>
+    <string name="device_keys_copy">复制公钥</string>
     <string name="device_keys_copied">已复制公钥</string>
-    <string name="device_keys_copy_error">无法复制公钥</string>
-    <string name="device_keys_error">Android Keystore 无法读取或生成本机 SSH 密钥。</string>
+    <string name="device_keys_copy_error">复制失败</string>
+    <string name="device_keys_error">无法读取 Android Keystore 中的 SSH 密钥。请重新检查当前公钥，再授权给远程主机。</string>
     <string name="device_keys_retry">重新检查</string>
-    <string name="device_keys_help">登录前，将复制的公钥作为单独一行追加到远端账户的 ~/.ssh/authorized_keys 文件中。多台主机可共用此公钥。私钥保留在本机 Android Keystore 中，不会被复制。</string>
+    <string name="device_keys_help">首次启动时由 Android Keystore 自动生成。只有公钥可以查看和复制，私钥不可导出。</string>
+    <string name="identity_advanced">高级</string>
+    <string name="replace_device_key">重新生成 SSH 密钥</string>
+    <string name="replace_device_key_warning">本机旧私钥将被永久替换。使用它的主机需要重新授权新公钥才能再次登录。请先确认有其他登录方式。远端的旧公钥需要单独移除。</string>
+    <string name="replace_device_key_confirm">确认更换</string>
 </resources>

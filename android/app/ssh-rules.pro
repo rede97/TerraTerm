@@ -4,7 +4,6 @@
 -keep,allowoptimization class com.jcraft.jsch.* extends com.jcraft.jsch.KeyExchange { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.jce.* { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.bc.* { <init>(); }
--keep,allowoptimization class com.jcraft.jsch.jbcrypt.JBCrypt { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.UserAuthNone { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.UserAuthPublicKey { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.UserAuthPassword { <init>(); }

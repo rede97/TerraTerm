@@ -53,6 +53,8 @@ internal object Glyph {
         "C17.1 15.4 16.8 10.2 20.5 8.3Q18.9 6.2 16.1 6.2C14.5 6.2 13 7.4 12 7.4Z")
 
     val Phone = outline("Phone", "M8 2H16Q18.5 2 18.5 4.5V19.5Q18.5 22 16 22H8Q5.5 22 5.5 19.5V4.5Q5.5 2 8 2ZM10.5 18.5H13.5")
+    val Account = outline("Account", "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7ZM4 21V19C4 13 20 13 20 19V21")
+    val Asterisk = outline("Asterisk", "M12 3.5V20.5M4.6 7.75L19.4 16.25M4.6 16.25L19.4 7.75")
     val Key = outline("Key", "M8.5 11.5A6.8 6.8 0 1 1 12.5 15.5L11 17H8V20H5L4 21H2V18ZM16 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0")
     val Link = outline("Link", "M9 9L13 5A4.25 4.25 0 0 1 19 11L16 14M15 15L11 19A4.25 4.25 0 0 1 5 13L8 10M9 15L15 9")
     val Theme = outline("Theme", "M12 2.5A9.5 9.5 0 1 1 12 21.5A9.5 9.5 0 1 1 12 2.5ZM12 3V21M15 6V18M18 9V15")
@@ -63,5 +65,7 @@ internal object Glyph {
     val Edit = outline("Edit", "M4 16L16 4Q17.5 2.5 19 4L20 5Q21.5 6.5 20 8L8 20L3 21ZM14 6L18 10M13 20H21")
     val Send = outline("Send", "M12 20V4M5 11L12 4L19 11")
     val Enter = outline("Enter", "M20 5V14H4M10 8L4 14L10 20")
+    val Shield = outline("Shield", "M12 2L21 5.5V11C21 16 17 20 12 22C7 20 3 16 3 11V5.5ZM8 11.5L11 14.5L16 9.5")
+    val Mouse = outline("Mouse", "M5 9A7 7 0 0 1 19 9V15A7 7 0 0 1 5 15ZM12 6V10")
     val Check = outline("Check", "M4 12L10 18L20 6")
 }

@@ -1,13 +1,25 @@
 <resources>
+    <string name="identity_platform">Device identity · Android %1$s</string>
+    <string name="identity_preparing">Preparing SSH key…</string>
+    <string name="identity_ready">SSH key ready</string>
+    <string name="identity_unavailable">SSH key unavailable</string>
+    <string name="device_info">Device information</string>
+    <string name="rename_device">Rename device</string>
+    <string name="device_key_replaced">Key replaced. Authorize the new public key on each host before signing in with it.</string>
+    <string name="platform">Platform</string>
     <string name="device_keys_title">Device SSH key</string>
-    <string name="device_keys_summary">Generate a key and copy its OpenSSH public key</string>
-    <string name="device_keys_missing">No device SSH key yet</string>
-    <string name="device_keys_generate">Generate device SSH key</string>
-    <string name="device_keys_fingerprint">Device public key fingerprint · ECDSA P-256</string>
-    <string name="device_keys_copy">Copy OpenSSH public key</string>
-    <string name="device_keys_copied">Public key copied</string>
-    <string name="device_keys_copy_error">Could not copy the public key</string>
-    <string name="device_keys_error">Android Keystore could not load or generate the device SSH key.</string>
+    <string name="device_keys_fingerprint">Public key fingerprint · ECDSA P-256</string>
+    <string name="device_public_key">OpenSSH public key</string>
+    <string name="show_public_key">View public key</string>
+    <string name="hide_public_key">Hide public key</string>
+    <string name="device_keys_copy">Copy public key</string>
+    <string name="device_keys_copied">Key copied</string>
+    <string name="device_keys_copy_error">Could not copy</string>
+    <string name="device_keys_error">Cannot access the SSH key in Android Keystore. Check the current key before authorizing it on a host.</string>
     <string name="device_keys_retry">Check again</string>
-    <string name="device_keys_help">Before signing in, append the copied public key as one line to ~/.ssh/authorized_keys for the remote account. You can use the same key on multiple hosts. The private key stays in Android Keystore and is never copied.</string>
+    <string name="device_keys_help">Android Keystore generates this key on first launch. Only the public key can be viewed or copied. The private key cannot be exported.</string>
+    <string name="identity_advanced">Advanced</string>
+    <string name="replace_device_key">Regenerate SSH key</string>
+    <string name="replace_device_key_warning">This permanently replaces the private key on this device. Hosts that rely on it will refuse new sign-ins until you authorize the new public key. Make sure you can still sign in another way. Remove the old public key on each host separately.</string>
+    <string name="replace_device_key_confirm">Replace key</string>
 </resources>
