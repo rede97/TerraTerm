@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "terraterm"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "bytes",
  "cpui",
@@ -3528,6 +3528,7 @@ dependencies = [
  "reconsole",
  "reconsole-platform-windows",
  "reconsole-protocol",
+ "reconsole-tty",
  "russh",
  "semver",
  "serde",

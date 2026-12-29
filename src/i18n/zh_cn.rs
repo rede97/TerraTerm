@@ -31,6 +31,24 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "服务或设置已变更，请刷新并重新核对。"
         }
         "Active SSH clients" => "活动 SSH 客户端",
+        "TerraTerm files are in use" => "TerraTerm 文件正在使用中",
+        "ReConsole services" => "ReConsole 服务",
+        "Running terminal sessions" => "运行中的终端会话",
+        "SSH clients" => "SSH 客户端",
+        "Only verified sessions and services for this Windows sign-in and installation will be stopped. Remote hosts and other installations are not included." => {
+            "只处理当前 Windows 登录用户在此安装目录下已核实的会话和服务，不影响远程主机或其他安装。"
+        }
+        "Save your work first. Ending sessions stops their programs, disconnects clients and may permanently lose unsaved data. Close TerraTerm before continuing." => {
+            "请先保存工作并关闭 TerraTerm。结束会话会终止其中的程序、断开客户端连接，未保存的数据可能永久丢失。"
+        }
+        "No running ReConsole sessions or services could be verified for this installation. Close TerraTerm and any programs using this folder, then recheck." => {
+            "未能确认此安装目录下有可安全停止的 ReConsole 会话或服务。请关闭 TerraTerm 和占用此目录的其他程序，再重新检测。"
+        }
+        "I understand that unsaved work may be lost" => "我已了解未保存的数据可能丢失",
+        "Cancel installation" => "取消安装",
+        "Cancel uninstall" => "取消卸载",
+        "Recheck" => "重新检测",
+        "End all and continue" => "全部结束并继续",
         "Connections" => "连接数",
         "No active SSH clients." => "暂无活动 SSH 客户端。",
         "Clients report their own name, app and platform. These labels do not verify identity." => {

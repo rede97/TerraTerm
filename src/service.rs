@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Local owner commands only. The CLI authenticates the manager; namespace
 //! settings use the workspace's existing ReConsole runtime.
+pub(crate) mod maintenance;
 use crate::{i18n::tr, profiles};
 use reconsole::Runtime;
 use reconsole_protocol::valid_name;
@@ -30,7 +31,7 @@ use windows_sys::Win32::{
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 /// Labels are supplied by the SSH client, not verified by the account.
-#[derive(Deserialize)]
+#[derive(Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 pub struct SshClient {
     pub name: String,
     pub app: String,
@@ -250,7 +251,12 @@ fn executable(program: &str) -> Result<(PathBuf, File)> {
             .map_err(|_| missing)?
             .with_file_name(program),
     };
-    if !profiles::local_path(&path) {
+    let file = lock_image(&path, missing)?;
+    Ok((path, file))
+}
+
+fn lock_image(path: &std::path::Path, missing: &'static str) -> Result<File> {
+    if !profiles::local_path(path) {
         return Err(missing);
     }
     let bytes = path.as_os_str().as_encoded_bytes();
@@ -269,7 +275,7 @@ fn executable(program: &str) -> Result<(PathBuf, File)> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .security_qos_flags(SECURITY_ANONYMOUS)
-        .open(&path)
+        .open(path)
         .map_err(|_| missing)?;
     let meta = file.metadata().map_err(|_| missing)?;
     // A parent junction can still redirect a drive path to a share. Require a
@@ -288,7 +294,7 @@ fn executable(program: &str) -> Result<(PathBuf, File)> {
     {
         return Err(missing);
     }
-    Ok((path, file))
+    Ok(file)
 }
 
 struct Host<'a> {
@@ -345,13 +351,17 @@ impl Host<'_> {
                 Some(info.startup()?),
             ));
         }
+        Ok((self.manager_pid().await?, None))
+    }
+
+    async fn manager_pid(&self) -> Result<Option<u32>> {
         let status: Status = self
             .call(
                 &["service", "status"],
                 tr("Cannot check ReConsole. Verify the installation and Windows account."),
             )
             .await?;
-        Ok((status.running_pid(self.instance)?, None))
+        status.running_pid(self.instance)
     }
 
     async fn clients(&self) -> Result<Vec<SshClient>> {

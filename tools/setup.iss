@@ -1,4 +1,5 @@
 #define LauncherHash GetSHA256OfFile(Payload + "\luncher.exe")
+#define ReviewHash GetSHA256OfFile(Payload + "\terraterm.exe")
 
 [Setup]
 AppId=TerraTerm
@@ -23,6 +24,8 @@ SetupMutex=TerraTerm.Setup
 ChangesEnvironment=yes
 ChangesAssociations=yes
 WizardStyle=modern
+LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=yes
 Compression=lzma2
 SolidCompression=yes
 ; Detaching is not enough to make a host safe to replace.
@@ -30,12 +33,50 @@ CloseApplications=no
 CloseApplicationsFilterExcludes=*.exe
 RestartApplications=no
 
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
+[CustomMessages]
+english.ExplorerTask=Add "Open TerraTerm here" to the File Explorer context menu
+chinesesimplified.ExplorerTask=将“在此处打开 TerraTerm”添加到文件资源管理器右键菜单
+english.ExplorerCaption=Open TerraTerm here
+chinesesimplified.ExplorerCaption=在此处打开 TerraTerm
+english.ExplorerError=Could not update the TerraTerm File Explorer menu.
+chinesesimplified.ExplorerError=无法更新文件资源管理器中的 TerraTerm 右键菜单。
+english.PathError=Could not safely update your user PATH. Check the user environment settings.
+chinesesimplified.PathError=无法安全更新当前用户的 PATH。请检查用户环境变量。
+english.PathInvalid=Choose an installation folder without semicolons or percent signs.
+chinesesimplified.PathInvalid=请选择不含分号或百分号的安装目录。
+english.WrongDir=Upgrade TerraTerm in its installed folder or uninstall it first.
+chinesesimplified.WrongDir=请在原安装目录升级 TerraTerm。如需更换目录，请先卸载。
+english.EmptyDir=Select an empty folder to install TerraTerm.
+chinesesimplified.EmptyDir=请选择空目录安装 TerraTerm。
+english.UpdateMismatch=This update no longer matches the installed TerraTerm.
+chinesesimplified.UpdateMismatch=此更新与已安装的 TerraTerm 不再匹配。
+english.Busy=Close TerraTerm and any clients using this installation. Finish local sessions, including detached ones, and stop the bundled ReConsole services before retrying.
+chinesesimplified.Busy=请关闭 TerraTerm 和使用此安装目录的客户端，结束本地会话（包括已分离的会话），停止随附的 ReConsole 服务后重试。
+english.ReviewFailed=Could not verify the installation or review running sessions. No automatic shutdown will be attempted.
+chinesesimplified.ReviewFailed=无法核实安装目录或检查运行中的会话。不会自动结束会话。
+english.StopFailed=The selection changed or a program could not be stopped safely. Some sessions may already have ended. Check the remaining programs before trying again.
+chinesesimplified.StopFailed=会话状态已变更，或部分程序无法安全停止。部分会话可能已结束，请核对剩余程序后重试。
+english.Cancelled=Installation cancelled. No files were replaced.
+chinesesimplified.Cancelled=已取消安装，未替换文件。
+english.StartupReadError=Could not read ReConsole startup registrations.
+chinesesimplified.StartupReadError=无法读取 ReConsole 自启动项。
+english.InvalidInstance=Invalid ReConsole service name.
+chinesesimplified.InvalidInstance=ReConsole 服务名无效。
+english.BadLauncher=The installed ReConsole launcher has changed.
+chinesesimplified.BadLauncher=已安装的 ReConsole 启动器已更改。
+english.StartupRemoveError=Cannot remove the ReConsole startup entry for %1.
+chinesesimplified.StartupRemoveError=无法移除服务 %1 的 ReConsole 自启动项。
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 ; Inno restores both checked and unchecked tasks. Default a *new* task off
 ; on unattended upgrades from releases that never offered this choice.
-Name: "explorer"; Description: "{code:ExplorerTask}"; Check: not SilentUpgrade; Flags: checkablealone
-Name: "explorer"; Description: "{code:ExplorerTask}"; Check: SilentUpgrade; Flags: checkablealone unchecked
+Name: "explorer"; Description: "{cm:ExplorerTask}"; Check: not SilentUpgrade; Flags: checkablealone
+Name: "explorer"; Description: "{cm:ExplorerTask}"; Check: SilentUpgrade; Flags: checkablealone unchecked
 
 [Files]
 Source: "{#Payload}\terraterm.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -66,7 +107,6 @@ const
   UpdateSwitch = '/TERRAUPDATE=';
   ExplorerEnglish = 'Open TerraTerm here';
   ExplorerChinese = '在此处打开 TerraTerm';
-  ExplorerError = 'Could not update the TerraTerm File Explorer menu.';
   Owners = 'Software\ReConsole\Startup';
   PathAppended = 1;
   PathCreated = 2;
@@ -74,7 +114,6 @@ const
   RegExpandString = 2;
   UnexpandedString = $10000006; { RRF_NOEXPAND with REG_SZ and REG_EXPAND_SZ }
   NotFound = 2;
-  PathError = 'Could not safely update your user PATH. Check the user environment settings.';
 
 var
   IntegrationFailed: Boolean;
@@ -129,14 +168,6 @@ begin
   Result := WizardSilent and RegKeyExists(HKCU, UninstallKey);
 end;
 
-function ExplorerTask(Param: String): String;
-begin
-  if (GetUILanguage and $3FF) = $04 then
-    Result := '将“' + ExplorerChinese + '”添加到文件资源管理器右键菜单'
-  else
-    Result := 'Add "' + ExplorerEnglish + '" to File Explorer';
-end;
-
 procedure UpdateVerb(const Kind, Target: String; Add: Boolean);
 var
   Key, Image, Command, Existing, Caption: String;
@@ -152,20 +183,19 @@ begin
   end else if not Add then exit;
 
   if Add then begin
-    if (GetUILanguage and $3FF) = $04 then Caption := ExplorerChinese
-    else Caption := ExplorerEnglish;
+    Caption := CustomMessage('ExplorerCaption');
     if not RegWriteStringValue(HKCU, Key + '\command', '', Command) or
        not RegWriteStringValue(HKCU, Key, 'Icon', Image + ',0') or
        not RegWriteStringValue(HKCU, Key, '', Caption) then
-      RaiseException(ExplorerError);
+      RaiseException(CustomMessage('ExplorerError'));
   end else begin
-    if not RegDeleteValue(HKCU, Key + '\command', '') then RaiseException(ExplorerError);
+    if not RegDeleteValue(HKCU, Key + '\command', '') then RaiseException(CustomMessage('ExplorerError'));
     RegDeleteKeyIfEmpty(HKCU, Key + '\command');
     if RegQueryStringValue(HKCU, Key, 'Icon', Existing) and SameText(Existing, Image + ',0') then
-      if not RegDeleteValue(HKCU, Key, 'Icon') then RaiseException(ExplorerError);
+      if not RegDeleteValue(HKCU, Key, 'Icon') then RaiseException(CustomMessage('ExplorerError'));
     if RegQueryStringValue(HKCU, Key, '', Existing) and
        ((Existing = ExplorerEnglish) or (Existing = ExplorerChinese)) then
-      if not RegDeleteValue(HKCU, Key, '') then RaiseException(ExplorerError);
+      if not RegDeleteValue(HKCU, Key, '') then RaiseException(CustomMessage('ExplorerError'));
     RegDeleteKeyIfEmpty(HKCU, Key);
   end;
 end;
@@ -187,7 +217,7 @@ var
   Written, Removed: Boolean;
 begin
   if not RegQueryDWordValue(HKCU, InstallerKey, 'PathOwnership', Ownership) then
-    RaiseException(PathError);
+    RaiseException(CustomMessage('PathError'));
   if not Add and (Ownership = 0) then exit;
 
   Status := RegGetValueType(HKCU, 'Environment', 'Path', UnexpandedString, ValueType, 0, 0);
@@ -195,7 +225,7 @@ begin
     Path := '';
     ValueType := RegExpandString;
   end else if (Status <> 0) or not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
-    RaiseException(PathError);
+    RaiseException(CustomMessage('PathError'));
 
   Dir := ExpandConstant('{app}');
   Parts := StringSplitEx(Path, [';'], '"', stAll);
@@ -221,7 +251,7 @@ begin
     end;
     if not Removed then begin
       if not RegWriteDWordValue(HKCU, InstallerKey, 'PathOwnership', 0) then
-        RaiseException(PathError);
+        RaiseException(CustomMessage('PathError'));
       exit;
     end;
   end;
@@ -234,7 +264,7 @@ begin
     Written := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
   if not Add then Ownership := 0;
   if not Written or not RegWriteDWordValue(HKCU, InstallerKey, 'PathOwnership', Ownership) then
-    RaiseException(PathError);
+    RaiseException(CustomMessage('PathError'));
 end;
 
 function Idle(const Name: String): Boolean;
@@ -253,11 +283,63 @@ begin
   end;
 end;
 
-function BusyMessage: String;
+function IdleInstallation: Boolean;
 begin
+  Result := Idle('terraterm.exe') and Idle('terraterm-serial.exe') and
+    Idle('OpenConsole.exe') and Idle('reconsole.exe') and Idle('luncher.exe');
+end;
+
+{ The review process owns the confirmation and the verified process handles.
+  Run this package's helper, never an arbitrary executable in a chosen folder. }
+function EnsureIdle(Removing, Silent: Boolean; var Cancelled: Boolean): String;
+var
+  Reviewer, Mode, Dir: String;
+  Code, I: Integer;
+begin
+  Cancelled := False;
   Result := '';
-  if not (Idle('terraterm.exe') and Idle('terraterm-serial.exe') and Idle('OpenConsole.exe') and Idle('reconsole.exe') and Idle('luncher.exe')) then
-    Result := 'Finish all sessions, including detached ones, close TerraTerm and stop any ReConsole clients and managers using this folder before continuing.';
+  if IdleInstallation then exit;
+  Result := CustomMessage('Busy');
+  if Silent or (UpdateFrom <> '') then exit;
+  Dir := ExpandConstant('{app}');
+  Result := CustomMessage('ReviewFailed');
+  if Removing then begin
+    Mode := 'uninstall';
+    Reviewer := Dir + '\terraterm.exe';
+  end else begin
+    Mode := 'install';
+    Reviewer := ExpandConstant('{tmp}\terraterm.exe');
+    if not FileExists(Reviewer) then ExtractTemporaryFile('terraterm.exe');
+  end;
+  repeat
+    if not SameText(GetSHA256OfFile(Reviewer), '{#ReviewHash}') then exit;
+    if not Exec(Reviewer, '--setup-review ' + Mode + ' ' + ActiveLanguage + ' "' + Dir + '"',
+        ExpandConstant('{sys}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then exit;
+    case Code of
+      0: begin
+        { Allow closing bridge processes to release their images. Never assume
+          that ending the reviewed sessions released every file. }
+        for I := 1 to 8 do begin
+          if IdleInstallation then begin
+            Result := '';
+            exit;
+          end;
+          Sleep(125);
+        end;
+      end;
+      2: begin
+        Cancelled := True;
+        Result := CustomMessage('Cancelled');
+        exit;
+      end;
+      3: begin
+        Result := CustomMessage('StopFailed');
+        exit;
+      end;
+    else
+      exit;
+    end;
+  until False;
 end;
 
 function MatchesUpdate(const Dir: String): Boolean;
@@ -279,10 +361,11 @@ var
   Entry: TFindRec;
   Dir, Previous: String;
   I: Integer;
+  Cancelled: Boolean;
 begin
   Dir := ExpandConstant('{app}');
   if UpdateFrom <> '' then begin
-    Result := 'This update no longer matches the installed TerraTerm.';
+    Result := CustomMessage('UpdateMismatch');
     if not MatchesUpdate(Dir) then exit;
     { The GUI started us on its way out. Never shut down a running session. }
     for I := 1 to 60 do begin
@@ -291,16 +374,24 @@ begin
     end;
     if not MatchesUpdate(Dir) then exit;
   end;
-  Result := BusyMessage;
-  if Result <> '' then exit;
+  Result := '';
   if (Pos(';', Dir) <> 0) or (Pos('%', Dir) <> 0) then begin
-    Result := 'The installer adds this folder to your PATH. Choose a folder without semicolons or percent signs.';
+    Result := CustomMessage('PathInvalid');
     exit;
   end;
-  if UpdateFrom <> '' then exit;
   if RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Previous) and (Previous <> '') then begin
     if not SameText(Dir, RemoveBackslashUnlessRoot(Previous)) then
-      Result := 'Upgrade TerraTerm in its installed folder or uninstall it first.';
+      Result := CustomMessage('WrongDir')
+    else begin
+      Result := EnsureIdle(False, WizardSilent, Cancelled);
+      { The Cancel button stays disabled during PrepareToInstall. Queue the
+        normal close until the wizard has processed the non-empty result. }
+      if Cancelled then PostMessage(WizardForm.Handle, $0010, 0, 0);
+    end;
+    exit;
+  end;
+  if UpdateFrom <> '' then begin
+    Result := CustomMessage('UpdateMismatch');
     exit;
   end;
   if not DirExists(Dir) then exit;
@@ -308,7 +399,7 @@ begin
     try
       repeat
         if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
-          Result := 'Select an empty folder to install TerraTerm.';
+          Result := CustomMessage('EmptyDir');
           exit;
         end;
       until not FindNext(Entry);
@@ -345,7 +436,7 @@ var
 begin
   if not RegKeyExists(HKCU, Owners) then exit;
   if not RegGetValueNames(HKCU, Owners, Names) then
-    RaiseException('Could not read ReConsole startup registrations.');
+    RaiseException(CustomMessage('StartupReadError'));
   Image := ExpandConstant('{app}\luncher.exe');
   for I := 0 to GetArrayLength(Names) - 1 do begin
     if Names[I] = 'ReConsole' then Instance := 'default'
@@ -357,27 +448,31 @@ begin
     if not SameText(Command, '"' + Image + '" ' + Args + 'logon') then continue;
     for J := 1 to Length(Instance) do
       if Pos(Instance[J], 'abcdefghijklmnopqrstuvwxyz0123456789-_') = 0 then
-        RaiseException('Invalid ReConsole instance name.');
+        RaiseException(CustomMessage('InvalidInstance'));
     if not SameText(GetSHA256OfFile(Image), '{#LauncherHash}') then
-      RaiseException('The installed ReConsole launcher has changed.');
+      RaiseException(CustomMessage('BadLauncher'));
     if not Exec(Image, Args + 'uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      RaiseException('Cannot remove the ReConsole startup entry for ' + Instance + '.');
+      RaiseException(FmtMessage(CustomMessage('StartupRemoveError'), [Instance]));
   end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Reason: String;
+  Cancelled: Boolean;
 begin
   if CurUninstallStep <> usUninstall then exit;
   try
-    Reason := BusyMessage;
-    if Reason <> '' then RaiseException(Reason);
-    RemoveServiceStartup;
-    UpdatePath(False);
-    UpdateExplorer(False);
+    Reason := EnsureIdle(True, UninstallSilent, Cancelled);
+    if not Cancelled then begin
+      if Reason <> '' then RaiseException(Reason);
+      RemoveServiceStartup;
+      UpdatePath(False);
+      UpdateExplorer(False);
+    end;
   except
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
     Abort;
   end;
+  if Cancelled then Abort;
 end;

@@ -56,7 +56,7 @@ jobs:
           ):
               raise SystemExit("Expected X.Y.Z or X.Y.Z-beta.N with 16-bit components")
           deps = manifest["dependencies"]
-          names = ("reconsole", "reconsole-protocol", "reconsole-platform-windows")
+          names = ("reconsole", "reconsole-protocol", "reconsole-platform-windows", "reconsole-tty")
           core = os.environ.get("CORE") or "9c174d08562b7f10f0a32f975e82f25b523fdeac"
           if not re.fullmatch("[a-f0-9]{40}", core):
               raise SystemExit("core_rev must be a full commit SHA")
@@ -360,7 +360,9 @@ jobs:
 
           Windows x64: verify the SHA-256 checksum, then run **terraterm-setup-x64.exe** or extract **terraterm-windows-x64.zip**. Both include persistent OpenConsole.exe and [ReConsole](https://github.com/rede97/ReConsole/tree/$RECONSOLE). Setup adds the installation folder to your user PATH, offers **Open TerraTerm here** in File Explorer and installs verified updates silently on exit. The portable ZIP leaves the system unchanged and checks for updates manually.
 
-          **Remote compatibility:** SSH sessions require the ReConsole v2 handshake. Upgrade the remote bridge and manager together before connecting. Older clients and services cannot connect across this change. Restarting the manager disconnects clients but preserves running terminal hosts. New hosts support paged scrollback.
+          **Upgrading or uninstalling:** Setup now shows the number of active local services, sessions and SSH connections in English or Simplified Chinese. Save your work before choosing **End all and continue**. This stops programs in those sessions, including detached ones. Silent updates wait for files to be free and never end sessions.
+
+          **Remote compatibility:** Remote sessions require the ReConsole v2 handshake. Upgrade the remote bridge and manager together before connecting. Restarting the manager disconnects clients but preserves running terminal hosts.
 
           For a bug report, choose **Settings → General → Diagnostics → Export ZIP**. Diagnostics stay local. Crash minidumps can contain sensitive data and are excluded unless you explicitly include one." \
             terraterm-setup-x64.exe terraterm-setup-x64.exe.sha256 \

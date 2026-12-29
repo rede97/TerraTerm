@@ -64,7 +64,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Option<Options>> 
 }
 
 fn main() -> ExitCode {
-    let result = parse(env::args().skip(1)).and_then(|opts| match opts {
+    let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--setup-review") {
+        args.next();
+        return terraterm::review_installation(args);
+    }
+    let result = parse(args).and_then(|opts| match opts {
         Some(opts) => terraterm::run(opts).map(|_| true),
         None => Ok(false),
     });

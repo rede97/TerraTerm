@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One background job per application, shared by all native windows.
-mod install;
+pub(crate) mod install;
 mod release;
 
 use cpui::Ui;

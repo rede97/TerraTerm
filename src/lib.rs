@@ -26,5 +26,7 @@ mod workspace;
 /// The app version, shown on the welcome watermark and in Settings → General.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[doc(hidden)]
+pub use service::maintenance::review_installation;
 pub use ui::app::{TerraTerm, run};
 pub use workspace::{Launch, Options};

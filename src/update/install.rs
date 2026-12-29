@@ -31,28 +31,36 @@ use windows_sys::{
     w,
 };
 
-fn installed() -> bool {
-    let registration = |name| -> Option<OsString> {
-        let mut data = [0u16; 1024];
-        let mut size = size_of_val(&data) as u32;
-        // SAFETY: the key and value names are terminated; size is in bytes.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TerraTerm_is1"),
-                name,
-                RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-                null_mut(),
-                data.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        if status != 0 {
-            return None;
-        }
-        let value = data.get(..size as usize / 2)?.strip_suffix(&[0])?;
-        (!value.is_empty() && !value.contains(&0)).then(|| OsString::from_wide(value))
+fn registration(name: windows_sys::core::PCWSTR) -> Option<OsString> {
+    let mut data = [0u16; 1024];
+    let mut size = size_of_val(&data) as u32;
+    // SAFETY: the key and value names are terminated; size is in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TerraTerm_is1"),
+            name,
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
     };
+    if status != 0 {
+        return None;
+    }
+    let value = data.get(..size as usize / 2)?.strip_suffix(&[0])?;
+    (!value.is_empty() && !value.contains(&0)).then(|| OsString::from_wide(value))
+}
+
+pub(crate) fn matches_directory(dir: &Path) -> bool {
+    profiles::local_path(dir)
+        && [w!("InstallLocation"), w!("Inno Setup: App Path")]
+            .into_iter()
+            .all(|name| registration(name).is_some_and(|path| Path::new(&path) == dir))
+}
+
+fn installed() -> bool {
     let Some(location) = registration(w!("InstallLocation")) else {
         return false;
     };
