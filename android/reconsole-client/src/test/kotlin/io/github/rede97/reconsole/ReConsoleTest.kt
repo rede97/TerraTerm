@@ -429,6 +429,101 @@ class ReConsoleTest {
         assertEquals("OpenConsole.exe", windowTitle("OpenConsole.exe"))
     }
 
+    private val detailTarget = SessionRef("work", 4294967295L)
+    private val detailReply = """{"ok":{"name":"work","status":"attached","auto_remove":false,
+        "cwd":"/launch","command":["tool","two words","","sensitive-token","a\nb","中文"],
+        "host":{"name":"work","pid":4294967295,"cols":132,"rows":43,"attached":true,
+            "started_at_ms":1770703445000,"cwd":"/current","title":"Editor","profile":"Workspace",
+            "history":{"budget_rows":10000,"stored_rows":9,"budget_bytes":16777216,"stored_bytes":4096}},
+        "occupant":{"name":"phone","app":"terraterm","platform":"android"},"observers":2}}"""
+
+    @Test fun detailIsBoundToTheSelectedHostAndKeepsArgumentsOutOfDiagnostics() {
+        val channel = Channel(detailReply, hello = serverHello(platform = "windows", features = """["observe"]"""))
+        val info = service.info(channel, detailTarget)
+        assertEquals(JsonParser.parseString("""{"op":"info","name":"work","pid":4294967295}"""), channel.request("info"))
+        assertEquals(detailTarget, info.target)
+        assertEquals(true, info.named)
+        assertTrue(info.attached)
+        assertEquals(1770703445000L, info.startedAtMs)
+        assertEquals(132 to 43, info.cols to info.rows)
+        assertEquals("Editor", info.title)
+        assertEquals("Workspace", info.profile)
+        assertEquals("/launch" to "/current", info.launchDirectory to info.directory)
+        assertEquals(listOf("tool", "two words", "", "sensitive-token", "a\nb", "中文"), info.command)
+        assertFalse(info.toString().contains("sensitive-token"))
+        assertFalse(info.command.toString().contains("sensitive-token"))
+        assertEquals(SessionHistory(10000, 9, 16777216, 4096), info.history)
+        assertTrue(info.canObserve)
+        assertEquals(2, info.observers)
+        assertEquals(SessionOccupant("phone", "terraterm", "android"), info.occupant)
+    }
+
+    @Test fun oldServiceLacksSeatLabelsAndMayReportOnlyPartialHistory() {
+        val old = """{"ok":{"name":"work","status":"detached","command":["sh"],"auto_remove":true,
+            "host":{"pid":4294967295,"cols":80,"rows":24}}}"""
+        val info = service.info(Channel(old), detailTarget)
+        assertEquals(false, info.named)
+        assertFalse(info.attached)
+        assertNull(info.history)
+        assertNull(info.observers)
+        assertNull(info.occupant)
+        assertNull(info.startedAtMs)
+        assertNull(info.profile)
+        assertNull(info.directory)
+        assertFalse(info.canObserve)
+        val partial = old.replace("\"rows\":24", """"rows":24,"history":{"budget_bytes":0}""")
+        assertEquals(SessionHistory(null, null, 0, null), service.info(Channel(partial), detailTarget).history)
+    }
+
+    @Test fun detailNeverFollowsAReplacedSessionOrReturnsContradictoryHostData() {
+        for (stale in listOf(detailReply.replace("work", "other"), detailReply.replace("4294967295", "4"),
+            """{"ok":{"name":"work","status":"exited"}}""", """{"error":"secret argv"}""")) {
+            val channel = Channel(stale)
+            fails(Failure.Service) { service.info(channel, detailTarget) }
+            channel.request("info")
+        }
+        for (bad in listOf(
+            detailReply.replace("\"cols\":132", "\"cols\":0"),
+            detailReply.replace("\"rows\":43", "\"rows\":\"43\""),
+            detailReply.replace("\"attached\":true", "\"attached\":false"),
+            detailReply.replace("\"name\":\"phone\"", "\"name\":\"unsafe\\nlabel\""),
+            detailReply.replace("\"stored_rows\":9", "\"stored_rows\":-1"),
+            detailReply.replace("\"observers\":2", "\"observers\":-1"),
+            detailReply.replace("\"pid\":4294967295", "\"pid\":0"),
+            detailReply.replace("\"host\":{", "\"host\":{\"pid\":1,"),
+            detailReply.replace("\"tool\"", "42"),
+            detailReply.replace("sensitive-token", "x\\u0000y"),
+        )) fails(Failure.Protocol) { service.info(Channel(bad), detailTarget) }
+    }
+
+    @Test fun guardedStopRequiresConfirmationAndNeverRetriesOnASeatConflictOrOldHost() {
+        val unconfirmed = Channel()
+        assertThrows(IllegalArgumentException::class.java) {
+            service.killFor(unconfirmed, detailTarget, expectedAttached = false, confirmed = false)
+        }
+        assertEquals(0, unconfirmed.output.size())
+        for (target in listOf(SessionRef("work", 0), SessionRef("work", 4294967296), SessionRef("oops bad", 1))) {
+            val channel = Channel()
+            assertThrows(IllegalArgumentException::class.java) { service.info(channel, target) }
+            assertThrows(IllegalArgumentException::class.java) { service.killFor(channel, target, false, true) }
+            assertEquals(0, channel.output.size())
+        }
+        for (occupied in listOf(true, false)) {
+            val expected = JsonParser.parseString("""{"op":"kill_for","name":"work","pid":4294967295,"attached":$occupied}""")
+            val ok = Channel(ack)
+            service.killFor(ok, detailTarget, expectedAttached = occupied, confirmed = true)
+            assertEquals(expected, ok.request("kill_for"))
+            for (message in listOf("seat changed", "unsupported method")) {
+                val refused = Channel("""{"error":"$message"}""", ack)
+                fails(Failure.Service) { service.killFor(refused, detailTarget, occupied, true) }
+                assertEquals(expected, refused.request("kill_for"))
+            }
+            val invalid = Channel("""{"ok":false}""", ack)
+            fails(Failure.Protocol) { service.killFor(invalid, detailTarget, occupied, true) }
+            assertEquals(expected, invalid.request("kill_for"))
+        }
+    }
+
     @Test fun timelineUsesProcessCreationTimeAndExplicitNamingNotTheNamePrefix() {
         val labels = service.labels(Channel("""{"ok":[
             {"name":"run-work","auto_remove":false,"host":{"pid":4}},

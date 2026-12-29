@@ -770,7 +770,80 @@ internal object ReConsoleJson {
         }
     }
 
-    private fun JsonReader.row(): RemoteSession {
+    // Only the explicit, one-shot info parser allocates these fields. Neither watch
+    // nor launch acknowledgements should retain an argv or a client's identity.
+    private class DetailFields {
+        var cols: Int? = null
+        var rows: Int? = null
+        var attached: Boolean? = null
+        var history: SessionHistory? = null
+        var launchDirectory: String? = null
+        var named: Boolean? = null
+        var command: List<String>? = null
+        var occupant: SessionOccupant? = null
+        var observers: Int? = null
+    }
+
+    private fun JsonReader.sessionHistory(): SessionHistory {
+        var budgetRows: Long? = null
+        var storedRows: Long? = null
+        var budgetBytes: Long? = null
+        var storedBytes: Long? = null
+        fields {
+            when (it) {
+                "budget_rows" -> budgetRows = nonnegativeLong()
+                "stored_rows" -> storedRows = nonnegativeLong()
+                "budget_bytes" -> budgetBytes = nonnegativeLong()
+                "stored_bytes" -> storedBytes = nonnegativeLong()
+                else -> skipValue()
+            }
+        }
+        return SessionHistory(budgetRows, storedRows, budgetBytes, storedBytes)
+    }
+
+    private fun JsonReader.occupant(): SessionOccupant {
+        var name: String? = null
+        var app: String? = null
+        var platform: String? = null
+        fields {
+            when (it) {
+                "name" -> name = identifier()
+                "app" -> app = identifier()
+                "platform" -> platform = identifier()
+                else -> skipValue()
+            }
+        }
+        return SessionOccupant(name ?: invalid(), app ?: invalid(), platform ?: invalid())
+    }
+
+    private fun JsonReader.detailField(key: String, detail: DetailFields) {
+        when (key) {
+            "cwd" -> detail.launchDirectory = hint(4096)
+            "auto_remove" -> detail.named = !nextBoolean()
+            "command" -> {
+                // A launch request can contain more arguments than a saved profile.
+                val argv = array(65536) { text().also { if (!it.validArgument()) invalid() } }
+                if (argv.firstOrNull().isNullOrEmpty()) invalid()
+                detail.command = argv
+            }
+            "occupant" -> detail.occupant = optional { occupant() }
+            "observers" -> detail.observers = count()
+            else -> skipValue()
+        }
+    }
+
+    fun detail(bytes: ByteArray, target: SessionRef, canObserve: Boolean): SessionDetail = reply(bytes) {
+        val d = DetailFields()
+        val session = row(d)
+        if (session.name != target.name || session.pid != target.pid) throw RemoteError(Failure.Service)
+        val occupied = session.status == "attached"
+        if (d.attached?.let { it != occupied } == true || (!occupied && d.occupant != null)) invalid()
+        SessionDetail(target, session.status, session.startedAtMs, d.cols ?: invalid(), d.rows ?: invalid(),
+            session.title, session.directory, d.launchDirectory, d.named, session.profile,
+            d.command ?: invalid(), d.occupant, d.history, canObserve, d.observers)
+    }
+
+    private fun JsonReader.row(detail: DetailFields? = null): RemoteSession {
         var name: String? = null
         var status: String? = null
         var pid: Long? = null
@@ -778,6 +851,7 @@ internal object ReConsoleJson {
         var directory: String? = null
         var profile: String? = null
         var startedAtMs: Long? = null
+        var hostName: String? = null
         fields {
             when (it) {
                 "name" -> name = identifier()
@@ -789,12 +863,20 @@ internal object ReConsoleJson {
                         "title" -> if (peek() == JsonToken.NULL) nextNull() else title = windowTitle(text())
                         "cwd" -> directory = hint(4096)
                         "profile" -> profile = hint(128)
-                        else -> skipValue()
+                        else -> if (detail == null) skipValue() else when (key) {
+                            "name" -> hostName = identifier()
+                            "attached" -> detail.attached = nextBoolean()
+                            "cols" -> detail.cols = integer().takeIf { n -> n in 2..500 } ?: invalid()
+                            "rows" -> detail.rows = integer().takeIf { n -> n in 2..300 } ?: invalid()
+                            "history" -> detail.history = optional { sessionHistory() }
+                            else -> skipValue()
+                        }
                     }
                 }
-                else -> skipValue()
+                else -> if (detail == null) skipValue() else detailField(it, detail)
             }
         }
+        if (hostName != null && hostName != name) invalid()
         val state = status ?: invalid()
         when (state) {
             "attached", "detached" -> if (pid == null) invalid()

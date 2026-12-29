@@ -109,7 +109,7 @@ fun ReConsole.launch(
 
 private fun requireGrid(cols: Int, rows: Int) = require(cols in 2..500 && rows in 2..300)
 
-private fun SessionRef.validate() = require(validIdentifier(name) && pid in 1..0xffff_ffffL)
+internal fun SessionRef.validate() = require(validIdentifier(name) && pid in 1..0xffff_ffffL)
 
 /** The caller retains the interactive channel. Never infer record framing from the first VT bytes. */
 fun ReConsole.attach(bridge: Bridge, target: SessionRef, cols: Int, rows: Int): TerminalReader {
