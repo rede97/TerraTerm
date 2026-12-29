@@ -17,7 +17,7 @@ import org.junit.Test
 
 internal fun serverHello(
     major: Int = 2, minor: Int = 0, version: String = "0.2.0-beta.1+test", platform: String = "linux",
-    features: String = """["scrollback","install_key"]""",
+    features: String = """["scrollback","recent","install_key"]""",
 ) = """{"ok":{"protocol":{"major":$major,"minor":$minor},"version":"$version","platform":"$platform","capabilities":$features}}"""
 
 internal fun ByteBuffer.readObject(): JsonObject {
@@ -27,7 +27,7 @@ internal fun ByteBuffer.readObject(): JsonObject {
 
 internal fun ByteBuffer.expectHello(name: String, app: String = "terraterm", platform: String = "android") {
     val expected = """{"op":"hello","client":{"name":"$name","app":"$app","platform":"$platform"},
-        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","install_key"]}"""
+        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key"]}"""
     assertEquals(JsonParser.parseString(expected), readObject())
 }
 
@@ -214,16 +214,92 @@ class ReConsoleTest {
         fun peer(platform: String, features: String) = ReConsoleJson.hello(
             serverHello(minor = 7, version = "4.8.2", platform = platform, features = features).encodeToByteArray()
         )
-        val common = """["scrollback","install_key"]"""
+        val common = """["scrollback","recent","install_key"]"""
         val linux = peer("linux", common)
         assertFalse(linux.limited)
         assertFalse(linux.missing(Feature.Observe))
-        assertTrue(peer("linux", """["install_key"]""").limited)
-        assertTrue(peer("linux", """["scrollback"]""").limited)
+        assertTrue(peer("linux", """["recent","install_key"]""").limited)
+        assertTrue(peer("linux", """["scrollback","recent"]""").limited)
+        assertTrue(peer("linux", """["scrollback","install_key"]""").missing(Feature.Recent))
         val windows = peer("windows", common)
         assertTrue(windows.limited)
         assertTrue(windows.missing(Feature.Observe))
-        assertFalse(peer("windows", """["scrollback","observe","install_key"]""").limited)
+        assertFalse(peer("windows", """["scrollback","observe","recent","install_key"]""").limited)
+    }
+
+    @Test fun staleProfilesNeverRetryWithADifferentSnapshotOrExposeServerText() {
+        val original = ShellProfile("Work", listOf("tool", "private", ""), ProfileKind.Saved)
+        val stale = """{"error":"changed command: private"}"""
+        val edit = Channel(stale, ack)
+        fails(Failure.Service) { service.saveProfile(edit, original, original.copy(name = "WORK")) }
+        val expected = JsonParser.parseString("""{"name":"Work","command":["tool","private",""]}""")
+        assertEquals(expected, edit.request("profile.update")["old"])
+        val remove = Channel(stale, ack)
+        fails(Failure.Service) { service.removeProfile(remove, original) }
+        assertEquals(expected, remove.request("profile.remove")["old"])
+        for (bad in listOf("""{"ok":"true"}""", """{"ok":false}""", """{"ok":true,"ok":true}""")) {
+            fails(Failure.Protocol) { service.saveProfile(Channel(bad), null, original) }
+        }
+    }
+
+    @Test fun recentLaunchesKeepOnlyDisplayMetadataAndReplayTheExactIdOnAFreshChannel() {
+        val channel = Channel("""{"ok":[
+            {"id":"A_b-2","command":["/opt/My\u001bTool","two words","","private"],"cwd":"/a\u202eb ",
+             "host":{"cwd":"/live"},"history":1048576,"last_used_ms":1767225600000},
+            {"id":"a_b-2","cwd":"C:\\Home","command":["reconsole:serial:v1","{\"port\":\"com42\",\"baud\":115200}"]},
+            {"id":"7","command":["C:\\Apps\\TerraTerm-Serial.exe","{\"port\":\"COM1\"}"],"cwd":"D:\\","last_used_ms":null}
+        ]}""")
+        val launches = service.recent(channel)
+        assertEquals(JsonParser.parseString("""{"op":"recent.list"}"""), channel.request("recent.list"))
+        assertEquals(listOf(
+            RecentLaunch("A_b-2", "/opt/My Tool", "/a b ", 1767225600000L),
+            RecentLaunch("a_b-2", "COM42", """C:\Home""", null),
+            RecentLaunch("7", "COM1", "D:\\", null),
+        ), launches)
+        assertFalse(launches.toString().contains("private"))
+        val replay = Channel("""{"ok":{"name":"run-new","status":"detached","host":{"pid":12,"shell_pid":8}}}""")
+        assertEquals(SessionRef("run-new", 12), service.replay(replay, launches.first().id))
+        assertEquals(JsonParser.parseString("""{"op":"recent.start","id":"A_b-2"}"""), replay.request("recent.start"))
+        val stale = Channel("""{"error":"missing private recipe"}""", ack)
+        fails(Failure.Service) { service.replay(stale, "A_b-2") }
+        stale.request("recent.start")
+    }
+
+    @Test fun recentRequiresCapabilityPerChannelAndInvalidIdsNeverReachTheHost() {
+        assertTrue(service.recent(Channel("""{"ok":[]}""")).isEmpty())
+        val hello = serverHello(features = """["scrollback","install_key","Recent"]""")
+        val list = Channel(hello = hello)
+        fails(Failure.Missing(Feature.Recent)) { service.recent(list) }
+        list.helloOnly()
+        val start = Channel(hello = hello)
+        fails(Failure.Missing(Feature.Recent)) { service.replay(start, "A_b-2") }
+        start.helloOnly()
+        for (id in listOf("", "two words", "../job", "项", "id\n", "a".repeat(65))) {
+            val channel = Channel()
+            assertThrows(IllegalArgumentException::class.java) { service.replay(channel, id) }
+            assertEquals(0, channel.output.size())
+        }
+    }
+
+    @Test fun malformedOrOversizedRecentEntriesFailTheWholeListWithoutLeakingArguments() {
+        val good = """{"id":"a","cwd":"/start","command":["app","private"]}"""
+        val tooMany = (0..100).joinToString(",") { good.replace("\"a\"", "\"$it\"") }
+        for (bad in listOf(
+            "$good,$good", tooMany, good.replace("\"a\"", "1"), good.replace("\"a\"", "\"../a\""),
+            good.replace("\"a\"", """"a","id":"b""""), good.replace("\"/start\"", "null"),
+            good.replace("\"/start\"", "\"relative\""), good.replace("\"cwd\"", "\"other\""),
+            good.replace("\"command\"", "\"other\""), good.replace("\"app\",\"private\"", ""),
+            good.replace("app", ""), good.replace("\"private\"", "2"),
+            good.replace("private", "\\u0000"), good.replace("private", "z".repeat(256 * 1024 + 1)),
+            good.replace("\"private\"", "\"\",".repeat(4095) + "\"\""),
+            good.replace("app", "reconsole:serial:v1"), good.replace("app", "reconsole:serial-profile:v1"),
+            good.dropLast(1) + ""","history":"1"}""", good.dropLast(1) + ""","last_used_ms":"1"}""",
+            good.dropLast(1) + ""","last_used_ms":-1}""", good.dropLast(1) + ""","last_used_ms":1.0}""",
+            good.dropLast(1) + ""","last_used_ms":9223372036854775808}""",
+        )) {
+            fails(Failure.Protocol) { service.recent(Channel("""{"ok":[$bad]}""")) }
+        }
+        fails(Failure.Protocol) { service.recent(Channel(tail = length(8 * 1024 * 1024 + 8))) }
     }
 
     @Test fun watchPublishesOnlySnapshotsAndReplacesWholeRows() {

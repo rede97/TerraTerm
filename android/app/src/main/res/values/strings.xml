@@ -6,7 +6,6 @@
     <string name="back">Back</string>
     <string name="save">Save</string>
     <string name="clear_field">Clear %1$s</string>
-    <string name="edit">Edit</string>
     <string name="cancel">Cancel</string>
     <string name="remove">Remove</string>
 
@@ -25,7 +24,6 @@
 
     <string name="add_host">Add host</string>
     <string name="edit_host">Edit host</string>
-    <string name="host_details">Host details</string>
     <string name="remove_host">Remove host</string>
     <string name="remove_confirm">Remove %1$s (%2$s)? Sessions and public keys on the host are not removed.</string>
     <string name="alias">Alias (optional)</string>

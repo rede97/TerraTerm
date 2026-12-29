@@ -72,8 +72,9 @@ internal data class Host(
     val keyFingerprint: String? = null,
     val keyInstalled: Boolean = false,
     val platform: HostPlatform? = null,
+    val temporary: Boolean = false,
 ) {
-    val title get() = alias.ifEmpty { address }
+    val title get() = alias.ifEmpty { address }.let { if (temporary) "[ADB] $it" else it }
     val destination: String get() = if (':' in address) "$user@[$address]:$port" else "$user@$address:$port"
 
     private fun sameService(other: Host) = address.equals(other.address, ignoreCase = true) &&
@@ -89,9 +90,9 @@ internal data class Host(
     fun forgetServer() = withoutHostKey().copy(pin = null, platform = null)
 
     fun edited(original: Host): Host = if (id == original.id && sameTarget(original)) {
-        copy(address = original.address, service = original.service, pin = original.pin,
+        copy(address = original.address, service = original.service, pin = original.pin, temporary = original.temporary,
             keyFingerprint = original.keyFingerprint, keyInstalled = original.keyInstalled, platform = original.platform)
-    } else forgetServer()
+    } else forgetServer().copy(temporary = original.temporary)
 
     enum class Problem { Address, Port, User, Service, Program, Duplicate }
 

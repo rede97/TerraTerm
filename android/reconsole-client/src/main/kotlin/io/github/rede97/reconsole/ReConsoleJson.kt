@@ -7,11 +7,16 @@ import com.google.gson.stream.JsonToken
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStreamReader
+import java.io.Reader
+import java.io.StringReader
 
 /** Parse complete frames, never a Reader backed directly by the SSH stream. */
 internal object ReConsoleJson {
     private const val MAX_SESSIONS = 4096
     private const val MAX_PROFILES = 4096
+    private const val MAX_PROFILE_BYTES = 30 * 1024
+    private const val MAX_CATALOG_BYTES = 8 * 1024 * 1024
+    const val MAX_RECENT_REPLY = MAX_CATALOG_BYTES + 7 // {"ok":...}
     private const val MAX_CATALOG_ARGS = 128 * 1024
     private const val MAX_ARGS = 4096
     private const val MAX_STRING_BYTES = 256 * 1024
@@ -21,8 +26,11 @@ internal object ReConsoleJson {
 
     private inline fun <T> decode(bytes: ByteArray, maxString: Int = MAX_STRING_BYTES, read: JsonReader.() -> T): T {
         if (bytes.size > maxString) boundStrings(bytes, maxString)
-        val input = ByteArrayInputStream(bytes)
-        val json = JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder()))
+        return decode(InputStreamReader(ByteArrayInputStream(bytes), Charsets.UTF_8.newDecoder()), read)
+    }
+
+    private inline fun <T> decode(input: Reader, read: JsonReader.() -> T): T {
+        val json = JsonReader(input)
         json.strictness = Strictness.STRICT
         json.nestingLimit = 32
         try {
@@ -337,26 +345,50 @@ internal object ReConsoleJson {
         path ?: invalid()
     }
 
+    private fun String.validArgument() = '\u0000' !in this && !unpairedSurrogate.containsMatchIn(this)
+
+    // UTF-8 bytes inside a JSON string, including escapes. Don't build and encode a second
+    // copy of every profile while reading a catalog or checking an edit.
+    private fun String.escapedBytes(): Int {
+        var bytes = 0
+        for (c in this) bytes += when (c) {
+            '"', '\\', '\b', '\u000c', '\n', '\r', '\t' -> 2
+            in '\u0000'..'\u001f', '\u2028', '\u2029' -> 6
+            in '\u0020'..'\u007f' -> 1
+            in '\u0080'..'\u07ff', in '\ud800'..'\udfff' -> 2 // Four bytes per surrogate pair.
+            else -> 3
+        }
+        return bytes
+    }
+
+    fun profileBytes(profile: ShellProfile): Int? {
+        val alias = profile.name
+        if (alias.isEmpty() || alias.length > 128 || alias.first().isWhitespace() || alias.last().isWhitespace() ||
+            alias.codePointCount(0, alias.length) > 64 || controls.containsMatchIn(alias)) return null
+        val argv = profile.command
+        if (argv.size !in 1..MAX_ARGS) return null
+        val program = argv.first()
+        if (program.length > MAX_PROFILE_BYTES || program.isBlank() || controls.containsMatchIn(program)) return null
+        var bytes = """{"name":"","command":[]}""".length + alias.escapedBytes() - 1
+        for (arg in argv) {
+            if (arg.length > MAX_PROFILE_BYTES - bytes || !arg.validArgument()) return null
+            bytes += arg.escapedBytes() + 3 // Quoted value and comma, except before the first value.
+            if (bytes > MAX_PROFILE_BYTES) return null
+        }
+        return bytes
+    }
+
     private fun JsonReader.profile(kind: ProfileKind): ShellProfile {
         var name: String? = null
         var command: List<String>? = null
         fields {
             when (it) {
                 "name" -> name = text()
-                "command" -> command = array(MAX_ARGS) {
-                    text().also { if ('\u0000' in it || unpairedSurrogate.containsMatchIn(it)) invalid() }
-                }
+                "command" -> command = array(MAX_ARGS) { text() }
                 else -> skipValue()
             }
         }
-        val alias = name ?: invalid()
-        if (alias.isEmpty() || alias.trim() != alias || alias.codePointCount(0, alias.length) > 64 ||
-            controls.containsMatchIn(alias)) invalid()
-        val argv = command ?: invalid()
-        val program = argv.firstOrNull() ?: invalid()
-        if (program.isBlank() || controls.containsMatchIn(program) ||
-            argv.sumOf { it.length + 3 } > 30 * 1024) invalid()
-        return ShellProfile(alias, argv, kind)
+        return ShellProfile(name ?: invalid(), command ?: invalid(), kind)
     }
 
     fun catalog(bytes: ByteArray, legacyHome: () -> String): ShellCatalog {
@@ -364,10 +396,16 @@ internal object ReConsoleJson {
         var history: Boolean? = null
         var remaining = MAX_PROFILES
         var args = MAX_CATALOG_ARGS
+        var savedBytes = 1 // Opening bracket; count a separator or the closing bracket per entry.
         fun JsonReader.entry(kind: ProfileKind): ShellProfile {
             if (remaining == 0) invalid()
             remaining--
             val entry = profile(kind)
+            val bytes = profileBytes(entry) ?: invalid()
+            if (kind == ProfileKind.Saved) {
+                savedBytes += bytes + 1
+                if (savedBytes > MAX_CATALOG_BYTES) invalid()
+            }
             args -= entry.command.size
             if (args < 0) invalid()
             return entry
@@ -423,6 +461,59 @@ internal object ReConsoleJson {
             })
         } else profiles
         return ShellCatalog(directory, history ?: windows, shells)
+    }
+
+    private val portName = Regex("[Cc][Oo][Mm][1-9][0-9]{0,4}")
+
+    // The registration's second argument is private JSON. Retain only a validated COM name.
+    private fun serialPort(settings: String): String = decode(StringReader(settings)) {
+        var port: String? = null
+        fields { if (it == "port") port = text() else skipValue() }
+        val name = port ?: invalid()
+        if (!portName.matches(name) || name.substring(3).toInt() > 65535) invalid()
+        name.uppercase()
+    }
+
+    private fun JsonReader.recentProgram(): String {
+        beginArray()
+        val first = text()
+        if (first == SERIAL_PROFILE || !first.validArgument()) invalid()
+        val program = if (first.serialRegistration()) {
+            serialPort(text())
+        } else {
+            var count = 1
+            while (hasNext()) if (++count > MAX_ARGS || !text().validArgument()) invalid()
+            first.display(4096).trim().ifEmpty { invalid() }
+        }
+        endArray()
+        return program
+    }
+
+    fun recent(bytes: ByteArray): List<RecentLaunch> = reply(bytes) {
+        val ids = HashSet<String>()
+        array(100) {
+            var id: String? = null
+            var program: String? = null
+            var directory: String? = null
+            var lastUsed: Long? = null
+            fields {
+                when (it) {
+                    "id" -> id = identifier().also { key -> if (!ids.add(key)) invalid() }
+                    "command" -> program = recentProgram()
+                    "cwd" -> {
+                        val path = text()
+                        if (!path.startsWith('/') && !path.startsWith("\\\\") && !drive.containsMatchIn(path)) invalid()
+                        directory = path.display(4096)
+                    }
+                    "history" -> unsigned()
+                    "last_used_ms" -> if (peek() == JsonToken.NULL) nextNull() else {
+                        lastUsed = unsigned().toLong().takeIf { time -> time >= 0 } ?: invalid()
+                    }
+                    else -> skipValue()
+                }
+            }
+            RecentLaunch(id ?: invalid(), program ?: invalid(), directory ?: invalid(), lastUsed)
+        }
     }
 
     fun launched(bytes: ByteArray): SessionRef = reply(bytes) {

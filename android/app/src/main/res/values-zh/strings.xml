@@ -5,7 +5,6 @@
     <string name="back">返回</string>
     <string name="save">保存</string>
     <string name="clear_field">清空%1$s</string>
-    <string name="edit">编辑</string>
     <string name="cancel">取消</string>
     <string name="remove">移除</string>
 
@@ -24,7 +23,6 @@
 
     <string name="add_host">添加主机</string>
     <string name="edit_host">编辑主机</string>
-    <string name="host_details">主机详情</string>
     <string name="remove_host">移除主机</string>
     <string name="remove_confirm">移除 %1$s（%2$s）？不会结束会话，也不会移除主机上的公钥。</string>
     <string name="alias">别名（可选）</string>

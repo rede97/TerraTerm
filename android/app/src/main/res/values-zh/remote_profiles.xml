@@ -1,0 +1,21 @@
+<resources>
+    <string name="profile_launch_help">点按启动配置可新建会话。点按「+」可将主机上的 Shell 另存为共享配置。</string>
+    <string name="profile_shared">保存在主机上 · 多设备共享</string>
+    <string name="profile_add">添加启动配置</string>
+    <string name="profile_edit">编辑启动配置</string>
+    <string name="profile_edit_named">编辑“%1$s”</string>
+    <string name="profile_copy_named">将“%1$s”另存为启动配置</string>
+    <string name="profile_remove">移除启动配置</string>
+    <string name="profile_remove_confirm">从 %2$s 移除“%1$s”？使用此账户和服务实例的所有设备都会受到影响。正在运行的会话和启动历史将保留。</string>
+    <string name="profile_name">配置名称</string>
+    <string name="profile_program">可执行文件名或路径</string>
+    <string name="profile_privacy">使用此账户和服务实例的设备共享这份启动配置。请勿填写密码或令牌。</string>
+    <string name="profile_arguments_help">按顺序逐项填写参数，空格和引号会原样传入。留空会传入一个空字符串。</string>
+    <string name="profile_argument">参数</string>
+    <string name="profile_remove_argument">移除第 %1$d 个参数</string>
+    <string name="profile_add_argument">添加参数</string>
+    <string name="profile_invalid_name">名称限 1–64 个字符，不含控制字符，首尾不能有空白。</string>
+    <string name="profile_invalid_program">请填写可执行文件名或路径，不含控制字符。</string>
+    <string name="profile_invalid_template">请使用非串口程序，确保文本有效且不含空字符（NUL）。整份配置不能超过 30 KiB。</string>
+    <string name="profile_rejected">ReConsole 拒绝了更改。名称可能已被占用，或配置已变更。请检查权限，或返回列表刷新后再试。</string>
+</resources>

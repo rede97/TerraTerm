@@ -1,0 +1,15 @@
+<resources>
+    <string name="remote_configuration">Configuration</string>
+    <string name="remote_profiles">ReConsole profiles</string>
+    <string name="remote_status">Remote status</string>
+    <string name="remote_sessions">Sessions</string>
+    <string name="remote_history">History</string>
+    <string name="remote_usage">In use: %1$d · Idle: %2$d</string>
+    <string name="disconnect_live">Disconnect from %1$s? This phone will release its sessions. Remote processes will keep running.</string>
+    <string name="connect_for_sessions">Connect to see running sessions on this host.</string>
+    <string name="connect_for_history">Connect to see recent launches on this host.</string>
+    <string name="no_recent_support">This ReConsole service does not support launch history.</string>
+    <string name="no_recent_launches">No recent launches on this host.</string>
+    <string name="replay_title">Start a new session?</string>
+    <string name="replay_explain">This uses the original program, arguments and working directory saved on the host. It does not attach to an existing session.</string>
+</resources>

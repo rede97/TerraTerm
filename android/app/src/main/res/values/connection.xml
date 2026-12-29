@@ -1,5 +1,5 @@
 <resources>
-    <string name="host_help">On the Dashboard, tap a host to connect or its icon for details.</string>
+    <string name="host_help">Tap a host to see its details, edit the connection or manage security and trust.</string>
     <string name="host_connection">Connection</string>
     <string name="host_advanced">Advanced · ReConsole</string>
     <string name="automatic_path">Automatic path</string>
@@ -56,8 +56,6 @@
     <string name="paste_warning">This text contains line breaks or control characters. It could run commands on %1$s.</string>
     <string name="occupied">In use</string>
     <string name="available">Available</string>
-    <string name="exited">Exited</string>
-    <string name="unknown">Unavailable</string>
     <string name="service_value">ReConsole · %1$s</string>
     <string name="checking_key">Reading the SSH host key…</string>
     <string name="ssh_fingerprint">SSH host fingerprint</string>

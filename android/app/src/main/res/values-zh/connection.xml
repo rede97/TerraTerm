@@ -1,5 +1,5 @@
 <resources>
-    <string name="host_help">在概览中点按主机即可连接，点按主机图标查看详情。</string>
+    <string name="host_help">点按主机可查看详情、编辑连接配置，或管理安全与信任。</string>
     <string name="host_connection">连接信息</string>
     <string name="host_advanced">高级 · ReConsole</string>
     <string name="automatic_path">自动查找路径</string>
@@ -56,8 +56,6 @@
     <string name="paste_warning">文本含换行或控制字符，粘贴后可能在 %1$s 上执行命令。</string>
     <string name="occupied">他端占用</string>
     <string name="available">空闲</string>
-    <string name="exited">已结束</string>
-    <string name="unknown">不可用</string>
     <string name="service_value">ReConsole · %1$s</string>
     <string name="checking_key">正在获取 SSH 主机指纹…</string>
     <string name="ssh_fingerprint">SSH 主机指纹</string>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,94 +12,159 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.rede97.reconsole.Feature
+import io.github.rede97.reconsole.ShellProfile
 import io.github.rede97.terraterm.Host
-import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
+import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.Installation
 import io.github.rede97.terraterm.remote.Stage
 
+internal enum class HostPage { Overview, Configuration, Security, Profiles, Status, NewSession }
+
 @Composable
-internal fun HostDetails(
-    host: Host, client: Connection?, settings: LocalSettings, security: Boolean, openSecurity: () -> Unit,
-    connect: () -> Unit, edit: () -> Unit, disconnect: () -> Unit, changed: () -> Unit, back: () -> Unit,
+internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showTerminal: () -> Unit) {
+    val client = links[host.id]
+    val online = client?.takeIf { it.stage == Stage.Online }
+    val overview = rememberSaveableStateHolder()
+    var page by rememberSaveable { mutableStateOf(HostPage.Overview) }
+    var afterLogin by rememberSaveable { mutableStateOf<HostPage?>(null) }
+    var selected by remember(online) { mutableStateOf<ShellProfile?>(null) }
+    var confirm by remember { mutableStateOf<HostAction?>(null) }
+
+    fun open(destination: HostPage) {
+        if (destination == HostPage.NewSession) online?.loadCatalog()
+        page = destination
+    }
+    fun connect(destination: HostPage) {
+        if (online != null) open(destination)
+        else {
+            afterLogin = destination
+            links.open(host)
+        }
+    }
+    val pending = afterLogin
+    if (pending != null && client != null) {
+        fun finishLogin() {
+            afterLogin = null
+            if (client.stage == Stage.Online) open(pending) else links.disconnect(host.id)
+        }
+        BackHandler(onBack = ::finishLogin)
+        ConnectionPage(client, ::finishLogin)
+        return
+    }
+
+    fun up() {
+        if (page == HostPage.Configuration) links.edited(host.id)
+        page = HostPage.Overview
+    }
+    BackHandler(page != HostPage.Overview, onBack = ::up)
+    when (page) {
+        HostPage.Configuration -> EditHost(links.settings, host, ::up)
+        HostPage.Security -> HostSecurity(host, client, ::up, { connect(HostPage.Security) }) { confirm = it }
+        HostPage.Status -> RemoteStatus(host, client, ::up)
+        HostPage.Profiles -> if (online != null) RemoteProfiles(online, ::up) { selected = it }
+            else LaunchedEffect(Unit) { up() }
+        HostPage.Overview, HostPage.NewSession -> overview.SaveableStateProvider(host.id) {
+            RemoteOverview(host, client, back, navigate = {
+                when (it) {
+                    HostPage.NewSession, HostPage.Profiles, HostPage.Overview -> connect(it)
+                    else -> open(it)
+                }
+            }, disconnect = { links.disconnect(host.id) }, remove = { confirm = HostAction.Remove },
+                showTerminal = showTerminal)
+        }
+    }
+    if (page == HostPage.NewSession || selected != null) {
+        if (online != null) NewSession(online, selected, dismiss = {
+            if (selected != null) selected = null else up()
+        }, showTerminal = showTerminal)
+        else LaunchedEffect(Unit) { up() }
+    }
+    confirm?.let { action ->
+        HostChangeDialog(host, action, links.settings, { confirm = null }) {
+            confirm = null
+            links.edited(host.id)
+            if (action == HostAction.Remove) back() else up()
+        }
+    }
+}
+
+@Composable
+private fun HostSecurity(
+    host: Host, client: Connection?, back: () -> Unit, connect: () -> Unit, confirm: (HostAction) -> Unit,
 ) {
-    var confirm by remember(host.id) { mutableStateOf<HostAction?>(null) }
-    val online = client?.stage == Stage.Online
-    val sending = online && client?.installation == Installation.Sending
+    val sending = client?.installation == Installation.Sending
     Column(Modifier.fillMaxSize()) {
-        if (security) {
-            Header(stringResource(R.string.host_security), back)
-            Groups {
-                LabeledGroup(host.destination) {
-                    if (host.pin == null) {
-                        Item(Glyph.Shield, stringResource(R.string.ssh_fingerprint), stringResource(R.string.pin_pending))
-                    } else {
-                        SshKeyInfo(stringResource(R.string.ssh_fingerprint), host.pin)
-                        DestructiveAction(R.string.forget_ssh, !sending) { confirm = HostAction.Pin }
-                    }
-                }
-                if (client?.stage == Stage.Online) {
-                    InstallKey(client)
+        Header(stringResource(R.string.host_security), back)
+        Groups {
+            LabeledGroup(host.destination) {
+                if (host.pin == null) {
+                    Item(Glyph.Shield, stringResource(R.string.ssh_fingerprint), stringResource(R.string.pin_pending))
                 } else {
-                    client?.failure?.let { FailureText(it) }
-                    Hint(stringResource(R.string.connect_for_key))
-                    PrimaryAction(stringResource(if (client?.stage == Stage.Failed) R.string.retry else R.string.connect), connect)
-                }
-                host.keyFingerprint?.let {
-                    Group {
-                        SshKeyInfo(stringResource(R.string.phone_key), it)
-                        DestructiveAction(R.string.forget_key, !sending) { confirm = HostAction.Key }
-                    }
+                    SshKeyInfo(stringResource(R.string.ssh_fingerprint), host.pin)
+                    DestructiveAction(R.string.forget_ssh, !sending) { confirm(HostAction.Pin) }
                 }
             }
-        } else {
-            Header(host.title, back) {
-                TextButton(onClick = edit, enabled = !sending) { Text(stringResource(R.string.edit)) }
+            if (client?.stage == Stage.Online) {
+                InstallKey(client)
+            } else {
+                client?.failure?.let { FailureText(it) }
+                Hint(stringResource(R.string.connect_for_key))
+                PrimaryAction(stringResource(if (client?.stage == Stage.Failed) R.string.retry else R.string.connect), connect)
             }
-            Groups {
+            host.keyFingerprint?.let {
                 Group {
-                    HostItem(host, host.destination, stringResource(if (online) R.string.connected else R.string.disconnected))
-                    Divider()
-                    ValueItem(host.authentication.icon, stringResource(R.string.auth_method), stringResource(host.authentication.label))
+                    SshKeyInfo(stringResource(R.string.phone_key), it)
+                    DestructiveAction(R.string.forget_key, !sending) { confirm(HostAction.Key) }
                 }
-                if (online) {
-                    TextButton(onClick = disconnect, enabled = !sending, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.disconnect))
-                    }
-                } else {
-                    client?.failure?.let { FailureText(it) }
-                    PrimaryAction(stringResource(if (client?.stage == Stage.Failed) R.string.retry else R.string.connect), connect)
-                }
-                Group {
-                    Item(Glyph.Terminal, stringResource(R.string.service_value, host.service),
-                        if (host.program == "reconsole") stringResource(R.string.automatic_path) else host.program)
-                    client?.server?.let { server ->
-                        Hint(stringResource(R.string.server_protocol, server.version, server.protocol.toString()))
-                        for (feature in Feature.entries) {
-                            if (server.missing(feature)) Hint(stringResource(feature.unavailable))
-                        }
-                    }
-                    client?.labelFailure?.let { FailureText(it) }
-                    Divider()
-                    ValueItem(Glyph.Shield, stringResource(R.string.host_security),
-                        stringResource(if (host.pin == null) R.string.pin_pending else R.string.pin_trusted), openSecurity)
-                }
-                Group { DestructiveAction(R.string.remove_host, !sending) { confirm = HostAction.Remove } }
             }
         }
     }
-    confirm?.let { action ->
-        HostChangeDialog(host, action, settings, { confirm = null }) {
-            confirm = null
-            changed()
+}
+
+@Composable
+private fun RemoteStatus(host: Host, client: Connection?, back: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Header(stringResource(R.string.remote_status), back)
+        Groups {
+            Group {
+                Item(Glyph.Computer, host.title, host.destination)
+                Divider()
+                Item(Glyph.Terminal, stringResource(R.string.service_value, host.service),
+                    if (host.program == "reconsole") stringResource(R.string.automatic_path) else host.program)
+                Divider()
+                ValueItem(host.authentication.icon, stringResource(R.string.auth_method), stringResource(host.authentication.label))
+            }
+            val server = client?.server
+            if (client?.stage == Stage.Online && server != null) {
+                Group {
+                    Item(Glyph.Link, stringResource(R.string.connected),
+                        stringResource(R.string.server_protocol, server.version, server.protocol.toString()))
+                    Divider()
+                    val sessions = client.sessions
+                    val attached = sessions.count { it.status == "attached" }
+                    val idle = sessions.count { it.status == "detached" }
+                    ValueItem(Glyph.Activity, stringResource(R.string.remote_sessions),
+                        stringResource(R.string.remote_usage, attached, idle))
+                }
+                for (feature in Feature.entries) {
+                    if (server.missing(feature)) Hint(stringResource(feature.unavailable))
+                }
+                client.labelFailure?.let { FailureText(it) }
+            } else {
+                client?.failure?.let { FailureText(it) } ?: Hint(stringResource(R.string.disconnected))
+            }
         }
     }
 }

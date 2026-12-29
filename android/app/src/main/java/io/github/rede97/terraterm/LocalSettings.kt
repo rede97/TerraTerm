@@ -102,14 +102,22 @@ internal class LocalSettings(context: Context) {
     fun save(host: Host) {
         require(host.problem(hosts) == null)
         val index = hosts.indexOfFirst { it.id == host.id }
-        store(if (index < 0) hosts + host else hosts.toMutableList().apply { set(index, host) })
+        val updated = when {
+            index >= 0 -> hosts.toMutableList().apply { set(index, host) }
+            host.temporary -> listOf(host) + hosts
+            else -> hosts + host
+        }
+        store(updated, host)
     }
 
-    fun remove(host: Host) = store(hosts - host)
+    fun remove(host: Host) = store(hosts - host, host)
 
-    private fun store(updated: List<Host>) {
+    private fun store(updated: List<Host>, changed: Host) {
+        hosts = updated
+        if (changed.temporary) return
         val array = JSONArray()
         for (host in updated) {
+            if (host.temporary) continue
             array.put(JSONObject().put("id", host.id).put("alias", host.alias)
                 .put("address", host.address).put("port", host.port)
                 .put("user", host.user).put("service", host.service).put("program", host.program)
@@ -118,6 +126,5 @@ internal class LocalSettings(context: Context) {
                 .put("platform", host.platform?.name))
         }
         prefs.edit { putString("hosts", array.toString()) }
-        hosts = updated
     }
 }

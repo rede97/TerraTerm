@@ -81,6 +81,52 @@ class TerminalWireTest {
         assertEquals(0, refused.output.size())
     }
 
+    @Test fun sharedEditsPreserveExactSnapshotsAndNeverSubmitSessionFields() {
+        val original = """{"name":"Work A","command":["/opt/tool x","two words","","\"","line\nbreak"," end "]}"""
+        val changed = """{"name":"工作 B","command":["C:\\Program Files\\tool.exe","","  "]}"""
+        val old = legacy("[$original]", "/home/a").profiles.single()
+        val updated = ShellProfile("工作 B", listOf("""C:\Program Files\tool.exe""", "", "  "), ProfileKind.Saved)
+        fun channel() = Channel("""{"ok":true}""", hello = serverHello(features = "[]"))
+        val create = channel()
+        service.saveProfile(create, null, old)
+        create.expect(""""op":"profile.create","profile":$original""")
+        val edit = channel()
+        service.saveProfile(edit, old, updated)
+        edit.expect(""""op":"profile.update","old":$original,"profile":$changed""")
+        val remove = channel()
+        service.removeProfile(remove, updated)
+        remove.expect(""""op":"profile.remove","old":$changed""")
+        assertFalse(create.closed || edit.closed || remove.closed)
+    }
+
+    @Test fun templatesEnforceAliasProgramAndSerializedUtf8BoundsBeforeWriting() {
+        val base = ShellProfile("Work", listOf("tool", ""), ProfileKind.Saved)
+        val overhead = """{"name":"Work","command":["tool",""]}""".length
+        val limit = "a".repeat(30 * 1024 - overhead - 5) + "界\""
+        fun withArg(arg: String) = base.copy(command = listOf("tool", arg))
+        assertTrue(withArg(limit).validTemplate())
+        assertTrue(base.copy(name = "\uD840\uDC00".repeat(64)).validTemplate())
+        val invalid = listOf(
+            base.copy(kind = ProfileKind.Login), base.copy(kind = ProfileKind.Discovered),
+            base.copy(name = ""), base.copy(name = " Work"), base.copy(name = "Work "),
+            base.copy(name = "x\u202e"), base.copy(name = "a".repeat(65)),
+            base.copy(command = emptyList()), base.copy(command = listOf(" ")),
+            base.copy(command = listOf("x\nx")), base.copy(command = List(4097) { "x" }),
+            base.copy(command = listOf("reconsole:serial-profile:v1", "{}")),
+            base.copy(command = listOf("reconsole:serial:v1", "{}")),
+            base.copy(command = listOf("""C:\bin\TerraTerm-Serial.exe""", "{}")),
+            withArg("\u0000"), withArg("\uD800"), withArg(limit + "x"), withArg("界".repeat(11 * 1024)),
+        )
+        val channel = Channel("""{"ok":true}""")
+        for (bad in invalid) {
+            assertFalse(bad.validTemplate())
+            assertThrows(IllegalArgumentException::class.java) { service.saveProfile(channel, null, bad) }
+            assertThrows(IllegalArgumentException::class.java) { service.saveProfile(channel, bad, base) }
+            assertThrows(IllegalArgumentException::class.java) { service.removeProfile(channel, bad) }
+        }
+        assertEquals(0, channel.output.size())
+    }
+
     @Test fun discoveryUsesTheExactWindowsExecutableRatherThanAnAliasOrSearchPath() {
         val command = """["D:\\Program Files\\PowerShell\\7\\pwsh.exe","-NoLogo"]"""
         val channel = Channel("""{"ok":{"home":"C:\\Users\\A","history":true,"login":null,"saved":[],
@@ -127,6 +173,7 @@ class TerminalWireTest {
             valid.replace("null", command.replace("[\"/bin/sh\"]", "[]")),
             valid.replace("null", command.replace("[\"/bin/sh\"]", "[12]")),
             valid.replace("null", command.replace("/bin/sh", "/" + "a".repeat(30 * 1024))),
+            valid.replace("null", command.replace("/bin/sh", "/" + "界".repeat(11 * 1024))),
             """{"ok":[$command,$command]}""", """{"ok":[]}{}""", """{"ok":[],"ok":[]}""",
         )) {
             val channel = Channel(bad)

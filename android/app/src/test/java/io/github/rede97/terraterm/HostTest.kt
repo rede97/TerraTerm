@@ -50,6 +50,16 @@ class HostTest {
         assertNull(renamed.keyFingerprint)
     }
 
+    @Test fun editingAnAdbHostCannotPromoteItToASavedConnection() {
+        val temporary = lab.copy(temporary = true, pin = "verified")
+        val renamed = lab.copy(alias = "New label").edited(temporary)
+        assertTrue(renamed.temporary)
+        assertEquals("verified", renamed.pin)
+        val moved = lab.copy(service = "another").edited(temporary)
+        assertTrue(moved.temporary)
+        assertNull(moved.pin)
+    }
+
     @Test fun retiredFileLoginsPromptWithoutOfferingAnyKeystoreIdentity() {
         for (installed in listOf(false, true)) {
             val explicitFile = Authentication.restore("PrivateKey", "Password", installed)

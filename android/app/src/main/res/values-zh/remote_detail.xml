@@ -1,0 +1,15 @@
+<resources>
+    <string name="remote_configuration">连接配置</string>
+    <string name="remote_profiles">ReConsole 启动配置</string>
+    <string name="remote_status">远程状态</string>
+    <string name="remote_sessions">会话</string>
+    <string name="remote_history">历史</string>
+    <string name="remote_usage">占用 %1$d · 空闲 %2$d</string>
+    <string name="disconnect_live">断开与 %1$s 的连接？本机会释放所持会话，远端进程将继续运行。</string>
+    <string name="connect_for_sessions">连接后可查看这台主机上正在运行的会话。</string>
+    <string name="connect_for_history">连接后可查看这台主机的启动历史。</string>
+    <string name="no_recent_support">此 ReConsole 服务不支持启动历史。</string>
+    <string name="no_recent_launches">这台主机还没有启动记录。</string>
+    <string name="replay_title">新建会话？</string>
+    <string name="replay_explain">使用主机上保存的原始程序、参数和启动目录创建新会话，不会接入已有会话。</string>
+</resources>

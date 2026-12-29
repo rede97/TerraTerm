@@ -1,0 +1,21 @@
+<resources>
+    <string name="profile_launch_help">Tap a profile to start a session. Use + to save a copy of a host shell.</string>
+    <string name="profile_shared">Saved on the host · shared across devices</string>
+    <string name="profile_add">Add ReConsole profile</string>
+    <string name="profile_edit">Edit ReConsole profile</string>
+    <string name="profile_edit_named">Edit %1$s</string>
+    <string name="profile_copy_named">Save %1$s as a new profile</string>
+    <string name="profile_remove">Remove profile</string>
+    <string name="profile_remove_confirm">Remove “%1$s” from %2$s for all devices using this account and service? Running sessions and launch history will stay intact.</string>
+    <string name="profile_name">Profile name</string>
+    <string name="profile_program">Executable name or path</string>
+    <string name="profile_privacy">This profile is shared by devices using this account and service. Never include passwords or tokens.</string>
+    <string name="profile_arguments_help">Enter each argument separately, in order. Spaces and quotes are literal. A blank field passes an empty argument.</string>
+    <string name="profile_argument">Argument</string>
+    <string name="profile_remove_argument">Remove argument %1$d</string>
+    <string name="profile_add_argument">Add argument</string>
+    <string name="profile_invalid_name">Use 1–64 characters with no control characters or spaces at either end of the name.</string>
+    <string name="profile_invalid_program">Enter an executable name or path without control characters.</string>
+    <string name="profile_invalid_template">Use a non-serial program and valid text without NUL characters. The entire profile must fit in 30 KiB.</string>
+    <string name="profile_rejected">ReConsole rejected the change. The name may be taken or the profile may have changed. Check permissions or go back and refresh.</string>
+</resources>

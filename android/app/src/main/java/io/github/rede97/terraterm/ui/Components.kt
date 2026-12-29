@@ -32,10 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.Font
@@ -128,7 +126,7 @@ internal fun sessionLabelText(text: String): AnnotatedString = remember(text) {
 }
 
 @Composable
-internal fun PlatformIcon(platform: HostPlatform?) {
+internal fun PlatformIcon(platform: HostPlatform?, size: Dp = 19.dp) {
     // Distribution marks already shipped in the terminal's Nerd Font subset.
     val mark = when (platform) {
         HostPlatform.Ubuntu -> "\uef72"
@@ -150,9 +148,9 @@ internal fun PlatformIcon(platform: HostPlatform?) {
         else -> null
     }
     if (mark != null) {
-        val size = with(LocalDensity.current) { 19.dp.toSp() }
+        val glyphSize = with(LocalDensity.current) { size.toSp() }
         Text(mark, Modifier.clearAndSetSemantics { contentDescription = requireNotNull(platform).label },
-            fontFamily = symbolFont, fontSize = size, lineHeight = size, maxLines = 1)
+            fontFamily = symbolFont, fontSize = glyphSize, lineHeight = glyphSize, maxLines = 1)
     } else {
         val icon = when (platform) {
             HostPlatform.Linux -> Glyph.Linux
@@ -161,7 +159,7 @@ internal fun PlatformIcon(platform: HostPlatform?) {
             HostPlatform.Alpine -> Glyph.Alpine
             else -> Glyph.Computer
         }
-        Icon(icon, platform?.label, Modifier.size(19.dp))
+        Icon(icon, platform?.label, Modifier.size(size))
     }
 }
 
@@ -225,19 +223,14 @@ internal fun SessionText(label: SessionLabel, host: String? = null) {
 @Composable
 internal fun ItemRow(
     icon: @Composable () -> Unit, onClick: (() -> Unit)?, trailing: (@Composable () -> Unit)?,
-    onDetails: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
             .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        val details = if (onDetails == null) Modifier else {
-            val label = stringResource(R.string.host_details)
-            Modifier.clickable(role = Role.Button, onClickLabel = label, onClick = onDetails)
-                .semantics { contentDescription = label }
-        }
-        Box(Modifier.size(32.dp).background(MaterialTheme.colorScheme.surfaceVariant, ControlShape).then(details),
+        Box(Modifier.size(32.dp).background(MaterialTheme.colorScheme.surfaceVariant, ControlShape),
             contentAlignment = Alignment.Center) { icon() }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
         if (trailing != null) trailing()

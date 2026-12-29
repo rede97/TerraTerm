@@ -2,24 +2,42 @@
 package io.github.rede97.reconsole
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 enum class ProfileKind { Login, Saved, Discovered }
 
+// Expanded registrations and the legacy COM helper carry settings, not shell arguments.
+internal fun String.serialRegistration(): Boolean {
+    if (this == "reconsole:serial:v1") return true
+    val helper = "terraterm-serial.exe"
+    if (!endsWith(helper, ignoreCase = true)) return false
+    val start = length - helper.length
+    return start == 0 || this[start - 1] == '/' || this[start - 1] == '\\'
+}
+
+internal const val SERIAL_PROFILE = "reconsole:serial-profile:v1"
+
 data class ShellProfile(val name: String, val command: List<String>, val kind: ProfileKind) {
-    // Current templates, expanded registrations and the legacy COM helper all require a port.
-    internal val serial: Boolean get() {
-        val program = command.first()
-        if (program == "reconsole:serial-profile:v1" || program == "reconsole:serial:v1") return true
-        val helper = "terraterm-serial.exe"
-        if (!program.endsWith(helper, ignoreCase = true)) return false
-        val start = program.length - helper.length
-        return start == 0 || program[start - 1] == '/' || program[start - 1] == '\\'
-    }
+    internal val serial get() = command.first() == SERIAL_PROFILE || command.first().serialRegistration()
 
     override fun toString() = "ShellProfile(name=$name, kind=$kind)"
+}
+
+fun ShellProfile.validTemplate() = kind == ProfileKind.Saved && ReConsoleJson.profileBytes(this) != null && !serial
+
+private fun ShellProfile.argv() = JsonArray(command.size).apply {
+    for (arg in command) add(arg)
+}
+
+private fun ShellProfile.template(): JsonObject {
+    require(validTemplate())
+    return JsonObject().apply {
+        addProperty("name", name)
+        add("command", argv())
+    }
 }
 
 data class ShellCatalog(val home: String, val history: Boolean, val profiles: List<ShellProfile>) {
@@ -27,6 +45,9 @@ data class ShellCatalog(val home: String, val history: Boolean, val profiles: Li
 }
 
 data class SessionRef(val name: String, val pid: Long)
+
+/** Display metadata only. Replay uses the opaque ID, never the program or directory. */
+data class RecentLaunch(val id: String, val program: String, val directory: String, val lastUsedMs: Long?)
 
 /** Opens and closes each channel itself, including a separate home lookup for older catalogs. */
 fun ReConsole.catalog(open: () -> Bridge): ShellCatalog {
@@ -36,6 +57,32 @@ fun ReConsole.catalog(open: () -> Bridge): ShellCatalog {
     return ReConsoleJson.catalog(reply) {
         open().use { bridge -> ReConsoleJson.home(request(bridge, "fs.home").input.frame(64 * 1024)) }
     }
+}
+
+/** Send the observed snapshot verbatim; a conflict requires refreshing the catalog. */
+fun ReConsole.saveProfile(bridge: Bridge, original: ShellProfile?, replacement: ShellProfile) {
+    val old = original?.template()
+    val profile = replacement.template()
+    val reply = request(bridge, if (old == null) "profile.create" else "profile.update") {
+        if (old != null) add("old", old)
+        add("profile", profile)
+    }
+    ReConsoleJson.acknowledge(reply.input.frame(64 * 1024))
+}
+
+fun ReConsole.removeProfile(bridge: Bridge, original: ShellProfile) {
+    val old = original.template()
+    val reply = request(bridge, "profile.remove") { add("old", old) }
+    ReConsoleJson.acknowledge(reply.input.frame(64 * 1024))
+}
+
+fun ReConsole.recent(bridge: Bridge): List<RecentLaunch> =
+    ReConsoleJson.recent(request(bridge, "recent.list").input.frame(ReConsoleJson.MAX_RECENT_REPLY))
+
+fun ReConsole.replay(bridge: Bridge, id: String): SessionRef {
+    require(validIdentifier(id))
+    val reply = request(bridge, "recent.start") { addProperty("id", id) }
+    return ReConsoleJson.launched(reply.input.frame())
 }
 
 fun ReConsole.launch(
@@ -54,9 +101,7 @@ fun ReConsole.launch(
         if (saved) {
             addProperty("alias", profile.name)
         } else {
-            val argv = JsonArray(profile.command.size)
-            for (arg in profile.command) argv.add(arg)
-            add("command", argv)
+            add("command", profile.argv())
         }
     }
     return ReConsoleJson.launched(reply.input.frame())

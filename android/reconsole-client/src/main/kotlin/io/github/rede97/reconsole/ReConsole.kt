@@ -55,7 +55,7 @@ class ReConsole(name: String, app: String, platform: String) {
             "ssh.install_key" -> Feature.InstallKey
             "history.page", "history.get", "history.set" -> Feature.Scrollback
             "observe", "snapshot" -> Feature.Observe
-            else -> null
+            else -> if (operation.startsWith("recent.")) Feature.Recent else null
         }
         if (required != null && required !in server.features) throw RemoteError(Failure.Missing(required))
         val payload = JsonObject().apply {

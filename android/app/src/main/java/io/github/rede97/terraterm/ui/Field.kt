@@ -43,7 +43,7 @@ import io.github.rede97.terraterm.R
 @Composable
 internal fun Field(
     icon: ImageVector, label: Int, value: String, onChange: (String) -> Unit, error: Int? = null,
-    keyboard: KeyboardType = KeyboardType.Ascii, last: Boolean = false,
+    keyboard: KeyboardType = KeyboardType.Ascii, last: Boolean = false, enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -70,13 +70,13 @@ internal fun Field(
                     if (message != null) this.error(message)
                 },
             textStyle = type.bodyMedium.copy(color = colors.onSurface),
-            singleLine = true, cursorBrush = SolidColor(colors.primary),
+            enabled = enabled, singleLine = true, cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false,
                 imeAction = if (last) ImeAction.Done else ImeAction.Next),
             visualTransformation = if (keyboard == KeyboardType.Password) remember { PasswordVisualTransformation() }
                 else VisualTransformation.None,
             decorationBox = { editor ->
-                val clear = focused && value.isNotEmpty()
+                val clear = enabled && focused && value.isNotEmpty()
                 val caption = focused || value.isNotEmpty()
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {

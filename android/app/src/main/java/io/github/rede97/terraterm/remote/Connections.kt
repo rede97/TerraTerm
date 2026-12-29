@@ -10,10 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.rede97.reconsole.Bridge
 import io.github.rede97.reconsole.Failure
 import io.github.rede97.reconsole.Feature
 import io.github.rede97.reconsole.Negotiated
 import io.github.rede97.reconsole.ReConsole
+import io.github.rede97.reconsole.RecentLaunch
 import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.reconsole.RemoteSession
 import io.github.rede97.reconsole.SessionLabel
@@ -22,6 +24,10 @@ import io.github.rede97.reconsole.ShellCatalog
 import io.github.rede97.reconsole.ShellProfile
 import io.github.rede97.reconsole.catalog
 import io.github.rede97.reconsole.launch
+import io.github.rede97.reconsole.recent
+import io.github.rede97.reconsole.removeProfile
+import io.github.rede97.reconsole.replay
+import io.github.rede97.reconsole.saveProfile
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
@@ -144,12 +150,22 @@ internal class Connection(
         private set
     var catalogFailure by mutableStateOf<Failure?>(null)
         private set
+    var profileFailure by mutableStateOf<Failure?>(null)
+        private set
+    var savingProfile by mutableStateOf(false)
+        private set
+    var recent by mutableStateOf<List<RecentLaunch>?>(null)
+        private set
+    var recentFailure by mutableStateOf<Failure?>(null)
+        private set
     internal val service = ReConsole(settings.deviceName, app = "terraterm", platform = "android")
     private var ssh: SshLink? = null
     internal val transport get() = ssh.takeIf { stage == Stage.Online }
     private var labels by mutableStateOf<Map<SessionRef, SessionLabel>>(emptyMap())
     private var labelJob: Job? = null
     private var catalogJob: Job? = null
+    private var profileJob: Job? = null
+    private var recentJob: Job? = null
     private var action: Job? = null
     private var upload: Job? = null
     private val pulse = AtomicLong()
@@ -244,16 +260,52 @@ internal class Connection(
         if (stage != Stage.Online || catalogJob?.isActive == true) return
         catalog = null
         catalogFailure = null
-        catalogJob = request({ catalogFailure = it }) { link ->
-            catalog = withContext(Dispatchers.IO) { service.catalog(link::openBridge) }
+        catalogJob = request({ catalogFailure = it }, service::catalog) { catalog = it }
+    }
+
+    fun clearProfileFailure() { profileFailure = null }
+
+    fun changeProfile(original: ShellProfile?, replacement: ShellProfile?, onSuccess: () -> Unit) {
+        if (transport == null || savingProfile) return
+        savingProfile = true
+        profileFailure = null
+        profileJob = request({ profileFailure = it; savingProfile = false }, { open ->
+            open().use { bridge ->
+                if (replacement != null) service.saveProfile(bridge, original, replacement)
+                else service.removeProfile(bridge, requireNotNull(original))
+            }
+        }) {
+            savingProfile = false
+            loadCatalog()
+            onSuccess()
         }
     }
 
-    fun newShell(profile: ShellProfile, directory: String) {
-        val current = catalog ?: return
+    fun newShell(profile: ShellProfile, directory: String): Boolean {
+        val current = catalog ?: return false
+        if (transport == null || profile !in current.profiles || !current.validDirectory(directory)) return false
         terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) { bridge ->
             service.launch(bridge, current, profile, directory)
         }
+        return true
+    }
+
+    fun loadRecent() {
+        if (transport == null || recentJob?.isActive == true) return
+        recent = null
+        recentFailure = null
+        if (server?.features?.contains(Feature.Recent) != true) {
+            recentFailure = Failure.Missing(Feature.Recent)
+            return
+        }
+        recentJob = request({ recentFailure = it }, { open -> open().use(service::recent) }) { recent = it }
+    }
+
+    fun replay(entry: RecentLaunch): Boolean {
+        if (transport == null || recent?.contains(entry) != true) return false
+        val label = SessionLabel(profile = entry.program, directory = entry.directory, launchDirectory = true)
+        terminals.open(this, label) { bridge -> service.replay(bridge, entry.id) }
+        return true
     }
 
     fun attach(row: RemoteSession): Boolean {
@@ -279,27 +331,42 @@ internal class Connection(
         }
         installation = Installation.Sending
         installationFailure = null
-        upload = request({ installationFailure = it; installation = Installation.Failed }) { transport ->
-            val added = withContext(Dispatchers.IO) {
-                transport.openBridge().use { service.installKey(it, key) }
-            }
+        upload = request({ installationFailure = it; installation = Installation.Failed }, { open ->
+            open().use { service.installKey(it, key) }
+        }) { added ->
             installedKey = key
             persist(host.copy(authentication = Authentication.DeviceKey))
             installation = if (added) Installation.Added else Installation.Existing
         }
     }
 
-    private fun request(onFailure: (Failure) -> Unit, block: suspend (SshLink) -> Unit): Job {
-        val transport = checkNotNull(ssh)
+    // A catalog or history timeout must not disconnect the watch and all live terminals.
+    private fun <T> request(onFailure: (Failure) -> Unit, read: (() -> Bridge) -> T, accept: (T) -> Unit): Job {
+        val link = checkNotNull(transport)
         return scope.launch {
-            val deadline = launch { delay(20_000); fail(Failure.Timeout) }
+            var timedOut = false
             try {
-                block(transport)
+                val result = withContext(Dispatchers.IO) {
+                    var deadline: Job? = null
+                    try {
+                        read {
+                            val bridge = link.openBridge()
+                            deadline?.cancel()
+                            deadline = launch {
+                                delay(20_000)
+                                timedOut = true
+                                bridge.close()
+                            }
+                            bridge
+                        }
+                    } finally {
+                        deadline?.cancel()
+                    }
+                }
+                accept(result)
             } catch (e: IOException) {
                 ensureActive()
-                onFailure((e as? RemoteError)?.failure ?: Failure.Bridge)
-            } finally {
-                deadline.cancel()
+                onFailure(if (timedOut) Failure.Timeout else (e as? RemoteError)?.failure ?: Failure.Bridge)
             }
         }
     }
@@ -356,6 +423,11 @@ internal class Connection(
         labelFailure = null
         server = null
         catalogJob?.cancel()
+        profileJob?.cancel()
+        recentJob?.cancel()
+        catalog = null
+        recent = null
+        savingProfile = false
         action?.cancel()
         upload?.cancel()
         val transport = ssh
