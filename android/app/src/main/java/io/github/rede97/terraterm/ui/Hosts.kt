@@ -45,9 +45,7 @@ internal fun SavedHosts(hosts: List<Host>, edit: (Host?) -> Unit) {
         if (hosts.isNotEmpty()) Group {
             hosts.forEachIndexed { index, host ->
                 if (index > 0) Divider()
-                val subtitle = if (host.service == "default") host.destination
-                    else "${host.destination}\n${stringResource(R.string.service_value, host.service)}"
-                HostItem(host, subtitle = subtitle, onClick = { edit(host) })
+                HostItem(host, showService = host.service != "default") { edit(host) }
             }
         }
         PrimaryAction(stringResource(R.string.add_host)) { edit(null) }
@@ -167,7 +165,7 @@ internal fun HostChangeDialog(
         title = { Text(stringResource(action.title)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(action.body, original.destination, original.service))
+                Text(addressMessage(stringResource(action.body, original.destination, original.service), original.destination))
                 if (deletesKey && action != HostAction.Key) {
                     Text(stringResource(R.string.delete_dedicated_warning), color = MaterialTheme.colorScheme.error)
                 }

@@ -25,6 +25,8 @@
     <string name="change_target">更改连接目标？</string>
     <string name="change_target_detail">将移除 %1$s（%2$s）的主机指纹。新目标需要重新验证。</string>
     <string name="connect">连接</string>
+    <string name="connecting">连接中</string>
+    <string name="remote_pending">连接中</string>
     <string name="disconnect">断开连接</string>
     <string name="refresh">刷新</string>
     <string name="connected">已连接</string>

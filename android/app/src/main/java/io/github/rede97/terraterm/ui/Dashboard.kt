@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -31,15 +30,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -54,7 +50,6 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.ShellState
-import io.github.rede97.terraterm.remote.Stage
 import kotlinx.coroutines.launch
 
 @Composable
@@ -164,29 +159,9 @@ internal fun RemoteLabel(host: Host, client: Connection?, large: Boolean = false
     Text(host.title, style = if (large) type.titleLarge else type.bodyMedium,
         fontWeight = if (large) FontWeight.SemiBold else FontWeight.Medium,
         maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
-    Text(host.destination, style = type.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Text(host.destination, style = RemoteTextStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
     ServiceLine(host.service, client)
-}
-
-@Composable
-private fun ServiceLine(service: String, client: Connection?) {
-    val colors = MaterialTheme.colorScheme
-    val (label, color) = when {
-        client?.stage != Stage.Online -> R.string.remote_offline to colors.error
-        client.server?.limited == true || client.labelFailure != null -> R.string.remote_limit to
-            if (colors.surface.luminance() > 0.5f) Color(0xFF915800) else Color(0xFFFFC166)
-        else -> R.string.remote_online to colors.tertiary
-    }
-    val style = MaterialTheme.typography.bodySmall
-    // Reserve seven monospace letters or four CJK characters, including at larger font scales.
-    val width = with(LocalDensity.current) { style.fontSize.toDp() * 4.5f }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(6.dp).background(color, CircleShape))
-        Text(stringResource(label), Modifier.width(width), color = color, style = style,
-            fontFamily = FontFamily.Monospace, maxLines = 1)
-        Text(service, color = colors.onSurfaceVariant, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
 }
 
 @Composable

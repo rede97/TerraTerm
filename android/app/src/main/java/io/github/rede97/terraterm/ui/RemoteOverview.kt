@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,17 +38,17 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rede97.reconsole.Failure
 import io.github.rede97.reconsole.RecentLaunch
-import io.github.rede97.reconsole.RemoteSession
 import io.github.rede97.reconsole.SessionLabel
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Installation
-import io.github.rede97.terraterm.remote.ShellState
 import io.github.rede97.terraterm.remote.Stage
 import java.text.DateFormat
 import java.util.Date
@@ -58,10 +60,15 @@ internal fun RemoteOverview(
 ) {
     val online = client?.takeIf { it.stage == Stage.Online }
     val sending = online?.installation == Installation.Sending
+    val login = client?.takeIf { it.stage.connecting }
+    val busy = login?.stage?.progressLabel
     var history by rememberSaveable { mutableStateOf(false) }
     var askDisconnect by remember(online) { mutableStateOf(false) }
     var replay by remember(online) { mutableStateOf<RecentLaunch?>(null) }
     LaunchedEffect(history, online) { if (history) online?.loadRecent() }
+    val sessions = if (history) emptyList() else online?.sessions.orEmpty()
+    val live = remember(sessions) { liveTimeline(sessions) }
+    val clock = rememberSessionClock(live.firstOrNull()?.startedAtMs != null)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
         item {
             IconButton(onClick = back) { Icon(Glyph.Back, stringResource(R.string.back), Modifier.size(21.dp)) }
@@ -75,42 +82,57 @@ internal fun RemoteOverview(
             }
             Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionTile(Glyph.Add, R.string.new_session) { navigate(HostPage.NewSession) }
-                ActionTile(Glyph.Power, if (online == null) R.string.connect else R.string.disconnect, !sending) {
+                ActionTile(Glyph.Add, R.string.new_session, login == null) { navigate(HostPage.NewSession) }
+                val action = when {
+                    busy != null -> R.string.connecting
+                    login != null -> R.string.cancel
+                    online != null -> R.string.disconnect
+                    else -> R.string.connect
+                }
+                ActionTile(if (login == null) Glyph.Power else Glyph.Close, action, !sending, progress = busy) {
                     when {
+                        login != null -> disconnect()
                         online == null -> navigate(HostPage.Overview)
                         online.terminals.hasLive(host.id) -> askDisconnect = true
                         else -> disconnect()
                     }
                 }
-                ActionTile(Glyph.Trash, R.string.remove, !sending, danger = true, onClick = remove)
+                ActionTile(Glyph.Trash, R.string.remove, !sending && login == null, danger = true, onClick = remove)
             }
-            client?.failure?.let { FailureText(it) }
+            if (login != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { ConnectionControls(login) }
+                if (busy == null) return@item
+            } else {
+                client?.failure?.let { FailureText(it) }
+            }
             Group {
                 ValueItem(Glyph.Settings, stringResource(R.string.remote_configuration),
-                    stringResource(host.authentication.label), if (sending) null else ({ navigate(HostPage.Configuration) }))
+                    stringResource(host.authentication.label), if (sending || login != null) null else ({ navigate(HostPage.Configuration) }))
                 Divider()
                 ValueItem(Glyph.Shield, stringResource(R.string.host_security),
-                    stringResource(if (host.pin == null) R.string.pin_pending else R.string.pin_trusted)) {
-                    navigate(HostPage.Security)
-                }
+                    stringResource(if (host.pin == null) R.string.pin_pending else R.string.pin_trusted),
+                    if (login == null) ({ navigate(HostPage.Security) }) else null)
                 Divider()
-                Item(Glyph.Terminal, stringResource(R.string.remote_profiles), onClick = { navigate(HostPage.Profiles) })
+                Item(Glyph.Terminal, stringResource(R.string.remote_profiles),
+                    onClick = if (login == null) ({ navigate(HostPage.Profiles) }) else null)
                 Divider()
                 ValueItem(Glyph.Activity, stringResource(R.string.remote_status),
-                    online?.server?.version ?: stringResource(R.string.disconnected)) { navigate(HostPage.Status) }
+                    online?.server?.version ?: stringResource(if (login == null) R.string.disconnected else R.string.connecting),
+                    if (login == null) ({ navigate(HostPage.Status) }) else null)
             }
             SlidingBar(listOf(stringResource(R.string.remote_sessions), stringResource(R.string.remote_history)),
                 if (history) 1 else 0, { history = it == 1 }, Modifier.padding(top = 13.dp, bottom = 1.dp),
                 icon = { if (it == 0) Glyph.Terminal else Glyph.History })
         }
         when {
+            login != null -> if (busy != null) item { Hint(stringResource(busy)) }
             online == null -> item { Hint(stringResource(if (history) R.string.connect_for_history else R.string.connect_for_sessions)) }
             history -> recentRows(online) { replay = it }
             else -> {
-                val live = online.sessions.filter { it.target != null }
                 if (live.isEmpty()) item { Hint(stringResource(R.string.empty_sessions)) }
-                items(live, key = { it.name }) { session -> SessionRow(online, session, showTerminal) }
+                itemsIndexed(live, key = { _, row -> row.name }) { index, row ->
+                    SessionTimelineRow(online, row, clock, index == 0, index == live.lastIndex, showTerminal)
+                }
             }
         }
     }
@@ -144,44 +166,21 @@ internal fun RemoteOverview(
 
 @Composable
 private fun RowScope.ActionTile(
-    icon: ImageVector, label: Int, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit,
+    icon: ImageVector, label: Int, enabled: Boolean = true, danger: Boolean = false,
+    progress: Int? = null, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val state = progress?.let { stringResource(it) }
     Surface(onClick = onClick, enabled = enabled, shape = ControlShape, color = colors.surface,
         contentColor = if (danger) colors.error else colors.onSurface,
-        modifier = Modifier.weight(1f).heightIn(min = 62.dp).alpha(if (enabled) 1f else 0.5f)) {
+        modifier = Modifier.weight(1f).heightIn(min = 62.dp).alpha(if (enabled) 1f else 0.5f)
+            .semantics { if (state != null) stateDescription = state }) {
         Column(Modifier.padding(horizontal = 4.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
-            Icon(icon, null, Modifier.size(20.dp))
+            if (progress == null) Icon(icon, null, Modifier.size(20.dp))
+            else CircularProgressIndicator(Modifier.size(20.dp), color = colors.onSurface, strokeWidth = 2.dp)
             Text(stringResource(label), style = MaterialTheme.typography.labelMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun SessionRow(client: Connection, row: RemoteSession, showTerminal: () -> Unit) {
-    val local = row.target?.let { client.terminals.find(client.host.id, it) }
-    val status = when {
-        local?.state == ShellState.Attached -> R.string.control_here
-        local != null -> R.string.terminal_opening
-        row.status == "attached" -> R.string.occupied
-        else -> R.string.available
-    }
-    val open: (() -> Unit)? = if (local != null || status == R.string.available) {
-        { if (client.attach(row)) showTerminal() }
-    } else null
-    val label = client.label(row)
-    Box(Modifier.padding(bottom = 8.dp)) {
-        Group {
-            ItemRow({ Icon(Glyph.Terminal, null, Modifier.size(19.dp)) }, open, trailing = {
-                Text(stringResource(status), style = MaterialTheme.typography.labelSmall,
-                    color = when {
-                        local != null -> MaterialTheme.colorScheme.secondary
-                        open != null -> MaterialTheme.colorScheme.onSurface
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    })
-            }) { SessionText(local?.label(label) ?: label) }
         }
     }
 }

@@ -54,34 +54,40 @@ internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showT
         }
     }
     val pending = afterLogin
-    if (pending != null && client != null) {
-        fun finishLogin() {
-            afterLogin = null
-            if (client.stage == Stage.Online) open(pending) else links.disconnect(host.id)
-        }
-        BackHandler(onBack = ::finishLogin)
-        ConnectionPage(client, ::finishLogin)
-        return
+    val connecting = client?.stage?.connecting == true
+    // Complete navigation outside the lazy list: scrolling the login controls off screen
+    // must neither cancel the connection nor launch a requested session twice.
+    if (pending != null && !connecting) LaunchedEffect(client, pending) {
+        afterLogin = null
+        if (client?.stage == Stage.Online) open(pending)
     }
 
-    fun up() {
-        if (page == HostPage.Configuration) links.edited(host.id)
-        page = HostPage.Overview
+    fun disconnect() {
+        afterLogin = null
+        links.disconnect(host.id)
     }
-    BackHandler(page != HostPage.Overview, onBack = ::up)
+    fun up() {
+        if (connecting) {
+            disconnect()
+            return
+        }
+        if (page == HostPage.Configuration) links.edited(host.id)
+        if (page == HostPage.Overview) back() else page = HostPage.Overview
+    }
+    BackHandler(connecting || page != HostPage.Overview, onBack = ::up)
     when (page) {
         HostPage.Configuration -> EditHost(links.settings, host, ::up)
         HostPage.Security -> HostSecurity(host, client, ::up, { connect(HostPage.Security) }) { confirm = it }
-        HostPage.Status -> RemoteStatus(host, client, ::up)
+        HostPage.Status -> RemoteStatus(host, client, ::up) { connect(HostPage.Status) }
         HostPage.Profiles -> if (online != null) RemoteProfiles(online, ::up) { selected = it }
             else LaunchedEffect(Unit) { up() }
         HostPage.Overview, HostPage.NewSession -> overview.SaveableStateProvider(host.id) {
-            RemoteOverview(host, client, back, navigate = {
+            RemoteOverview(host, client, ::up, navigate = {
                 when (it) {
                     HostPage.NewSession, HostPage.Profiles, HostPage.Overview -> connect(it)
                     else -> open(it)
                 }
-            }, disconnect = { links.disconnect(host.id) }, remove = { confirm = HostAction.Remove },
+            }, disconnect = ::disconnect, remove = { confirm = HostAction.Remove },
                 showTerminal = showTerminal)
         }
     }
@@ -104,11 +110,11 @@ internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showT
 private fun HostSecurity(
     host: Host, client: Connection?, back: () -> Unit, connect: () -> Unit, confirm: (HostAction) -> Unit,
 ) {
-    val sending = client?.installation == Installation.Sending
+    val sending = client?.installation == Installation.Sending || client?.stage?.connecting == true
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.host_security), back)
         Groups {
-            LabeledGroup(host.destination) {
+            LabeledGroup(host.destination, RemoteTextStyle) {
                 if (host.pin == null) {
                     Item(Glyph.Shield, stringResource(R.string.ssh_fingerprint), stringResource(R.string.pin_pending))
                 } else {
@@ -116,7 +122,9 @@ private fun HostSecurity(
                     DestructiveAction(R.string.forget_ssh, !sending) { confirm(HostAction.Pin) }
                 }
             }
-            if (client?.stage == Stage.Online) {
+            if (client?.stage?.connecting == true) {
+                ConnectionControls(client, back)
+            } else if (client?.stage == Stage.Online) {
                 InstallKey(client)
             } else {
                 client?.failure?.let { FailureText(it) }
@@ -128,42 +136,6 @@ private fun HostSecurity(
                     SshKeyInfo(stringResource(R.string.phone_key), it)
                     DestructiveAction(R.string.forget_key, !sending) { confirm(HostAction.Key) }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RemoteStatus(host: Host, client: Connection?, back: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        Header(stringResource(R.string.remote_status), back)
-        Groups {
-            Group {
-                Item(Glyph.Computer, host.title, host.destination)
-                Divider()
-                Item(Glyph.Terminal, stringResource(R.string.service_value, host.service),
-                    if (host.program == "reconsole") stringResource(R.string.automatic_path) else host.program)
-                Divider()
-                ValueItem(host.authentication.icon, stringResource(R.string.auth_method), stringResource(host.authentication.label))
-            }
-            val server = client?.server
-            if (client?.stage == Stage.Online && server != null) {
-                Group {
-                    Item(Glyph.Link, stringResource(R.string.connected),
-                        stringResource(R.string.server_protocol, server.version, server.protocol.toString()))
-                    Divider()
-                    val sessions = client.sessions
-                    val attached = sessions.count { it.status == "attached" }
-                    val idle = sessions.count { it.status == "detached" }
-                    ValueItem(Glyph.Activity, stringResource(R.string.remote_sessions),
-                        stringResource(R.string.remote_usage, attached, idle))
-                }
-                for (feature in Feature.entries) {
-                    if (server.missing(feature)) Hint(stringResource(feature.unavailable))
-                }
-                client.labelFailure?.let { FailureText(it) }
-            } else {
-                client?.failure?.let { FailureText(it) } ?: Hint(stringResource(R.string.disconnected))
             }
         }
     }
@@ -200,7 +172,11 @@ private fun InstallKey(client: Connection) {
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(stringResource(R.string.install_key)) },
-        text = { Text(stringResource(R.string.install_key_detail, client.host.destination), Modifier.verticalScroll(rememberScrollState())) },
+        text = {
+            val address = client.host.destination
+            Text(addressMessage(stringResource(R.string.install_key_detail, address), address),
+                Modifier.verticalScroll(rememberScrollState()))
+        },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } },
         confirmButton = {
             TextButton(onClick = { confirm = false; client.installPublicKey() }) {

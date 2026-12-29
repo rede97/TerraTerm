@@ -33,10 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -162,10 +158,7 @@ private fun RenameDevice(settings: LocalSettings, dismiss: () -> Unit) {
     )
 }
 
-private val KeyTextStyle = TextStyle(
-    fontFamily = FontFamily(Font(R.font.jetbrains_mono)), fontSize = 13.sp, lineHeight = 19.sp,
-    textDirection = TextDirection.Ltr, fontFeatureSettings = "'liga' 0, 'calt' 0",
-)
+private val KeyTextStyle = RemoteTextStyle.copy(fontSize = 13.sp, lineHeight = 19.sp)
 
 @Composable
 internal fun SshKeyInfo(label: String, value: String) {

@@ -111,7 +111,7 @@ internal class ShellTab(
         val current = base.directory.takeUnless { base.launchDirectory } ?: terminalDirectory
         val directory = current ?: base.directory ?: initial.directory.takeIf { initial.launchDirectory }
         return SessionLabel(terminalTitle ?: base.title, profile, directory,
-            launchDirectory = current == null && directory != null)
+            launchDirectory = current == null && directory != null, named = base.named)
     }
 
     var state by mutableStateOf(ShellState.WaitingForSize)

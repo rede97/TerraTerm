@@ -205,7 +205,7 @@ private fun ProfileEditor(client: Connection, draft: ProfileDraft, close: () -> 
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PagePadding,
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                LabeledGroup(client.host.destination) {
+                LabeledGroup(client.host.destination, RemoteTextStyle) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Field(Glyph.Edit, R.string.profile_name, draft.name, { draft.name = it; changed() },
@@ -275,7 +275,10 @@ private fun ProfileEditor(client: Connection, draft: ProfileDraft, close: () -> 
     if (original != null && removing) AlertDialog(
         onDismissRequest = { removing = false },
         title = { Text(stringResource(R.string.profile_remove)) },
-        text = { Text(stringResource(R.string.profile_remove_confirm, original.name, client.host.destination)) },
+        text = {
+            val address = client.host.destination
+            Text(addressMessage(stringResource(R.string.profile_remove_confirm, original.name, address), address))
+        },
         dismissButton = {
             TextButton(onClick = { removing = false }) { Text(stringResource(R.string.cancel)) }
         },

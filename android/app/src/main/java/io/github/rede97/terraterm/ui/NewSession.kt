@@ -36,7 +36,7 @@ internal fun NewSession(
         title = {
             Column {
                 Text(stringResource(R.string.new_session), style = MaterialTheme.typography.titleLarge)
-                Text(client.host.destination, style = MaterialTheme.typography.bodySmall,
+                Text(client.host.destination, style = RemoteTextStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },

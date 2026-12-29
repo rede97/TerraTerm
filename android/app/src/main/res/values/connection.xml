@@ -25,6 +25,8 @@
     <string name="change_target">Change destination?</string>
     <string name="change_target_detail">The saved fingerprint for %1$s (%2$s) will be removed. Verify the new host before signing in.</string>
     <string name="connect">Connect</string>
+    <string name="connecting">Connecting</string>
+    <string name="remote_pending">Pending</string>
     <string name="disconnect">Disconnect</string>
     <string name="refresh">Refresh</string>
     <string name="connected">Connected</string>

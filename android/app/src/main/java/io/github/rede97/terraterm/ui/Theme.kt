@@ -2,6 +2,7 @@
 package io.github.rede97.terraterm.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -9,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +23,9 @@ import io.github.rede97.terraterm.MainActivity
 private val Ink = Color(0xFF1D1D1F)
 private val Paper = Color(0xFFF5F5F7)
 private val Error = Color(0xFFE5484D)
+
+internal val ColorScheme.caution: Color
+    get() = if (surface.luminance() > 0.5f) Color(0xFF915800) else Color(0xFFFFC166)
 
 private val light = lightColorScheme(
     primary = Ink, onPrimary = Color.White,

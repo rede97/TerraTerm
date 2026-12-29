@@ -35,8 +35,31 @@ import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Stage
 
+internal val Stage.connecting get() = this != Stage.Online && this != Stage.Failed
+
+internal val Stage.progressLabel: Int? get() = when (this) {
+    Stage.Probing -> R.string.checking_key
+    Stage.Authenticating -> R.string.logging_in
+    Stage.Checking -> R.string.checking_access
+    else -> null
+}
+
+// Reconnecting a terminal has no host details underneath it.
 @Composable
 internal fun ConnectionPage(client: Connection, back: () -> Unit) {
+    if (client.stage == Stage.Online) LaunchedEffect(client) { back() }
+    Column(Modifier.fillMaxSize()) {
+        Header(client.host.title, back)
+        Groups {
+            Group { HostItem(client.host, showService = true) }
+            ConnectionControls(client, back)
+        }
+    }
+}
+
+// On the host overview the power tile already shows progress and cancels the attempt.
+@Composable
+internal fun ConnectionControls(client: Connection, cancel: (() -> Unit)? = null) {
     val host = client.host
     // Keep an explicit one-time choice across authentication failures, never the credentials.
     var auth by rememberSaveable(client) { mutableStateOf(host.authentication) }
@@ -45,49 +68,40 @@ internal fun ConnectionPage(client: Connection, back: () -> Unit) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
-    Column(Modifier.fillMaxSize()) {
-        Header(host.title, back)
-        key(client, client.stage) {
-            Groups {
-                Group { HostItem(host, host.destination, stringResource(R.string.service_value, host.service)) }
-                when (client.stage) {
-                    Stage.Verify -> {
-                        Group { SshKeyInfo(stringResource(R.string.ssh_fingerprint), client.presented) }
-                        Hint(stringResource(R.string.verify_host))
-                        PrimaryAction(stringResource(R.string.trust), client::trust)
-                    }
-                    Stage.Changed -> {
-                        Warning(stringResource(R.string.host_changed))
-                        Group {
-                            SshKeyInfo(stringResource(R.string.saved_key), requireNotNull(host.pin))
-                            Divider(start = 16.dp)
-                            SshKeyInfo(stringResource(R.string.new_key), client.presented)
-                        }
-                        PrimaryAction(stringResource(R.string.back), back)
-                    }
-                    Stage.Credentials -> Login(client, auth) { auth = it }
-                    Stage.Online -> LaunchedEffect(client) { back() }
-                    Stage.Failed -> {
-                        client.failure?.let { FailureText(it) }
-                        val retry = if (auth == host.authentication) stringResource(R.string.retry)
-                            else stringResource(R.string.retry_with, stringResource(host.authentication.label))
-                        PrimaryAction(retry) {
-                            auth = host.authentication
-                            client.start()
-                        }
-                    }
-                    Stage.Authenticating, Stage.Probing, Stage.Checking -> {
-                        val label = when (client.stage) {
-                            Stage.Probing -> R.string.checking_key
-                            Stage.Authenticating -> R.string.logging_in
-                            else -> R.string.checking_access
-                        }
-                        StatusProgress()
-                        Hint(stringResource(label))
-                        TextButton(onClick = back) { Text(stringResource(R.string.cancel)) }
-                    }
+    val stage = client.stage
+    key(client, stage) {
+        when (stage) {
+            Stage.Verify -> {
+                Group { SshKeyInfo(stringResource(R.string.ssh_fingerprint), client.presented) }
+                Hint(stringResource(R.string.verify_host))
+                PrimaryAction(stringResource(R.string.trust), client::trust)
+            }
+            Stage.Changed -> {
+                Warning(stringResource(R.string.host_changed))
+                Group {
+                    SshKeyInfo(stringResource(R.string.saved_key), requireNotNull(host.pin))
+                    Divider(start = 16.dp)
+                    SshKeyInfo(stringResource(R.string.new_key), client.presented)
                 }
             }
+            Stage.Credentials -> Login(client, auth) { auth = it }
+            Stage.Failed -> {
+                client.failure?.let { FailureText(it) }
+                val retry = if (auth == host.authentication) stringResource(R.string.retry)
+                    else stringResource(R.string.retry_with, stringResource(host.authentication.label))
+                PrimaryAction(retry) {
+                    auth = host.authentication
+                    client.start()
+                }
+            }
+            Stage.Authenticating, Stage.Probing, Stage.Checking -> if (cancel != null) {
+                StatusProgress()
+                Hint(stringResource(requireNotNull(stage.progressLabel)))
+            }
+            Stage.Online -> Unit
+        }
+        if (cancel != null && stage.connecting) {
+            TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) }
         }
     }
 }

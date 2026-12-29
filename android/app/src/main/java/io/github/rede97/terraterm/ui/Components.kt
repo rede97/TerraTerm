@@ -36,12 +36,16 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.rede97.reconsole.HostPlatform
 import io.github.rede97.reconsole.SessionLabel
 import io.github.rede97.terraterm.Host
@@ -87,9 +91,11 @@ internal fun Group(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun LabeledGroup(label: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun LabeledGroup(
+    label: String, labelStyle: TextStyle = MaterialTheme.typography.bodySmall, content: @Composable ColumnScope.() -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Hint(label)
+        Hint(label, labelStyle)
         Group(content)
     }
 }
@@ -110,6 +116,18 @@ internal fun ValueItem(icon: ImageVector, title: String, value: String, onClick:
 @Composable
 internal fun Divider(start: Dp = 60.dp) {
     HorizontalDivider(Modifier.padding(start = start, end = 16.dp), thickness = 0.5.dp)
+}
+
+internal val RemoteTextStyle = TextStyle(
+    fontFamily = FontFamily(Font(R.font.jetbrains_mono)), fontSize = 12.sp, lineHeight = 16.sp,
+    textDirection = TextDirection.Ltr, fontFeatureSettings = "'liga' 0, 'calt' 0",
+)
+
+// Only style the address inside a localized confirmation, not the surrounding prose.
+internal fun addressMessage(message: String, address: String) = buildAnnotatedString {
+    append(message)
+    val start = message.lastIndexOf(address)
+    if (start >= 0) addStyle(SpanStyle(fontFamily = RemoteTextStyle.fontFamily), start, start + address.length)
 }
 
 private val symbolFont = FontFamily(Font(R.font.nerd_symbols_mono))
@@ -164,13 +182,14 @@ internal fun PlatformIcon(platform: HostPlatform?, size: Dp = 19.dp) {
 }
 
 @Composable
-internal fun HostItem(
-    host: Host,
-    title: String = host.title,
-    subtitle: String,
-    onClick: (() -> Unit)? = null,
-) {
-    ItemRow({ PlatformIcon(host.platform) }, onClick, trailing = null) { ItemText(title, subtitle) }
+internal fun HostItem(host: Host, showService: Boolean = false, onClick: (() -> Unit)? = null) {
+    ItemRow({ PlatformIcon(host.platform) }, onClick, trailing = null) {
+        ItemText(host.title, null)
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        Text(host.destination, style = RemoteTextStyle, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (showService) Text(stringResource(R.string.service_value, host.service),
+            style = RemoteTextStyle, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable
@@ -207,6 +226,12 @@ internal fun SessionText(label: SessionLabel, host: String? = null) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+    SessionDirectory(label)
+}
+
+@Composable
+internal fun SessionDirectory(label: SessionLabel) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Icon(Glyph.Folder, null, Modifier.size(13.dp), muted)
         val path = label.directory
@@ -239,9 +264,8 @@ internal fun ItemRow(
 }
 
 @Composable
-internal fun Hint(text: String) {
-    Text(text, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall)
+internal fun Hint(text: String, style: TextStyle = MaterialTheme.typography.bodySmall) {
+    Text(text, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = style)
 }
 
 @Composable
