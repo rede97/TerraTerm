@@ -6,12 +6,13 @@ use crate::{
 };
 use cpui::Waker;
 use reconsole_platform_windows::credential::generate_key;
-use reconsole_protocol::write_frame;
+use reconsole_protocol::{hello, write_frame};
 use russh::{
     Channel, ChannelId, ChannelMsg, MethodKind,
     keys::{PrivateKey, known_hosts, ssh_key::private::Ed25519Keypair},
     server::{self, Server as _, Session},
 };
+use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     fs,
@@ -28,7 +29,7 @@ use tokio::{
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const SAMPLE: &[u8] =
-    br#"{"op":"list","client":{"name":"desktop-test","platform":"windows","app":"terraterm"}}"#;
+    br#"{"op":"hello","protocol":{"major":2,"minor":0},"capabilities":[],"client":{"name":"desktop-test","platform":"windows","app":"terraterm"}}"#;
 const STDERR: &str = "untrusted diagnostic\x1b[31m";
 // The listeners bind only to 127.0.0.1. Only a jump can reach a peer by this address.
 const BEHIND_JUMP: &str = "127.0.0.2";
@@ -38,6 +39,7 @@ enum Event {
     Login,
     Forward,
     Exec,
+    AfterRefusal(bool),
     Closed,
     Disconnected,
 }
@@ -46,6 +48,20 @@ enum Event {
 struct Server {
     events: mpsc::UnboundedSender<Event>,
     forward_port: Option<u16>,
+}
+
+fn frame(value: Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &serde_json::to_vec(&value).unwrap()).unwrap();
+    bytes
+}
+
+async fn receive(input: &mut (impl tokio::io::AsyncRead + Unpin), max: usize) -> Value {
+    let n = input.read_u32_le().await.unwrap() as usize;
+    assert!(n <= max);
+    let mut bytes = vec![0; n];
+    input.read_exact(&mut bytes).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 impl server::Server for Server {
@@ -165,21 +181,58 @@ impl server::Handler for Server {
                     17
                 }
                 Some(ChannelMsg::Exec { command, .. })
-                    if command == b"reconsole bridge identity" =>
+                    if matches!(
+                        command.as_slice(),
+                        b"reconsole bridge identity"
+                            | b"reconsole bridge basic"
+                            | b"reconsole bridge legacy"
+                            | b"reconsole bridge old"
+                            | b"reconsole bridge future"
+                            | b"reconsole bridge limited"
+                    ) =>
                 {
                     handle.channel_success(id).await.unwrap();
                     let mut reader = channel.make_reader();
-                    let len = reader.read_u32_le().await.unwrap() as usize;
-                    assert!(len <= reconsole_protocol::MAX_REQUEST);
-                    let mut bytes = vec![0; len];
-                    reader.read_exact(&mut bytes).await.unwrap();
-                    let req: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                    assert_eq!(req["op"], "list");
-                    let label = reconsole_protocol::ssh_client(&req).unwrap();
-                    let reply = serde_json::json!({"ok":label});
-                    let mut frame = Vec::new();
-                    write_frame(&mut frame, &serde_json::to_vec(&reply).unwrap()).unwrap();
-                    handle.data(id, frame).await.unwrap();
+                    let greeting = receive(&mut reader, hello::MAX_HELLO).await;
+                    let client = hello::offer(&greeting).unwrap();
+                    assert_eq!(client.protocol, hello::CURRENT);
+                    assert!(greeting.get("command").is_none());
+                    let mut reply = client.reply("8.5.4", "windows");
+                    match command.as_slice() {
+                        b"reconsole bridge legacy" => reply = json!({"error":"missing field"}),
+                        b"reconsole bridge old" => {
+                            reply = json!({"code":"protocol_mismatch", "error":"sensitive", "protocol":{"major":1,"minor":9}})
+                        }
+                        b"reconsole bridge future" => reply["ok"]["protocol"]["major"] = 3.into(),
+                        b"reconsole bridge basic" | b"reconsole bridge limited" => {
+                            reply["ok"]["protocol"]["minor"] = 7.into();
+                            reply["ok"]["capabilities"] = json!(["future_extension"]);
+                        }
+                        _ => {}
+                    }
+                    handle.data(id, frame(reply)).await.unwrap();
+                    let result = match command.as_slice() {
+                        b"reconsole bridge identity" => {
+                            assert_eq!(
+                                receive(&mut reader, reconsole_protocol::MAX_REQUEST).await,
+                                json!({"op":"list"})
+                            );
+                            json!({"ok":greeting["client"]})
+                        }
+                        b"reconsole bridge basic" => {
+                            assert_eq!(
+                                receive(&mut reader, reconsole_protocol::MAX_REQUEST).await,
+                                json!({"op":"attach_for","name":"work","pid":123,"cols":81,"rows":23})
+                            );
+                            json!({"ok":true})
+                        }
+                        _ => {
+                            let sent = reader.read_u8().await.is_ok();
+                            let _ = events.send(Event::AfterRefusal(sent));
+                            return;
+                        }
+                    };
+                    handle.data(id, frame(result)).await.unwrap();
                     handle.exit_status_request(id, 0).await.unwrap();
                     handle.eof(id).await.unwrap();
                     handle.close(id).await.unwrap();
@@ -368,7 +421,7 @@ async fn exchange(mut exec: Exec) -> std::io::Result<()> {
 }
 
 #[tokio::test]
-async fn the_first_frame_is_an_identified_operation_even_after_renaming_the_client() {
+async fn each_channel_negotiates_with_the_current_client_identity() {
     timeout(DEADLINE, async {
         let mut fixture = Fixture::start().await;
         let pool = Pool::new(fixture.known(), "desktop-first");
@@ -391,6 +444,55 @@ async fn the_first_frame_is_an_identified_operation_even_after_renaming_the_clie
         pool.set_name("desktop-next");
         let next = answering(&mut prompts, &[], identify()).await.unwrap();
         assert_eq!(next["name"], "desktop-next");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn incompatible_services_never_receive_the_operation_even_on_a_pooled_login() {
+    use crate::remote::Bridge;
+    timeout(DEADLINE, async {
+        let mut fixture = Fixture::start().await;
+        let pool = Pool::new(fixture.known(), "desktop-test");
+        let (client, mut prompts) = pool.client(Waker::new(|| {}));
+        let target = &mut fixture.target;
+        target.service = "basic".into();
+        let (bridge, caps) = answering(
+            &mut prompts,
+            &[Answer::Trust(&target.host), Answer::Password(&target.host)],
+            Bridge::attach(&client, target, "work", 123, 81, 23),
+        )
+        .await
+        .unwrap();
+        assert!(caps.session_id().is_none() && !caps.activity());
+        bridge.finish().await.unwrap();
+        for (service, expected) in [
+            ("legacy", "v2.0"),
+            ("old", "v1.9"),
+            ("future", "v3.0"),
+            ("limited", ""),
+        ] {
+            target.service = service.into();
+            let req = if service == "limited" {
+                json!({"op":"history.set","rows":1000})
+            } else {
+                json!({"op":"start","command":["private-argument"]})
+            };
+            let error = Bridge::call(&client, target, req).await.unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+            let text = error.to_string();
+            assert!(!text.contains("sensitive"));
+            if !expected.is_empty() {
+                assert!(text.contains(expected) && text.contains("v2.0"), "{text}");
+            }
+            loop {
+                if let Event::AfterRefusal(sent) = fixture.events.recv().await.unwrap() {
+                    assert!(!sent, "sent work to {service}");
+                    break;
+                }
+            }
+        }
     })
     .await
     .unwrap();

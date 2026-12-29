@@ -215,12 +215,7 @@ impl Workspace {
         if let Some(cwd) = p.cwd {
             p.cwd = Some(std::path::absolute(cwd)?);
         }
-        self.send(Job::Start(
-            p,
-            history,
-            (self.settings.history_mib as usize) << 20,
-            size,
-        ))
+        self.send(Job::Start(p, history, size))
     }
 
     fn start_shell(
@@ -428,7 +423,10 @@ impl Workspace {
             size.rows,
             ui.waker(),
         )?;
-        let pane = Pane::new(Terminal::embedded(conn, size), size);
+        let pane = Pane::new(
+            Terminal::embedded(conn, size, self.settings.scrollback_rows),
+            size,
+        );
         // ':' is not a legal ReConsole session name. Never use an embedded
         // tab ID to look up, restore or stop a host in the registry.
         let mark = Bookmark {
@@ -461,7 +459,10 @@ impl Workspace {
                     openssh,
                     refresh_recent,
                 }) => {
-                    let pane = Pane::new(Terminal::open(view, size, ui.waker())?, size);
+                    let pane = Pane::new(
+                        Terminal::open(view, size, ui.waker(), self.settings.scrollback_rows)?,
+                        size,
+                    );
                     if resident
                         && let Some(i) = self
                             .tabs
@@ -721,7 +722,7 @@ impl Workspace {
         ui.set_title(format_args!("{} — TerraTerm", tr("Settings")));
         let page = self.page.get_or_insert_with(|| {
             chrome::taskbar::configure_window(ui);
-            SettingsPage::new(&self.settings, &self.instance)
+            SettingsPage::new(&self.settings, &self.instance, self.runtime.clone())
         });
         if let Some(panel) = self.settings_target.take() {
             page.show_target(ui, panel);

@@ -69,11 +69,11 @@ Switch off individual entries in **Settings → Profiles** or **Settings → SSH
 
 Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**. Both use the same editor. Save a name and command, for example `omp` and `omp`. The folder is chosen at launch, not stored in the profile. You can also copy a discovered profile before editing it.
 
-Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Tab` or `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name or pressing `Enter` launches normally. To choose the directory first, use **Open folder…** (`Ctrl+Shift+O`) and select a profile.
+Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Tab` or `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name or pressing `Enter` launches normally. **Open folder…** (`Ctrl+Shift+O`) lets you choose the directory first. The arrow beside it opens launch history instead.
 
 Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Local** lists running sessions and launch history for the same user and namespace. `Ctrl+Shift+R` still searches both lists; `Ctrl+Shift+H` searches history alone. Use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
 
-Click **+** beside **Session** to open the launcher. The trash button beside **History** clears only the selected host's history after confirmation, never its sessions. Terminal windows have a minimum size of 720 × 480 logical pixels.
+Click **+** beside **Session** to open the launcher. Hover over a **History** row to see the full path. Click the row to repeat the launch, the arrow to choose a different terminal in that directory on the same host, or **×** to remove just that entry. Serial entries keep the device. The trash button clears only the selected host's history after confirmation, never its sessions. Terminal windows have a minimum size of 720 × 480 logical pixels.
 
 Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, command, directory, host PID and uptime. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client. For built-in russh it disconnects instead. A history row's × removes only that entry.
 
@@ -91,7 +91,11 @@ The server icon beside the sidebar pin opens **Settings → Service** for this c
 
 The **remote computer** needs an SSH server. On Windows, Setup adds the installation folder to the current user's `PATH` automatically. For a portable ZIP, add the trusted folder to the SSH account's `PATH` yourself. In a new SSH session run `where.exe reconsole.exe` to check which copy is found first, especially if you also installed standalone ReConsole.
 
-**Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Update both ends together: earlier device-key bridges are incompatible. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
+**Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
+
+Desktop and Android show the host name, SSH address, and connection status next to the service name on three lines. **Limit** means the host is connected with reduced functionality. Hover over the host on Desktop or open Host details on Android to see the software release, negotiated protocol and limitations.
+
+Both clients require a ReConsole SSH handshake before sending any operation. **Protocol v2.0** accepts other v2 minor revisions using the lower revision and shared features. A different major or a service without a handshake blocks access. Upgrade the older side, including the remote bridge and manager together, then restart that manager. No program is relaunched on a handshake failure.
 
 Expand a host and click **Session → +**. On Linux, `Enter` starts the account's default shell in its home directory, with `/bin/sh` as the fallback. No saved profile is required. The list also shows programs found on that host, such as Bash, Zsh and `omp`. Press `Tab` or `Ctrl+Enter` on a program to browse remote directories, or use **Open folder…** to pick a directory first. Type an absolute path or `~/project` and press `Enter` to go there.
 
@@ -103,9 +107,19 @@ SSH config is a source of saved addresses, not an executable configuration. Terr
 
 Windows, tabs and lists using the same login and route share a connection. It disconnects after 60 seconds without open channels. Reopen a disconnected host to reconnect; operations are never replayed automatically. Closing a remote tab does not stop the hosted session.
 
+Interactive remote tabs use the title set by the running program. Reconnecting restores the current screen and title without replaying old commands. Existing sessions keep the host they started with.
+
 For future logins, expand the remote host and choose **Install SSH public key**. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
 
 Expand a host to see its sessions and history. Selecting a history entry starts a new session there. Shift-click a free session to view it without taking input. Collapsing a host stops its list subscription only. Unpinning does not remove SSH keys.
+
+### Scrollback
+
+**Settings → Service → Scrollback history** controls new sessions on the local service. For a remote service, expand its host in **Remote** and click the gear next to the key button. Each service has its own limit: 10,000 rows by default, up to 100,000. Zero disables host history. Changes affect new launches, including launches from History, not running sessions.
+
+Windows and Linux hosts retain rows that scroll off the main screen, including while detached. Scrolling up loads earlier rows on demand. Reconnecting starts with an empty client cache, not a second copy of past output. Repainting or resizing the active page does not record a movie of its changes. The oldest rows can be dropped earlier to stay within the host's memory limit. Full-screen applications may manage their own scrolling.
+
+**Settings → General → Local scrollback rows** applies to built-in SSH, older hosts and connections without paged history. This buffer lasts only for the current connection; it cannot recover output missed while disconnected.
 
 ### Local session and history shortcuts
 Select a running session from this window or a detached session. Press `Del` to highlight it in red, then press `Del` again to terminate it. `Esc`, changing the selection or editing the search cancels confirmation. Sessions in use by another window cannot be ended here.

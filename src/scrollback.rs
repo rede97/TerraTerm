@@ -1,6 +1,6 @@
 //! Viewport anchoring and bounded cache for ReConsole scrollback pages.
 use crate::pages::Page;
-use reconsole::Boundary;
+use reconsole::{Boundary, MAX_HISTORY_BYTES};
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
@@ -69,6 +69,7 @@ impl Archive {
         if self.pending.is_some() || self.failed {
             return None;
         }
+        let visible = visible.start.max(self.mark.first)..visible.end.min(self.mark.next);
         let before = self.missing(visible)? + 1;
         Some((before, PAGE_ROWS.min((before - self.mark.first) as usize)))
     }
@@ -77,7 +78,7 @@ impl Archive {
         let Some((generation, before, requested_at)) = self.pending.take() else {
             return;
         };
-        if generation != self.mark.generation || visible.is_empty() || before <= self.mark.first {
+        if generation != self.mark.generation || before <= self.mark.first || visible.is_empty() {
             return;
         }
         let Ok(page) = result else {
@@ -91,12 +92,14 @@ impl Archive {
             || page.boundary.first >= before
             || page.boundary.next < before
         {
-            self.lost = true;
-            self.failed = true;
+            if visible.contains(&(before - 1)) {
+                self.lost = true;
+                self.failed = true;
+            }
             return;
         }
         if page.lines.is_empty() {
-            self.failed = true;
+            self.failed = visible.contains(&(before - 1));
             return;
         }
         for (id, line) in page.lines {
@@ -108,17 +111,21 @@ impl Archive {
                 slot.insert(line);
             }
         }
-        // Keep only the pages nearest the viewport. Never evict a visible row
-        // to satisfy the soft byte budget: that would refetch it indefinitely.
+        // Evict distant pages first. Visible rows may exceed the soft budget
+        // (v1 allows one oversized row per reply), never the absolute limits.
         while self.rows.len() > LIMIT || self.bytes > TEXT_LIMIT {
             let low = *self.rows.first_key_value().unwrap().0;
             let high = *self.rows.last_key_value().unwrap().0;
             let left = visible.start.saturating_sub(low);
             let right = (high + 1).saturating_sub(visible.end);
             if left == 0 && right == 0 {
-                break;
+                if self.rows.len() <= LIMIT && self.bytes <= MAX_HISTORY_BYTES {
+                    break;
+                }
+                // Don't keep downloading an oversized viewport in a loop.
+                self.failed = true;
             }
-            let removed = if left > right {
+            let removed = if left >= right {
                 self.rows.pop_first()
             } else {
                 self.rows.pop_last()
@@ -131,6 +138,48 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_and_stale_exports_never_join_or_block_a_different_viewport() {
+        let mut archive = Archive::default();
+        assert_eq!(archive.request(0..100), None);
+        let mark = Boundary {
+            sequence: 8,
+            generation: 2,
+            first: 20,
+            next: 50,
+        };
+        archive.advance(mark);
+        assert_eq!(archive.request(0..24), Some((24, 4)));
+        assert_eq!(archive.request(48..53), Some((50, 30)));
+        archive.pending = Some((2, 50, 8));
+        archive.accept(
+            Ok(Page {
+                boundary: Boundary {
+                    generation: 3,
+                    first: 50,
+                    ..mark
+                },
+                lines: vec![],
+            }),
+            22..24,
+        );
+        assert!(!archive.lost && !archive.failed);
+        assert_eq!(archive.request(22..24), Some((24, 4)));
+        for id in [23, 25] {
+            archive.pending = Some((2, id + 1, 8));
+            archive.accept(
+                Ok(Page {
+                    boundary: mark,
+                    lines: vec![(id, Line::default())],
+                }),
+                22..26,
+            );
+        }
+        assert_eq!(archive.loaded(23, 52), 23..24);
+        assert_eq!(archive.loaded(25, 52), 25..26);
+        assert_eq!(archive.request(23..26), Some((25, 5)));
+    }
 
     #[test]
     fn cache_evicts_distant_pages_and_refuses_a_late_generation() {

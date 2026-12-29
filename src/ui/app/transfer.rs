@@ -551,7 +551,10 @@ mod tests {
             };
             first.insert(
                 mark,
-                Pane::new(Terminal::open(view, size, wake.clone())?, size),
+                Pane::new(
+                    Terminal::open(view, size, wake.clone(), first.settings.scrollback_rows)?,
+                    size,
+                ),
                 true,
                 None,
                 None,

@@ -727,11 +727,7 @@ impl Palette {
                                 "Tab",
                             ) || (picked && (tab || ctrl && enter))
                             {
-                                action = Some(if let Some(link) = &entry.serial {
-                                    Action::SerialRecipe(link.clone())
-                                } else {
-                                    Action::OpenWith(entry.directory.clone())
-                                });
+                                action = Some(Action::choose_recent(entry));
                             }
                             if kit::chrome_button(
                                 ui,
@@ -742,6 +738,19 @@ impl Palette {
                             ) {
                                 action = Some(Action::ForgetRecent(entry.id.clone()));
                                 self.focus_search = true;
+                            }
+                        } else if can_pick_folder
+                            && matches!(item.action, Some(Action::OpenFolder(None)))
+                        {
+                            if kit::chrome_button(
+                                ui,
+                                t,
+                                Icon::ChevronRight,
+                                tr("Launch history"),
+                                "Tab",
+                            ) || picked && (tab || ctrl && enter)
+                            {
+                                action = Some(Action::Show(Page::Recent));
                             }
                         } else if can_pick_folder
                             && item.shell()
@@ -805,6 +814,12 @@ impl Palette {
                         hint(ui, "Del", None, tr("Remove"));
                     } else if can_pick_folder && selected.is_some_and(Item::shell) {
                         hint(ui, "Tab", Some(Icon::FolderOpen), tr("Choose folder"));
+                    } else if can_pick_folder
+                        && selected.is_some_and(|item| {
+                            matches!(item.action, Some(Action::OpenFolder(None)))
+                        })
+                    {
+                        hint(ui, "Tab", Some(Icon::History), tr("Launch history"));
                     } else if selected
                         .is_some_and(|item| item.host_pid.is_some() && item.action.is_some())
                     {
@@ -1076,7 +1091,50 @@ mod tests {
         ctx.input.command = false;
         ctx.input.push_key(Key::Enter);
         ctx.frame(&mut surface, &mut launcher);
-        assert!(matches!(launcher.action,Some(Action::Start(p)) if p==selected));
+        assert!(matches!(launcher.action.take(),Some(Action::Start(p)) if p==selected));
+
+        launcher.palette.query = tr("Open folder…").to_owned();
+        ctx.input.push_key(Key::Tab);
+        ctx.frame(&mut surface, &mut launcher);
+        assert!(matches!(
+            launcher.action.take(),
+            Some(Action::Show(Page::Recent))
+        ));
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut launcher);
+        assert!(matches!(
+            launcher.action.take(),
+            Some(Action::OpenFolder(None))
+        ));
+
+        let directory = PathBuf::from(r"D:\work A\项目\src");
+        launcher.catalog.entries = [Entry {
+            id: "original".into(),
+            directory: directory.clone(),
+            profile: "regular".into(),
+            command: "cmd.exe".into(),
+            serial: None,
+        }]
+        .into();
+        launcher
+            .palette
+            .show(Page::Recent, &[], &launcher.settings, &launcher.catalog);
+        ctx.frame(&mut surface, &mut launcher);
+        ctx.input.push_key(Key::Tab);
+        ctx.frame(&mut surface, &mut launcher);
+        let Some(Action::OpenWith(folder)) = launcher.action.take() else {
+            panic!("history Tab must open the shell picker");
+        };
+        launcher
+            .palette
+            .show_folder(folder, &[], &launcher.settings, &launcher.catalog);
+        ctx.frame(&mut surface, &mut launcher);
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut surface, &mut launcher);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut launcher);
+        assert!(matches!(launcher.action.take(), Some(Action::Start(p))
+            if p.name == "tools" && p.cwd.as_ref() == Some(&directory)));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Local owner commands only. The CLI authenticates the manager.
+//! Local owner commands only. The CLI authenticates the manager; namespace
+//! settings use the workspace's existing ReConsole runtime.
 use crate::{i18n::tr, profiles};
+use reconsole::Runtime;
 use reconsole_protocol::valid_name;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -109,8 +111,20 @@ pub enum Request {
     ToggleSignIn,
 }
 
+pub struct Task<T>(Receiver<Result<T>>);
+
+impl<T> Task<T> {
+    pub fn poll(&mut self) -> Option<Result<T>> {
+        match self.0.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(unavailable())),
+            Ok(result) => Some(result),
+        }
+    }
+}
+
 struct Pending {
-    rx: Receiver<Result<Snapshot>>,
+    task: Task<Snapshot>,
     changing: bool,
 }
 
@@ -169,21 +183,17 @@ impl Client {
         }
         self.pending = None;
         match submit(self.instance.clone(), expected, request, wake) {
-            Ok(rx) => self.pending = Some(Pending { rx, changing }),
+            Ok(task) => self.pending = Some(Pending { task, changing }),
             Err(message) => self.error = Some(message),
         }
     }
 
     fn receive(&mut self) {
-        let Some(pending) = &self.pending else {
+        let Some(pending) = &mut self.pending else {
             return;
         };
-        let result = match pending.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                Err(tr("Cannot start a ReConsole worker. Try again."))
-            }
-            Ok(result) => result,
+        let Some(result) = pending.task.poll() else {
+            return;
         };
         let changing = pending.changing;
         self.pending = None;
@@ -434,34 +444,71 @@ fn submit(
     expected: Expected,
     request: Request,
     wake: cpui::Waker,
-) -> Result<Receiver<Result<Snapshot>>> {
+) -> Result<Task<Snapshot>> {
+    worker(wake, move || {
+        if !valid_name(&instance) || instance.starts_with('-') {
+            return Err(tr("Invalid ReConsole service name"));
+        }
+        let (exe, _image) = executable("reconsole.exe")?;
+        let host = Host {
+            exe,
+            instance: &instance,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| unavailable())?
+            .block_on(host.run(expected, request))
+    })
+}
+
+/// History is a namespace preference, even when the manager is stopped or
+/// the CLI is unavailable. Recheck the displayed limits before replacing them.
+pub fn history(
+    runtime: &Runtime,
+    change: Option<(u32, u32)>,
+    wake: cpui::Waker,
+) -> Result<Task<u32>> {
+    let runtime = runtime.clone();
+    worker(wake, move || {
+        if let Some((previous, next)) = change {
+            runtime
+                .set_history_rows(next, Some(previous))
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        tr("The service or its settings changed. Refresh and review it again.")
+                    } else {
+                        tr("Cannot save scrollback settings for this service.")
+                    }
+                })?;
+            Ok(next)
+        } else {
+            runtime
+                .history_rows()
+                .map_err(|_| tr("Cannot read scrollback settings for this service."))
+        }
+    })
+}
+
+fn unavailable() -> &'static str {
+    tr("Cannot start a ReConsole worker. Try again.")
+}
+
+fn worker<T: Send + 'static>(
+    wake: cpui::Waker,
+    run: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<Task<T>> {
     let (tx, rx) = mpsc::channel();
-    let unavailable = tr("Cannot start a ReConsole worker. Try again.");
     std::thread::Builder::new()
         .name("TerraTerm service settings".into())
         .spawn(move || {
-            let run = || {
-                if !valid_name(&instance) || instance.starts_with('-') {
-                    return Err(tr("Invalid ReConsole service name"));
-                }
-                let (exe, _image) = executable("reconsole.exe")?;
-                let host = Host {
-                    exe,
-                    instance: &instance,
-                };
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| unavailable)?
-                    .block_on(host.run(expected, request))
-            };
             if tx.send(run()).is_ok() {
                 wake.wake();
             }
         })
         .inspect_err(|error| crate::diagnostics::error("service.worker.failed", error.kind()))
-        .map_err(|_| unavailable)?;
-    Ok(rx)
+        .map_err(|_| unavailable())?;
+    Ok(Task(rx))
 }
 
 #[cfg(test)]

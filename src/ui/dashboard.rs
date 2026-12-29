@@ -288,6 +288,7 @@ impl Dashboard {
                         },
                         badge,
                         tab.mark.name == active,
+                        false,
                     )
                 });
                 if let Some(pick) = pick {
@@ -345,6 +346,7 @@ impl Dashboard {
                         Icon::Folder,
                         badge,
                         selected.is_some_and(|tab| identity.matches(tab)),
+                        true,
                     )
                 });
                 if let Some(pick) = pick {
@@ -388,18 +390,27 @@ impl Dashboard {
             }
             for e in catalog.entries.iter() {
                 let title = recent::folder_name(&e.directory);
-                let icon = if e.serial.is_some() {
-                    Icon::Usb
-                } else {
-                    Icon::History
-                };
-                if let Some(remove) =
-                    ui.key(&e.id, |ui| history_row(ui, t, icon, title, &e.profile))
-                {
-                    action = Some(if remove {
-                        Action::ForgetRecent(e.id.clone())
+                let pick = ui.key(&e.id, |ui| {
+                    let (icon, tip) = if e.serial.is_some() {
+                        (Icon::Usb, tr("Configure port…"))
                     } else {
-                        Action::Replay(e.id.clone())
+                        (Icon::History, tr("Open with profile…"))
+                    };
+                    history_row(
+                        ui,
+                        t,
+                        icon,
+                        title,
+                        &e.profile,
+                        e.directory.display(),
+                        Some(tip),
+                    )
+                });
+                if let Some(pick) = pick {
+                    action = Some(match pick {
+                        HistoryPick::Replay => Action::Replay(e.id.clone()),
+                        HistoryPick::Choose => Action::choose_recent(e),
+                        HistoryPick::Remove => Action::ForgetRecent(e.id.clone()),
                     });
                 }
             }
@@ -535,6 +546,7 @@ fn session_row(
     icon: Icon,
     badge: Badge,
     active: bool,
+    can_observe: bool,
 ) -> Option<Pick> {
     let mut pick = None;
     let folder = if folder.is_empty() {
@@ -590,6 +602,8 @@ fn session_row(
                     });
                 });
             let tip = match badge {
+                Badge::Busy if !can_observe => tr("In use · read-only viewing unavailable"),
+                Badge::Free if !can_observe => tr("Connect"),
                 Badge::Busy => tr("In use · switch window or view only"),
                 Badge::Free => tr("Connect · Shift+click to view only"),
                 _ => tr("Open"),
@@ -618,7 +632,21 @@ fn session_row(
     pick
 }
 
-fn history_row(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, sub: &str) -> Option<bool> {
+enum HistoryPick {
+    Replay,
+    Choose,
+    Remove,
+}
+
+fn history_row(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    icon: Icon,
+    label: &str,
+    sub: &str,
+    location: impl std::fmt::Display,
+    alternative: Option<&str>,
+) -> Option<HistoryPick> {
     ui.row()
         .w_fill()
         .gap(3.)
@@ -652,10 +680,18 @@ fn history_row(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, sub: &str) 
                             });
                         });
                 });
-            ui.tooltip(
-                &body,
-                format_args!("{label}\n{sub}\n{}", tr("Start a new session")),
-            );
+            ui.tooltip(&body, location);
+            let choose = alternative.is_some_and(|tip| {
+                kit::icon_button(
+                    ui,
+                    t,
+                    Icon::ChevronRight,
+                    IconButton::Tool(false),
+                    tip,
+                    false,
+                )
+                .clicked()
+            });
             let remove = kit::icon_button(
                 ui,
                 t,
@@ -665,6 +701,12 @@ fn history_row(ui: &mut Ui<'_>, t: &Tokens, icon: Icon, label: &str, sub: &str) 
                 false,
             )
             .clicked();
-            (remove || body.clicked()).then_some(remove)
+            if remove {
+                Some(HistoryPick::Remove)
+            } else if choose {
+                Some(HistoryPick::Choose)
+            } else {
+                body.clicked().then_some(HistoryPick::Replay)
+            }
         })
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod enroll;
+mod history;
 mod install;
 use super::*;
 use crate::remote::pins::{self, Pin};
+use reconsole_protocol::hello::{self, Negotiated};
 use std::{io, path::PathBuf};
 
 const DIALOG: &str = "remote-enrollment";
@@ -10,11 +12,103 @@ const DIALOG: &str = "remote-enrollment";
 enum Editor {
     Add(enroll::Form),
     Install(Box<install::Form>),
+    History(Box<history::Form>),
+}
+
+impl Editor {
+    fn check(&self, settings: &Settings, catalog: &Catalog, hosts: &[Host]) -> io::Result<()> {
+        let (pin, target) = match self {
+            Self::Add(_) => return Ok(()),
+            Self::Install(form) => (&form.pin, &form.target),
+            Self::History(form) => (&form.pin, &form.target),
+        };
+        if !hosts.iter().any(|h| h.pin == *pin) {
+            return Err(io::Error::other(tr(
+                "SSH profile missing, changed or disabled",
+            )));
+        }
+        pin.check_target(settings, &catalog.hosts, target)
+    }
 }
 
 enum HostCommand {
     Unpin,
     Install,
+    History,
+}
+
+fn missing_features(peer: &Negotiated) -> impl Iterator<Item = &'static str> {
+    let caps = peer.capabilities;
+    [
+        (!caps.scrollback, "Scrollback history"),
+        (
+            peer.platform == "windows" && !caps.observe,
+            "Read-only viewing",
+        ),
+        (!caps.recent, "Launch history"),
+        (!caps.install_key, "Install SSH public key"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, label)| missing.then_some(label))
+}
+
+fn limited(peer: &Negotiated) -> bool {
+    peer.protocol != hello::CURRENT || missing_features(peer).next().is_some()
+}
+
+fn service_line(ui: &mut Ui<'_>, t: &Tokens, service: &str, peer: Option<&Negotiated>) {
+    let (label, ink) = match peer {
+        None => ("Offline", t.bad),
+        Some(peer) if limited(peer) => ("Limit", t.warn),
+        Some(_) => ("Online", t.ok),
+    };
+    let width = (4.5 * FS_CAPTION * ui.theme().text_scale).ceil();
+    ui.row().w_fill().items_center().gap(6.).children(|ui| {
+        ui.column()
+            .size(6., 6.)
+            .rounded(3.)
+            .bg(ink)
+            .children(|_| {});
+        ui.text(tr(label))
+            .mono()
+            .w(width)
+            .truncate()
+            .text_size(FS_CAPTION)
+            .text_color(ink);
+        ui.text(service)
+            .w_fill()
+            .truncate()
+            .text_size(FS_CAPTION)
+            .text_color(t.muted);
+    });
+}
+
+struct HostTip<'a>(&'a Pin, Option<&'a Negotiated>);
+
+impl std::fmt::Display for HostTip<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.0.source.endpoint, self.0.service)?;
+        if let Some(peer) = self.1 {
+            write!(
+                f,
+                "\nReConsole {} · {} {}\n{} {} · {} {}",
+                peer.version,
+                tr("Protocol"),
+                peer.protocol,
+                tr("Client"),
+                hello::CURRENT,
+                tr("Service"),
+                peer.remote
+            )?;
+            for (i, label) in missing_features(peer).enumerate() {
+                if i == 0 {
+                    write!(f, "\n{}:", tr("Unavailable on this service"))?;
+                }
+                write!(f, "\n{}", tr(label))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Watch {
@@ -37,23 +131,21 @@ impl Watch {
             history_closed: false,
         })
     }
-    fn draw(
-        &mut self,
-        ui: &mut Ui<'_>,
-        t: &Tokens,
-        tabs: &[Tab],
-        active: &str,
-    ) -> io::Result<Option<Action>> {
+    fn update(&mut self) -> io::Result<()> {
         if let Some(update) = self.monitor.drain() {
             self.rows = Some(update?);
         }
         if let Some(result) = self.monitor.recent() {
             self.recent = Some(result);
         }
+        Ok(())
+    }
+
+    fn draw(&mut self, ui: &mut Ui<'_>, t: &Tokens, tabs: &[Tab], active: &str) -> Option<Action> {
         let mut action = None;
-        let Some(rows) = &self.rows else {
+        let (Some(rows), Some(peer)) = (&self.rows, self.monitor.peer()) else {
             note(ui, t, tr("Connecting…"), false);
-            return Ok(None);
+            return None;
         };
         if section(
             ui,
@@ -62,7 +154,7 @@ impl Watch {
             rows.len(),
             &mut self.sessions_closed,
         ) {
-            return Ok(Some(Action::NewRemote(Box::new(self.target.clone()))));
+            return Some(Action::NewRemote(Box::new(self.target.clone()), None));
         }
         if !self.sessions_closed {
             if rows.is_empty() {
@@ -88,6 +180,7 @@ impl Watch {
                         Icon::Folder,
                         badge,
                         existing.is_some_and(|t| t.mark.name == active),
+                        peer.capabilities.observe,
                     ) else {
                         return;
                     };
@@ -106,15 +199,16 @@ impl Watch {
                 });
             }
         }
+        if !peer.capabilities.recent {
+            return action;
+        }
         let count = self
             .recent
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(0, Vec::len);
         if section(ui, t, Section::History, count, &mut self.history_closed) {
-            return Ok(Some(Action::ConfirmClear(Some(Box::new(
-                self.target.clone(),
-            )))));
+            return Some(Action::ConfirmClear(Some(Box::new(self.target.clone()))));
         }
         if !self.history_closed {
             match &self.recent {
@@ -125,36 +219,47 @@ impl Watch {
                         note(ui, t, tr("No recent launches"), false);
                     }
                     for entry in history {
-                        ui.key(&entry.id, |ui| {
-                            let Some(remove) =
-                                history_row(ui, t, Icon::History, &entry.label, &entry.detail)
-                            else {
-                                return;
-                            };
-                            if remove {
-                                action = Some(Action::EditRemote(
+                        let serial = entry.kind == remote::RecentKind::Serial;
+                        let location = if serial { &entry.label } else { &entry.detail };
+                        let pick = ui.key(&entry.id, |ui| {
+                            history_row(
+                                ui,
+                                t,
+                                if serial { Icon::Usb } else { Icon::History },
+                                &entry.label,
+                                &entry.detail,
+                                location,
+                                (entry.kind != remote::RecentKind::ReplayOnly)
+                                    .then(|| tr("Open with profile…")),
+                            )
+                        });
+                        if let Some(pick) = pick {
+                            action = Some(match pick {
+                                HistoryPick::Remove => Action::EditRemote(
                                     Box::new(self.target.clone()),
                                     remote::catalog::Edit::Remove(entry.id.clone()),
-                                ));
-                            } else {
-                                action = Some(
-                                    Open {
-                                        target: Some(self.target.clone()),
-                                        launch: remote::Launch::Replay(entry.id.clone()),
-                                        label: format!(
-                                            "{} · {}",
-                                            self.target.host.alias, entry.label
-                                        ),
-                                    }
-                                    .action(),
-                                );
-                            }
-                        });
+                                ),
+                                HistoryPick::Choose => Action::NewRemote(
+                                    Box::new(self.target.clone()),
+                                    Some(if serial {
+                                        remote::Location::Serial(location.clone())
+                                    } else {
+                                        remote::Location::Shell(location.clone())
+                                    }),
+                                ),
+                                HistoryPick::Replay => Open {
+                                    target: Some(self.target.clone()),
+                                    launch: remote::Launch::Replay(entry.id.clone()),
+                                    label: format!("{} · {}", self.target.host.alias, entry.label),
+                                }
+                                .action(),
+                            });
+                        }
                     }
                 }
             }
         }
-        Ok(action)
+        action
     }
 }
 
@@ -184,9 +289,21 @@ impl Host {
         client: &remote::Client,
         command: &mut Option<HostCommand>,
     ) -> Option<Action> {
-        let mut action = None;
         let pin = &self.pin;
+        if let Some(Ok(w)) = &mut self.watch
+            && let Err(error) = pin
+                .check_target(settings, &catalog.hosts, &w.target)
+                .and_then(|()| w.update())
+        {
+            self.watch = Some(Err(error));
+        }
         let open = self.watch.is_some();
+        // A successful hello alone is not a live subscription.
+        let peer = match &self.watch {
+            Some(Ok(w)) if w.rows.is_some() => w.monitor.peer(),
+            _ => None,
+        };
+        let caps = peer.map(|p| p.capabilities).unwrap_or_default();
         let (_, hit) = kit::interactive_keyed(ui, "host", Style::row().w_fill(), |ui, over| {
             ui.row()
                 .w_fill()
@@ -203,13 +320,6 @@ impl Host {
                     CLEAR
                 })
                 .children(|ui| {
-                    ui.icon(if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    })
-                    .size(13.)
-                    .text_color(t.muted);
                     ui.icon(Icon::Server).size(16.).text_color(t.chrome_text);
                     ui.column().w_fill().gap(2.).children(|ui| {
                         ui.text(&pin.source.alias)
@@ -218,26 +328,25 @@ impl Host {
                             .text_size(FS_BODY)
                             .w_fill()
                             .truncate();
-                        ui.text(format_args!("{} · {}", pin.source.endpoint, pin.service))
+                        ui.text(&pin.source.endpoint)
                             .text_color(t.muted)
                             .text_size(FS_CAPTION)
                             .w_fill()
                             .truncate();
+                        service_line(ui, t, &pin.service, peer);
                     });
-                    if let Some(state) = &self.watch {
-                        let ink = match state {
-                            Err(_) => t.bad,
-                            Ok(w) if w.rows.is_none() => t.warn,
-                            Ok(_) => t.ok,
-                        };
-                        ui.column()
-                            .size(7., 7.)
-                            .rounded(4.)
-                            .bg(ink)
-                            .children(|_| {});
-                    }
+                    ui.icon(if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    })
+                    .size(13.)
+                    .text_color(t.muted);
                 });
         });
+        if hit.hovered() {
+            ui.tooltip(&hit, HostTip(pin, peer));
+        }
         if hit.clicked() {
             self.confirm_remove = false;
             self.watch = if open {
@@ -247,19 +356,13 @@ impl Host {
             };
             ui.request_repaint();
         }
-        let watched = self.watch.as_mut()?;
-        if let Ok(w) = watched {
-            match pin
-                .check_target(settings, &catalog.hosts, &w.target)
-                .and_then(|()| w.draw(ui, t, tabs, active))
-            {
-                Ok(pick) => action = pick,
-                Err(e) => *watched = Err(e),
+        let action = match self.watch.as_mut()? {
+            Ok(w) => w.draw(ui, t, tabs, active),
+            Err(e) => {
+                note(ui, t, &e.to_string(), true);
+                None
             }
-        }
-        if let Err(e) = watched {
-            note(ui, t, &e.to_string(), true);
-        }
+        };
         ui.row()
             .w_fill()
             .items_center()
@@ -297,15 +400,29 @@ impl Host {
                         .text_color(t.muted)
                         .response();
                     ui.tooltip(&source, &self.pin.source.endpoint);
-                    if kit::icon_button(
-                        ui,
-                        t,
-                        Icon::Key,
-                        IconButton::Tool(false),
-                        tr("Install SSH public key"),
-                        false,
-                    )
-                    .clicked()
+                    if caps.scrollback
+                        && kit::icon_button(
+                            ui,
+                            t,
+                            Icon::Settings,
+                            IconButton::Tool(false),
+                            tr(crate::ui::settings::history::TITLE),
+                            false,
+                        )
+                        .clicked()
+                    {
+                        *command = Some(HostCommand::History);
+                    }
+                    if caps.install_key
+                        && kit::icon_button(
+                            ui,
+                            t,
+                            Icon::Key,
+                            IconButton::Tool(false),
+                            tr("Install SSH public key"),
+                            false,
+                        )
+                        .clicked()
                     {
                         *command = Some(HostCommand::Install);
                     }
@@ -544,16 +661,21 @@ impl Board {
                     });
                     match command {
                         Some(HostCommand::Unpin) => remove = Some(i),
-                        Some(HostCommand::Install) => {
-                            match host.pin.target(settings, &catalog.hosts) {
-                                Ok(target) => {
-                                    let form = install::Form::new(host.pin.clone(), target);
-                                    self.editor = Some(Editor::Install(Box::new(form)));
-                                    ui.open_dialog(DIALOG);
-                                }
-                                Err(e) => host.watch = Some(Err(e)),
+                        Some(command @ (HostCommand::Install | HostCommand::History)) => match host
+                            .pin
+                            .target(settings, &catalog.hosts)
+                        {
+                            Ok(target) => {
+                                let pin = host.pin.clone();
+                                self.editor = Some(if matches!(command, HostCommand::History) {
+                                    Editor::History(Box::new(history::Form::new(pin, target)))
+                                } else {
+                                    Editor::Install(Box::new(install::Form::new(pin, target)))
+                                });
+                                ui.open_dialog(DIALOG);
                             }
-                        }
+                            Err(e) => host.watch = Some(Err(e)),
+                        },
                         None => {}
                     }
                     action = action.take().or(pick);
@@ -566,8 +688,8 @@ impl Board {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(Editor::Install(form)) = &self.editor
-            && let Err(e) = form.check(settings, catalog, &self.hosts)
+        if let Some(editor) = &self.editor
+            && let Err(e) = editor.check(settings, catalog, &self.hosts)
         {
             self.error = Some(e.to_string());
             self.editor = None;
@@ -587,6 +709,7 @@ impl Board {
                     }
                 }
                 Some(Editor::Install(form)) => form.draw(ui, t, login.client(ui)),
+                Some(Editor::History(form)) => form.draw(ui, t, login.client(ui)),
                 None => {}
             }
         }
@@ -594,5 +717,31 @@ impl Board {
             self.editor = None;
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn host_limitations_follow_the_negotiated_platform_not_the_release() {
+        let mut reply = json!({"ok":{
+            "platform":"linux","version":"4.8.2","protocol":{"major":2,"minor":7},
+            "capabilities":["scrollback","recent","install_key"]
+        }});
+        let linux = hello::negotiate(&reply).unwrap();
+        assert!(!limited(&linux));
+        reply["ok"]["platform"] = "windows".into();
+        let windows = hello::negotiate(&reply).unwrap();
+        assert!(limited(&windows));
+        assert!(missing_features(&windows).eq(["Read-only viewing"]));
+        reply["ok"]["capabilities"] = json!(["observe", "scrollback", "recent", "install_key"]);
+        assert!(!limited(&hello::negotiate(&reply).unwrap()));
+        reply["ok"]["capabilities"] = json!(["observe", "recent"]);
+        let partial = hello::negotiate(&reply).unwrap();
+        assert!(limited(&partial));
+        assert!(missing_features(&partial).eq(["Scrollback history", "Install SSH public key"]));
     }
 }

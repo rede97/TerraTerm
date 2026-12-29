@@ -87,8 +87,8 @@ enum State {
 }
 
 pub(super) struct Form {
-    pin: Pin,
-    target: remote::Target,
+    pub(super) pin: Pin,
+    pub(super) target: remote::Target,
     path: Option<PathBuf>,
     input: Zeroizing<String>,
     preview: Option<Preview>,
@@ -116,16 +116,6 @@ impl Form {
             state: State::Edit,
             error,
         }
-    }
-
-    pub fn check(&self, settings: &Settings, catalog: &Catalog, hosts: &[Host]) -> io::Result<()> {
-        if !hosts.iter().any(|h| h.pin == self.pin) {
-            return Err(io::Error::other(tr(
-                "SSH profile missing, changed or disabled",
-            )));
-        }
-        self.pin
-            .check_target(settings, &catalog.hosts, &self.target)
     }
 
     fn poll(&mut self) {

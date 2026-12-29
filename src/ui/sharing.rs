@@ -4,6 +4,7 @@ mod service;
 
 use super::{
     kit::{self, ButtonKind},
+    settings::history,
     theme::{FS_BODY, FS_LABEL, Tokens, WEIGHT_TITLE},
 };
 use crate::{
@@ -11,17 +12,22 @@ use crate::{
     service::{Client, Request, Snapshot},
 };
 use cpui::{IconName as Icon, Ui};
+use reconsole::Runtime;
 use service::Confirm;
 
 pub(super) struct Panel {
     client: Client,
+    runtime: Runtime,
+    history: history::Editor<crate::service::Task<u32>>,
     confirm: Option<Confirm>,
 }
 
 impl Panel {
-    pub(super) fn new(instance: String) -> Self {
+    pub(super) fn new(instance: String, runtime: Runtime) -> Self {
         Self {
             client: Client::new(instance),
+            runtime,
+            history: history::Editor::default(),
             confirm: None,
         }
     }

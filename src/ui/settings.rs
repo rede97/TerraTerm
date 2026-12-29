@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Contents of the native settings window. Font and shortcut edits take
-//! effect on confirmation; other controls apply their changes immediately.
+//! effect on confirmation; service history is saved to ReConsole explicitly.
 mod colors;
 mod diagnostics;
 mod fontpicker;
+pub(super) mod history;
 pub(super) mod profile_row;
 mod profiles;
 mod shortcuts;
@@ -187,9 +188,11 @@ impl SettingRow {
             setting: Setting::History,
             panel: Panel::General,
             group: "Session",
-            key: "history",
-            label: "New session history",
-            description: Some("How much scrollback each new session keeps, in MiB."),
+            key: "scrollback-rows",
+            label: "Local scrollback rows",
+            description: Some(
+                "For built-in SSH and older hosts without scrollback pages. Set to 0 to disable. For ReConsole sessions, see Service.",
+            ),
         },
         Self {
             setting: Setting::Ime,
@@ -337,7 +340,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(settings: &Settings, instance: &str) -> Self {
+    pub fn new(settings: &Settings, instance: &str, runtime: reconsole::Runtime) -> Self {
         Self {
             panel: Panel::General,
             draft: settings.clone(),
@@ -345,7 +348,7 @@ impl Page {
             query: String::new(),
             shortcuts: shortcuts::Editor::default(),
             diagnostics: diagnostics::Panel::new(),
-            service: super::sharing::Panel::new(instance.to_owned()),
+            service: super::sharing::Panel::new(instance.to_owned(), runtime),
             picker: None,
             colors: colors::Gallery::default(),
             profiles: profiles::Profiles::default(),
@@ -397,7 +400,7 @@ impl Page {
             Setting::DeviceName => !d.device_name.is_empty(),
             Setting::Restore => d.restore != s.restore,
             Setting::InlineTabConfirm => d.inline_tab_confirm != s.inline_tab_confirm,
-            Setting::History => d.history_mib != s.history_mib,
+            Setting::History => d.scrollback_rows != s.scrollback_rows,
             Setting::Ime => d.ime != s.ime,
             Setting::Skin => d.skin != s.skin,
             Setting::TerminalSource => d.show_terminal_source != s.show_terminal_source,
@@ -423,7 +426,7 @@ impl Page {
             Setting::DeviceName => d.device_name.clear(),
             Setting::Restore => d.restore = s.restore,
             Setting::InlineTabConfirm => d.inline_tab_confirm = s.inline_tab_confirm,
-            Setting::History => d.history_mib = s.history_mib,
+            Setting::History => d.scrollback_rows = s.scrollback_rows,
             Setting::Ime => d.ime = s.ime,
             Setting::Skin => d.skin = s.skin,
             Setting::TerminalSource => d.show_terminal_source = s.show_terminal_source,
@@ -643,7 +646,7 @@ impl Page {
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
             Setting::InlineTabConfirm => kit::switch(ui, t, &mut d.inline_tab_confirm, key),
             Setting::TerminalSource => kit::switch(ui, t, &mut d.show_terminal_source, key),
-            Setting::History => kit::stepper(ui, t, &mut d.history_mib, 0..=64, key),
+            Setting::History => history::rows(ui, &mut d.scrollback_rows),
             Setting::Ime => kit::select(
                 ui,
                 &mut d.ime,
@@ -1004,7 +1007,7 @@ impl Page {
                         .items_center()
                         .gap(12.)
                         .children(|ui| {
-                            ui.text(tr("ReConsole, startup and active SSH clients"))
+                            ui.text(tr("ReConsole, scrollback, startup and active SSH clients"))
                                 .w_fill()
                                 .text_size(FS_BODY)
                                 .text_color(t.text);

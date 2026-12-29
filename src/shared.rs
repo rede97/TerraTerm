@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A viewer never attaches, resizes, replies to VT queries or writes input.
-use crate::{i18n::tr, remote};
+use crate::{i18n::tr, pages::Pages, remote};
 use cpui::Waker;
-use reconsole::Runtime;
+use reconsole::{OutputDecoder, Runtime};
 use std::{io, sync::mpsc, thread, time::Duration};
+
+// The attach acknowledgement and bytes travel through the same bounded FIFO.
+pub(crate) struct Stream {
+    pub decoder: OutputDecoder,
+    pub pages: Option<Pages>,
+}
+
+pub(crate) enum Frame<'a> {
+    Attached(Box<Stream>),
+    Bytes(&'a [u8]),
+}
 
 pub enum Connection {
     Local(Viewer),
@@ -98,12 +109,15 @@ impl Connection {
         }
         Ok(())
     }
-    pub fn drain(&mut self, mut feed: impl FnMut(&[u8])) -> io::Result<(usize, bool)> {
+    pub(crate) fn drain(
+        &mut self,
+        mut feed: impl FnMut(Frame<'_>) -> io::Result<()>,
+    ) -> io::Result<(usize, bool)> {
         match self {
             Self::Remote(c) => c.drain(feed),
             Self::Local(v) => match v.frames.try_recv() {
                 Ok(frame) => {
-                    feed(&frame?);
+                    feed(Frame::Bytes(&frame?))?;
                     Ok((1, false))
                 }
                 Err(mpsc::TryRecvError::Disconnected) => Ok((0, true)),

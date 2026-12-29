@@ -14,7 +14,7 @@ pub struct Request<T> {
 }
 
 impl<T: Send + 'static> Request<T> {
-    fn start(
+    pub(crate) fn start(
         target: &Target,
         request: Value,
         decode: fn(Value) -> io::Result<T>,
@@ -140,7 +140,6 @@ pub struct Profiles {
     pub discovered: Vec<Profile>,
     #[serde(skip)]
     pub legacy: bool,
-    history: bool,
 }
 
 impl Profiles {
@@ -153,15 +152,11 @@ impl Profiles {
             .expect("index from the current launcher snapshot")
     }
 
-    pub fn launch(&self, index: usize, location: Location, history_mib: u32) -> Launch {
-        // A Unix PTY rejects a nonzero scrollback budget. This has no
-        // bearing on the manager's separate recent-launch catalog.
-        let history_mib = if self.history { history_mib } else { 0 };
+    pub fn launch(&self, index: usize, location: Location) -> Launch {
         if let Some(profile) = self.saved.get(index) {
             Launch::Profile {
                 alias: profile.name.clone(),
                 location,
-                history_mib,
             }
         } else {
             let Location::Shell(cwd) = location else {
@@ -170,7 +165,6 @@ impl Profiles {
             Launch::Command {
                 command: self.get(index).command.clone(),
                 cwd,
-                history_mib,
             }
         }
     }
@@ -178,7 +172,6 @@ impl Profiles {
     fn decode(value: Value, legacy_home: Option<String>) -> io::Result<Self> {
         let profiles: Self = if let Some(home) = legacy_home {
             Self {
-                history: !home.starts_with('/'),
                 // This protocol generation exposes fs.home, but has no way
                 // to query the login shell. The Linux system shell is enough.
                 login: home.starts_with('/').then(|| Profile {
@@ -324,7 +317,7 @@ mod tests {
     use crate::remote::start_request;
 
     #[test]
-    fn linux_shell_and_detected_commands_do_not_request_windows_scrollback() {
+    fn remote_commands_inherit_the_service_budget_with_a_safe_legacy_fallback() {
         let profiles = Profiles::decode(
             json!({
                 "home":"/home/a", "history":false,
@@ -336,24 +329,23 @@ mod tests {
         )
         .unwrap();
         for (i, command) in [(1, "/home/a/.local/bin/omp"), (2, "/bin/bash")] {
-            let request =
-                start_request(profiles.launch(i, Location::Shell("/srv/项目 A".into()), 16));
+            let request = start_request(profiles.launch(i, Location::Shell("/srv/项目 A".into())));
             assert_eq!(
                 request,
-                json!({"op":"start","cwd":"/srv/项目 A","command":[command],"history":"0MiB"})
+                json!({"op":"start","cwd":"/srv/项目 A","command":[command],"history":"0MiB","history_default":true})
             );
         }
-        let request = start_request(profiles.launch(0, Location::Shell(profiles.home.clone()), 16));
+        let request = start_request(profiles.launch(0, Location::Shell(profiles.home.clone())));
         assert_eq!(
             request,
-            json!({"op":"profile.start","alias":"work","cwd":"/home/a","history":"0MiB"})
+            json!({"op":"profile.start","alias":"work","cwd":"/home/a","history":"0MiB","history_default":true})
         );
     }
 
     #[test]
-    fn legacy_empty_linux_catalog_can_start_sh_while_windows_keeps_scrollback_and_ports() {
+    fn legacy_catalogs_keep_linux_shell_and_windows_serial_locations() {
         let linux = Profiles::decode(json!([]), Some("/home/guest".into())).unwrap();
-        let request = start_request(linux.launch(0, Location::Shell(linux.home.clone()), 1));
+        let request = start_request(linux.launch(0, Location::Shell(linux.home.clone())));
         assert_eq!(request["command"], json!(["/bin/sh"]));
         assert_eq!(request["cwd"], "/home/guest");
         assert_eq!(request["history"], "0MiB");
@@ -364,10 +356,10 @@ mod tests {
         )
         .unwrap();
         assert!(windows.login.is_none());
-        let request = start_request(windows.launch(0, Location::Serial("COM4".into()), 8));
+        let request = start_request(windows.launch(0, Location::Serial("COM4".into())));
         assert_eq!(
             request,
-            json!({"op":"profile.start","alias":"board","port":"COM4","history":"8MiB"})
+            json!({"op":"profile.start","alias":"board","port":"COM4","history":"0MiB","history_default":true})
         );
     }
 

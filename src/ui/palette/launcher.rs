@@ -29,7 +29,7 @@ pub(super) struct Launcher {
     request: Option<Request<Catalog>>,
     profiles: Profiles,
     view: View,
-    cwd: String,
+    location: Option<Location>,
     previous: (String, usize),
     select_after_save: Option<String>,
 }
@@ -43,10 +43,11 @@ fn row(
     Item::new(label, meta, Some(icon), Some(Action::RemoteChoice(choice)))
 }
 
-fn programs(items: &mut Vec<Item>, profiles: &Profiles) {
+fn programs(items: &mut Vec<Item>, profiles: &Profiles, location: Option<&Location>) {
     use RemoteChoice::*;
     items.clear();
-    if let Some(login) = &profiles.login {
+    let port = matches!(location, Some(Location::Serial(_)));
+    if !port && let Some(login) = &profiles.login {
         let index = profiles.saved.len() + profiles.discovered.len();
         items.push(
             row(&login.name, &login.command[0], Icon::Terminal, Shell(index))
@@ -65,8 +66,14 @@ fn programs(items: &mut Vec<Item>, profiles: &Profiles) {
             tr("Discovered profiles")
         };
         let item = if let Some(link) = crate::serial::from_command(&p.command) {
+            if matches!(location, Some(Location::Shell(_))) {
+                continue;
+            }
             row(&p.name, crate::serial::profile(&link), Icon::Usb, Serial(i))
         } else {
+            if port {
+                continue;
+            }
             // Only the editor may display the argument list.
             let program: String = p.command[0]
                 .chars()
@@ -76,6 +83,17 @@ fn programs(items: &mut Vec<Item>, profiles: &Profiles) {
             row(&p.name, program, Icon::Terminal, Shell(i))
         };
         items.push(item.group(group));
+    }
+    if port {
+        if items.is_empty() {
+            items.push(Item::new(
+                tr("No saved serial profiles on this host"),
+                "",
+                Some(Icon::Usb),
+                None,
+            ));
+        }
+        return;
     }
     let options = tr("Launch options");
     items.push(row(tr("New remote profile…"), "", Icon::Plus, Edit(None)).group(options));
@@ -156,6 +174,13 @@ fn folders(items: &mut Vec<Item>, page: Folders, launch: bool) {
 }
 
 impl Launcher {
+    fn destination(&self) -> &str {
+        match &self.location {
+            Some(Location::Shell(path) | Location::Serial(path)) => path,
+            None => &self.profiles.home,
+        }
+    }
+
     pub(super) fn nested(&self) -> bool {
         !matches!(self.view, View::Programs)
     }
@@ -179,7 +204,7 @@ impl Launcher {
         }
     }
 
-    fn launch(&self, index: usize, location: Location, history_mib: u32) -> Action {
+    fn launch(&self, index: usize, location: Location) -> Action {
         Open {
             label: format!(
                 "{} · {}",
@@ -187,7 +212,7 @@ impl Launcher {
                 self.profiles.get(index).name
             ),
             target: Some((*self.target).clone()),
-            launch: self.profiles.launch(index, location, history_mib),
+            launch: self.profiles.launch(index, location),
         }
         .action()
     }
@@ -216,7 +241,7 @@ impl Launcher {
                 .text_size(FS_LABEL)
                 .text_color(t.text);
                 let detail = match &self.view {
-                    View::Programs => self.cwd.as_str(),
+                    View::Programs => self.destination(),
                     View::Folders { shell, path } => {
                         if let Some(index) = shell {
                             ui.text(&self.profiles.get(*index).name)
@@ -266,6 +291,7 @@ impl Palette {
         &mut self,
         client: &remote::Client,
         target: Box<remote::Target>,
+        location: Option<Location>,
     ) -> io::Result<()> {
         let request = catalog::profiles(&target, client)?;
         self.begin(Surface::Remote(Box::new(Launcher {
@@ -274,7 +300,7 @@ impl Palette {
             request: Some(request),
             profiles: Profiles::default(),
             view: View::Programs,
-            cwd: String::new(),
+            location,
             previous: Default::default(),
             select_after_save: None,
         })));
@@ -285,7 +311,6 @@ impl Palette {
         &mut self,
         ui: &mut Ui<'_>,
         pick: RemoteChoice,
-        history_mib: u32,
     ) -> io::Result<Option<Action>> {
         use RemoteChoice::*;
         let Surface::Remote(picker) = &mut self.surface else {
@@ -297,51 +322,48 @@ impl Palette {
         let mut restore = false;
         match pick {
             Shell(i) => {
-                return Ok(Some(picker.launch(
-                    i,
-                    Location::Shell(picker.cwd.clone()),
-                    history_mib,
-                )));
+                return Ok(Some(
+                    picker.launch(i, Location::Shell(picker.destination().to_owned())),
+                ));
             }
             Here => match &picker.view {
                 View::Serial(i) => {
-                    return Ok(Some(picker.launch(
-                        *i,
-                        Location::Serial(self.query.trim().into()),
-                        history_mib,
-                    )));
+                    return Ok(Some(
+                        picker.launch(*i, Location::Serial(self.query.trim().into())),
+                    ));
                 }
                 View::Folders {
                     shell: Some(i),
                     path,
                 } => {
-                    return Ok(Some(picker.launch(
-                        *i,
-                        Location::Shell(path.clone()),
-                        history_mib,
-                    )));
+                    return Ok(Some(picker.launch(*i, Location::Shell(path.clone()))));
                 }
                 View::Folders { shell: None, path } => {
-                    picker.cwd.clone_from(path);
+                    picker.location = Some(Location::Shell(path.clone()));
                     picker.view = View::Programs;
-                    programs(&mut self.items, &picker.profiles);
+                    programs(&mut self.items, &picker.profiles, picker.location.as_ref());
                 }
                 _ => unreachable!(),
             },
             Browse(shell) => {
                 picker.request = Some(catalog::folders(
                     &picker.target,
-                    &picker.cwd,
+                    picker.destination(),
                     None,
                     &picker.client,
                 )?);
                 picker.view = View::Folders {
                     shell,
-                    path: picker.cwd.clone(),
+                    path: picker.destination().to_owned(),
                 };
                 self.items.clear();
             }
-            Serial(i) => picker.view = View::Serial(i),
+            Serial(i) => {
+                if let Some(Location::Serial(port)) = &picker.location {
+                    return Ok(Some(picker.launch(i, Location::Serial(port.clone()))));
+                }
+                picker.view = View::Serial(i);
+            }
             Edit(index) => {
                 let original = index.map(|i| picker.profiles.saved[i].clone());
                 picker.view =
@@ -387,7 +409,7 @@ impl Palette {
                 picker.request = None;
                 picker.select_after_save = None;
                 picker.view = View::Programs;
-                programs(&mut self.items, &picker.profiles);
+                programs(&mut self.items, &picker.profiles, picker.location.as_ref());
                 restore = true;
             }
         }
@@ -417,15 +439,18 @@ impl Palette {
             match reply {
                 Ok(Catalog::Changed) => return Some(Action::RemoteChoice(RemoteChoice::Refresh)),
                 Ok(Catalog::Profiles(profiles)) => {
-                    if picker.cwd.is_empty() {
-                        picker.cwd.clone_from(&profiles.home);
-                    }
-                    programs(&mut self.items, &profiles);
+                    programs(&mut self.items, &profiles, picker.location.as_ref());
                     self.selected = picker
                         .select_after_save
                         .take()
-                        .and_then(|name| profiles.saved.iter().position(|p| p.matches(&name)))
-                        .map_or(0, |i| i + usize::from(profiles.login.is_some()));
+                        .and_then(|name| {
+                            self.items.iter().position(|item| {
+                                matches!(item.action,
+                            Some(Action::RemoteChoice(RemoteChoice::Shell(i)))
+                            if profiles.saved.get(i).is_some_and(|p| p.matches(&name)))
+                            })
+                        })
+                        .unwrap_or(0);
                     picker.profiles = profiles;
                 }
                 Ok(Catalog::Folders(page)) => {
@@ -570,7 +595,7 @@ mod tests {
         }))
         .unwrap();
         let mut items = Vec::new();
-        programs(&mut items, &profiles);
+        programs(&mut items, &profiles, None);
         let selected = |n: usize| {
             let Some(Action::RemoteChoice(RemoteChoice::Shell(index))) = items[n].action else {
                 panic!()
@@ -581,6 +606,46 @@ mod tests {
         assert_eq!(selected(1), "/srv/different");
         assert!(!items[1].search.contains("secret-argument"));
         assert_eq!(selected(2), "/usr/bin/zsh");
+    }
+
+    #[test]
+    fn history_chooses_only_compatible_profiles_and_preserves_catalog_indices() {
+        let profiles: Profiles = serde_json::from_value(json!({
+            "home":"D:\\home", "history":true,
+            "saved":[
+                {"name":"board","command":reconsole::serial::profile_command(&Default::default()).unwrap()},
+                {"name":"work","command":["cmd.exe"]}
+            ],
+            "discovered":[{"name":"tools","command":["D:\\bin\\tools.exe"]}]
+        })).unwrap();
+        let mut items = Vec::new();
+        programs(
+            &mut items,
+            &profiles,
+            Some(&Location::Shell(r"D:\src".into())),
+        );
+        assert!(matches!(
+            items[0].action,
+            Some(Action::RemoteChoice(RemoteChoice::Shell(1)))
+        ));
+        assert!(matches!(
+            items[1].action,
+            Some(Action::RemoteChoice(RemoteChoice::Shell(2)))
+        ));
+        assert!(!items.iter().any(|i| matches!(
+            i.action,
+            Some(Action::RemoteChoice(RemoteChoice::Serial(_)))
+        )));
+        programs(
+            &mut items,
+            &profiles,
+            Some(&Location::Serial("COM9".into())),
+        );
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            items[0].action,
+            Some(Action::RemoteChoice(RemoteChoice::Serial(0)))
+        ));
     }
 
     #[test]

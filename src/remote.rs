@@ -8,11 +8,17 @@ mod monitor;
 pub(crate) mod pins;
 mod pool;
 
-pub use monitor::{Monitor, Recent, Row};
+pub use monitor::{Monitor, Recent, RecentKind, Row};
 pub(crate) use pool::{Client, Pool, Prompt};
 
-use crate::{i18n::tr, ssh::Host};
+use crate::{
+    i18n::tr,
+    pages::{Pages, Server},
+    shared::{Frame, Stream},
+    ssh::Host,
+};
 use bridge::Bridge;
+use reconsole::{Capabilities, OutputDecoder};
 use reconsole_protocol::{MAX_REQUEST, valid_name};
 use serde_json::{Value, json};
 use std::{io, sync::Arc};
@@ -36,25 +42,11 @@ pub enum Location {
 
 #[derive(Clone, Debug)]
 pub enum Launch {
-    Attach {
-        name: String,
-        pid: u32,
-    },
-    Observe {
-        name: String,
-        pid: u32,
-    },
+    Attach { name: String, pid: u32 },
+    Observe { name: String, pid: u32 },
     Replay(String),
-    Profile {
-        alias: String,
-        location: Location,
-        history_mib: u32,
-    },
-    Command {
-        command: Vec<String>,
-        cwd: String,
-        history_mib: u32,
-    },
+    Profile { alias: String, location: Location },
+    Command { command: Vec<String>, cwd: String },
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -123,9 +115,18 @@ pub fn snapshot(text: &str) -> Vec<u8> {
 
 enum Event {
     Started(String, u32),
-    Ready,
+    Ready(Option<Box<Stream>>),
     Data(Vec<u8>),
     Closed(io::Result<()>),
+}
+
+fn attached(caps: &Capabilities) -> (Event, Option<Server>) {
+    let (pages, server) = caps.session_id().map(|_| Pages::channel()).unzip();
+    let stream = Stream {
+        decoder: OutputDecoder::new(caps),
+        pages,
+    };
+    (Event::Ready(Some(Box::new(stream))), server)
 }
 
 struct Output {
@@ -206,7 +207,10 @@ impl Connection {
         })
     }
 
-    pub fn drain(&mut self, mut feed: impl FnMut(&[u8])) -> io::Result<(usize, bool)> {
+    pub(crate) fn drain(
+        &mut self,
+        mut feed: impl FnMut(Frame<'_>) -> io::Result<()>,
+    ) -> io::Result<(usize, bool)> {
         let mut n = 0;
         for _ in 0..64 {
             match self.events.try_recv() {
@@ -214,7 +218,10 @@ impl Connection {
                     self.name = Some(name);
                     self.pid = Some(pid);
                 }
-                Ok(Event::Ready) => {
+                Ok(Event::Ready(stream)) => {
+                    if let Some(stream) = stream {
+                        feed(Frame::Attached(stream))?;
+                    }
                     self.ready = true;
                     if self.read_only {
                         crate::diagnostics::event("remote.observing");
@@ -223,7 +230,7 @@ impl Connection {
                     }
                 }
                 Ok(Event::Data(data)) => {
-                    feed(&data);
+                    feed(Frame::Bytes(&data))?;
                     n += 1;
                 }
                 Ok(Event::Closed(result)) => {
@@ -321,25 +328,18 @@ fn started(session: &Value) -> io::Result<(&str, u32)> {
 fn start_request(launch: Launch) -> Value {
     match launch {
         Launch::Replay(id) => json!({"op":"recent.start","id":id}),
-        Launch::Profile {
-            alias,
-            location,
-            history_mib,
-        } => {
-            let mut request =
-                json!({"op":"profile.start","alias":alias,"history":format!("{history_mib}MiB")});
+        Launch::Profile { alias, location } => {
+            let mut request = json!({
+                "op":"profile.start","alias":alias,"history_default":true,"history":"0MiB"
+            });
             match location {
                 Location::Shell(cwd) => request["cwd"] = cwd.into(),
                 Location::Serial(port) => request["port"] = port.into(),
             }
             request
         }
-        Launch::Command {
-            command,
-            cwd,
-            history_mib,
-        } => json!({
-            "op":"start","command":command,"cwd":cwd,"history":format!("{history_mib}MiB")
+        Launch::Command { command, cwd } => json!({
+            "op":"start","command":command,"cwd":cwd,"history_default":true,"history":"0MiB"
         }),
         Launch::Attach { .. } | Launch::Observe { .. } => unreachable!(),
     }
@@ -364,20 +364,34 @@ async fn run(
     };
     let Some(mut input) = input else {
         let request = json!({"op":"observe", "name":name, "pid":pid});
-        let mut bridge = Bridge::stream(&output.client, target, request).await?;
-        output.send(Event::Ready).await?;
+        let (mut bridge, _) = Bridge::stream(&output.client, target, request).await?;
+        output.send(Event::Ready(None)).await?;
         loop {
             let frame = bridge.event().await?;
             let text = frame["text"].as_str().ok_or_else(bad_reply)?;
             output.send(Event::Data(snapshot(text))).await?;
         }
     };
-    // A pre-dashboard manager could silently ignore a PID on ordinary attach.
-    let request = json!({"op":"attach_for", "name":name, "pid":pid, "cols":cols, "rows":rows});
-    let mut bridge = Bridge::stream(&output.client, target, request).await?;
-    output.send(Event::Ready).await?;
-    // Raw VT can flow even while the channel's send window blocks a large paste.
+    let (mut bridge, caps) = Bridge::attach(&output.client, target, &name, pid, cols, rows).await?;
+    let (ready, server) = attached(&caps);
+    output.send(ready).await?;
+    // Each page uses a separate exec on the same login. Cancelling this view
+    // drops any in-flight export without blocking the VT or paste pumps.
     tokio::select! {
+        Some(()) = async {
+            let mut server = server?;
+            let session_id = caps.session_id()?;
+            while let Some(request) = server.next().await {
+                let page = Bridge::history_page(
+                    &output.client, target, &name, pid, session_id, request,
+                ).await;
+                if !server.reply(page) {
+                    break;
+                }
+                output.client.wake.wake();
+            }
+            Some(())
+        } => return Ok(()),
         result = async {
             while let Some(frame) = input.recv().await {
                 bridge.io.input.data_bytes(frame).await.map_err(|_|bridge::disconnected())?;
@@ -400,7 +414,184 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{shared, terminal::Terminal};
+    use reconsole::{Activity, ActivityKind, Boundary, HistoryLine, HistoryPage, Output as Record};
     use reconsole_protocol::{Input, read_frame};
+    use winc_pty::protocol::Size;
+
+    fn participant(
+        scrollback_rows: u32,
+    ) -> (Terminal, mpsc::Sender<Event>, mpsc::Receiver<Vec<u8>>) {
+        let (tx, events) = mpsc::channel(64);
+        let (commands, input) = mpsc::channel(1);
+        let connection = Connection {
+            target: Target {
+                host: Host::default(),
+                jumps: Default::default(),
+                service: "desktop".into(),
+            },
+            name: Some("shell".into()),
+            pid: Some(123),
+            read_only: false,
+            ready: false,
+            commands: Some(commands),
+            events,
+            _cancel: oneshot::channel().0,
+        };
+        let size = Size {
+            cols: 8,
+            rows: 2,
+            width: 80,
+            height: 32,
+        };
+        let terminal = Terminal::participant(
+            shared::Connection::Remote(connection),
+            size,
+            scrollback_rows,
+        );
+        (terminal, tx, input)
+    }
+
+    #[test]
+    fn raw_and_activity_only_first_reads_use_the_configured_fallback() {
+        for (activity, rows) in [(false, 2), (true, 3), (true, 0)] {
+            let (mut terminal, tx, _input) = participant(rows);
+            let data = b"0\r\n1\r\n2\r\n3\r\n4\r\n5";
+            let mut bytes = Vec::new();
+            let caps = if activity {
+                let done = Activity {
+                    kind: ActivityKind::Success,
+                    value: 0,
+                };
+                Record::Activity(done, true)
+                    .append_frame(&mut bytes)
+                    .unwrap();
+                Record::Bytes(data).append_frame(&mut bytes).unwrap();
+                Capabilities::negotiate(&json!({"activity":1})).unwrap()
+            } else {
+                bytes.extend_from_slice(data);
+                Capabilities::default()
+            };
+            let (ack, server) = attached(&caps);
+            assert!(server.is_none());
+            tx.try_send(ack).unwrap();
+            tx.try_send(Event::Data(bytes)).unwrap();
+            terminal.update().unwrap();
+            assert_eq!(terminal.activity.kind == ActivityKind::Success, activity);
+            assert!(!terminal.notify);
+            assert_eq!(terminal.screen.line(1).text, "5");
+            terminal.screen.scroll(i32::MAX);
+            assert_eq!(terminal.screen.offset, rows as usize);
+            assert_eq!(terminal.screen.line(0).text, (4 - rows).to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_updates_publish_only_on_commit_and_page_without_duplicate_rows() {
+        let caps = Capabilities::negotiate(&json!({
+            "scrollback":{"version":1,"session_id":"0123456789abcdef0123456789abcdef"},
+            "activity":1
+        }))
+        .unwrap();
+        let mark = Boundary {
+            generation: 3,
+            sequence: 8,
+            first: 300,
+            next: 500,
+        };
+        for history in ["previous", "restored"] {
+            let (mut terminal, tx, mut input) = participant(10_000);
+            let (ack, server) = attached(&caps);
+            let mut server = server.unwrap();
+            let mut bytes = Vec::new();
+            Record::Bytes(b"past\r\none\r\ntwo\x1b[6n")
+                .append_frame(&mut bytes)
+                .unwrap();
+            Record::Commit(mark).append_frame(&mut bytes).unwrap();
+            let tail = bytes.split_off(bytes.len() - 1);
+            tx.try_send(ack).unwrap();
+            tx.try_send(Event::Data(bytes)).unwrap();
+            terminal.update().unwrap();
+            assert_eq!(terminal.screen.range(), 0..2);
+            assert_eq!(terminal.screen.line(0).text, "");
+            // VT replies are live even when the display commit is fragmented.
+            let response = input.try_recv().unwrap();
+            let payload = read_frame(&mut &response[..], MAX_REQUEST).unwrap();
+            assert_eq!(Input::decode(&payload).unwrap(), Input::Bytes(b"\x1b[2;4R"));
+            tx.try_send(Event::Data(tail)).unwrap();
+            terminal.update().unwrap();
+            assert_eq!(terminal.screen.range(), 300..502);
+            assert_eq!(terminal.screen.line(0).text, "one");
+            assert_eq!(terminal.screen.loaded(), 500..502);
+            terminal.screen.scroll(1);
+            terminal.update().unwrap();
+            assert_eq!(terminal.screen.line(0).text, "");
+            let request = tokio::select! {
+                biased;
+                req = server.next() => req.unwrap(),
+                _ = std::future::ready(()) => panic!("missing viewport request"),
+            };
+            assert_eq!(
+                (request.generation, request.before, request.rows),
+                (3, 500, 128)
+            );
+            assert!(server.reply(Ok(HistoryPage {
+                boundary: mark,
+                lines: vec![HistoryLine {
+                    line_id: 499,
+                    text: history.into(),
+                    runs: vec![],
+                    wrapped: false,
+                }],
+            })));
+            terminal.update().unwrap();
+            assert_eq!(terminal.screen.loaded(), 499..502);
+            assert_eq!(terminal.screen.line(0).text, history);
+            assert_eq!(terminal.screen.line(1).text, "one");
+            tx.try_send(Event::Closed(Ok(()))).unwrap();
+            terminal.update().unwrap();
+            assert_eq!(terminal.screen.range(), 0..2);
+            assert_eq!(terminal.screen.line(0).text, "one");
+            assert!(server.next().await.is_none());
+        }
+    }
+
+    #[test]
+    fn a_truncated_remote_frame_is_not_a_clean_detach() {
+        let (mut terminal, tx, _input) = participant(5);
+        let caps = Capabilities::negotiate(&json!({"activity":1})).unwrap();
+        tx.try_send(attached(&caps).0).unwrap();
+        tx.try_send(Event::Data(vec![2, 0, 0, 0, b'a'])).unwrap();
+        tx.try_send(Event::Closed(Ok(()))).unwrap();
+        assert_eq!(
+            terminal.update().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn new_sessions_request_service_limits_with_a_legacy_safe_byte_budget() {
+        let profile = start_request(Launch::Profile {
+            alias: "serial".into(),
+            location: Location::Serial("COM3".into()),
+        });
+        assert_eq!(
+            profile,
+            json!({
+                "op":"profile.start","alias":"serial","port":"COM3","history_default":true,"history":"0MiB"
+            })
+        );
+        let command = start_request(Launch::Command {
+            command: vec!["sh".into()],
+            cwd: "/home".into(),
+        });
+        assert_eq!(
+            command,
+            json!({
+                "op":"start","command":["sh"],"cwd":"/home","history_default":true,"history":"0MiB"
+            })
+        );
+    }
 
     #[test]
     fn snapshots_cannot_emit_terminal_commands_or_scroll_on_the_final_line_break() {

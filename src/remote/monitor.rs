@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{Client, Target, bad_reply, bridge::Bridge, control, live_pid, worker};
-use reconsole_protocol::{valid_name, watch};
+use reconsole_protocol::{hello::Negotiated, valid_name, watch};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::sync::{Notify, oneshot};
@@ -23,11 +23,20 @@ pub struct Row {
     pub started_at_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecentKind {
+    Shell,
+    Serial,
+    // Only replay the opaque ID if the directory is not safe to reuse.
+    ReplayOnly,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recent {
     pub id: String,
     pub label: String,
     pub detail: String,
+    pub kind: RecentKind,
 }
 
 // Metadata RPCs race with exits, restarts and name reuse. A label belongs to
@@ -51,6 +60,7 @@ struct Updates {
 
 struct Feed {
     client: Client,
+    peer: OnceLock<Negotiated>,
     updates: Mutex<Updates>,
     refresh: Notify,
 }
@@ -66,6 +76,7 @@ impl Monitor {
         target.service.make_ascii_lowercase();
         let feed = Arc::new(Feed {
             client: client.clone(),
+            peer: OnceLock::new(),
             updates: Mutex::default(),
             refresh: Notify::new(),
         });
@@ -111,6 +122,10 @@ impl Monitor {
         Some(Ok(rows))
     }
 
+    pub fn peer(&self) -> Option<&Negotiated> {
+        self.feed.peer.get()
+    }
+
     pub fn recent(&mut self) -> Option<io::Result<Vec<Recent>>> {
         self.feed.updates.lock().unwrap().recent.take()
     }
@@ -121,13 +136,14 @@ impl Monitor {
 }
 
 async fn monitor(target: &Target, feed: &Feed) -> io::Result<()> {
-    let mut bridge = Bridge::stream(&feed.client, target, json!({"op":"watch"})).await?;
+    let (mut bridge, peer) = Bridge::stream(&feed.client, target, json!({"op":"watch"})).await?;
+    let peer = feed.peer.get_or_init(|| peer);
     let membership = Notify::new();
     // Keep the framed read alive during unrelated catalog requests. Cancelling
     // a partial read on a refresh would lose stream synchronization.
     tokio::select! {
         result = sessions(&mut bridge, feed, &membership) => result,
-        result = catalog(target, feed, &membership) => result,
+        result = catalog(target, feed, &membership, peer.capabilities.recent) => result,
     }
 }
 
@@ -157,7 +173,12 @@ async fn sessions(bridge: &mut Bridge, feed: &Feed, membership: &Notify) -> io::
     }
 }
 
-async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Result<()> {
+async fn catalog(
+    target: &Target,
+    feed: &Feed,
+    membership: &Notify,
+    recent_available: bool,
+) -> io::Result<()> {
     // Don't race the initial watch baseline or publish a spurious empty list
     // while waiting for it. The first baseline can legitimately have no rows.
     membership.notified().await;
@@ -189,9 +210,12 @@ async fn catalog(target: &Target, feed: &Feed, membership: &Notify) -> io::Resul
             }
         };
         let history = async {
+            if !recent_available {
+                return;
+            }
             let result = Bridge::call(&feed.client, target, json!({"op":"recent.list"}))
                 .await
-                .and_then(|value| recent(&value));
+                .and_then(recent);
             feed.updates.lock().unwrap().recent = Some(result);
             feed.client.wake.wake();
         };
@@ -262,8 +286,7 @@ fn display(value: &Value, limit: usize) -> String {
 
 // A Linux path may reach us over Windows SSH, or vice versa. Display only
 // the executable and directory, never arguments (which can include secrets).
-fn program(entry: &Value) -> String {
-    let executable = entry["command"][0].as_str().unwrap_or_default();
+fn program(executable: &str) -> String {
     executable
         .rsplit(['/', '\\'])
         .next()
@@ -290,7 +313,7 @@ fn labels(value: &Value) -> io::Result<Labels> {
         {
             profile.to_owned()
         } else {
-            program(session)
+            program(session["command"][0].as_str().unwrap_or_default())
         };
         let directory = display(&session["cwd"], 32768);
         labels.insert(
@@ -305,24 +328,44 @@ fn labels(value: &Value) -> io::Result<Labels> {
     Ok(labels)
 }
 
-fn recent(value: &Value) -> io::Result<Vec<Recent>> {
-    value
-        .as_array()
-        .ok_or_else(bad_reply)?
-        .iter()
-        .map(|entry| {
-            let id = entry["id"]
-                .as_str()
-                .filter(|id| valid_name(id))
-                .ok_or_else(bad_reply)?;
-            let label = program(entry);
+fn recent(value: Value) -> io::Result<Vec<Recent>> {
+    #[derive(serde::Deserialize)]
+    struct Launch {
+        id: String,
+        command: Vec<String>,
+        #[serde(default)]
+        cwd: String,
+    }
+    let launches: Vec<Launch> = serde_json::from_value(value).map_err(|_| bad_reply())?;
+    launches
+        .into_iter()
+        .map(|Launch { id, command, cwd }| {
+            if !valid_name(&id) {
+                return Err(bad_reply());
+            }
+            if let Some(link) = crate::serial::from_command(&command) {
+                return Ok(Recent {
+                    id,
+                    detail: crate::serial::profile(&link),
+                    label: link.port,
+                    kind: RecentKind::Serial,
+                });
+            }
+            let label = program(command.first().ok_or_else(bad_reply)?);
             if label.is_empty() {
                 return Err(bad_reply());
             }
+            // Never submit a truncated or sanitized display string as a directory.
+            let (detail, kind) = if super::catalog::absolute(&cwd) {
+                (cwd, RecentKind::Shell)
+            } else {
+                (cwd.replace(control, " "), RecentKind::ReplayOnly)
+            };
             Ok(Recent {
-                id: id.to_owned(),
+                id,
                 label,
-                detail: display(&entry["cwd"], 512),
+                detail,
+                kind,
             })
         })
         .collect()
@@ -356,9 +399,10 @@ mod tests {
     fn remote_metadata_does_not_disclose_arguments_or_display_controls() {
         let data = json!([{"name":"job","host":{"pid":1},"id":"opaque",
             "command":[r"C:\tools\editor.exe", "token=private"],"cwd":"/tmp/\u{1b}project"}]);
-        let history = recent(&data).unwrap();
+        let history = recent(data.clone()).unwrap();
         assert_eq!(history[0].label, "editor.exe");
         assert_eq!(history[0].detail, "/tmp/ project");
+        assert_eq!(history[0].kind, RecentKind::ReplayOnly);
         let label = labels(&data).unwrap().remove("job").unwrap();
         assert_eq!(label.fallback, "editor.exe");
         assert_eq!(label.directory, "/tmp/ project");
@@ -367,6 +411,24 @@ mod tests {
         assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
         named[0]["host"]["title"] = json!("work\u{1b}bench");
         assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
-        assert!(recent(&json!([{"id":"../job", "command":["bad"]}])).is_err());
+        assert!(recent(json!([{"id":"../job", "command":["bad"]}])).is_err());
+    }
+
+    #[test]
+    fn history_preserves_full_remote_directories_and_serial_devices() {
+        let path = format!("/srv/{}/项目 A\\B", "long/".repeat(120));
+        let link = crate::serial::Settings {
+            port: "COM42".into(),
+            ..Default::default()
+        };
+        let entries = recent(json!([
+            {"id":"shell","command":["/bin/bash","--noprofile"],"cwd":path},
+            {"id":"port","command":["terraterm-serial.exe",serde_json::to_string(&link).unwrap()],"cwd":"C:\\unused"}
+        ])).unwrap();
+        assert_eq!(entries[0].detail, path);
+        assert_eq!(entries[0].kind, RecentKind::Shell);
+        assert_eq!(entries[1].kind, RecentKind::Serial);
+        assert_eq!(entries[1].label, "COM42");
+        assert_eq!(entries[1].detail, crate::serial::profile(&link));
     }
 }

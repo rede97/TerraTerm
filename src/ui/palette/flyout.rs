@@ -3,6 +3,7 @@
 use super::Page;
 use crate::{
     i18n::tr,
+    keymap::Command,
     ui::{
         Catalog,
         action::Action,
@@ -145,9 +146,20 @@ impl Flyout {
                     width,
                     local.clone().count() + 2,
                     |ui| {
-                        if item(ui, &t, Icon::FolderOpen, tr("Open folder…"), "").clicked() {
-                            action = Some(Action::OpenFolder(None));
-                        }
+                        ui.row().w_fill().pr(6.).items_center().children(|ui| {
+                            if item(ui, &t, Icon::FolderOpen, tr("Open folder…"), "").clicked() {
+                                action = Some(Action::OpenFolder(None));
+                            }
+                            if kit::chrome_button(
+                                ui,
+                                &t,
+                                Icon::ChevronRight,
+                                tr("Launch history"),
+                                settings.keybindings.label(Command::Recent),
+                            ) {
+                                action = Some(Action::Show(Page::Recent));
+                            }
+                        });
                         for p in local {
                             ui.key(&p.name, |ui| {
                                 ui.row().w_fill().pr(6.).items_center().children(|ui| {

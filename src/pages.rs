@@ -2,6 +2,7 @@ use cpui::Waker;
 use reconsole::{Boundary, HistoryPage, StyleRun, View};
 use std::io::{self, ErrorKind};
 use std::sync::{Weak, mpsc};
+use tokio::sync::mpsc as channel;
 use winc_pty::protocol::{Attrs, Color, Line, Run, Style, Underline};
 use winc_pty::width::cells;
 
@@ -35,53 +36,73 @@ impl Page {
     }
 }
 
-struct Request {
-    generation: u64,
-    before: u64,
-    rows: usize,
+pub(crate) struct Request {
+    pub generation: u64,
+    pub before: u64,
+    pub rows: usize,
 }
 
 pub struct Pages {
-    host: Weak<View>,
-    wake: Waker,
-    worker: Option<Worker>,
+    source: Source,
     pending: bool,
 }
 
-struct Worker {
-    requests: mpsc::Sender<Request>,
-    replies: mpsc::Receiver<io::Result<Page>>,
+enum Source {
+    Local(Weak<View>, Waker),
+    Active {
+        requests: channel::Sender<Request>,
+        replies: mpsc::Receiver<io::Result<Page>>,
+    },
+}
+
+// One outstanding request bounds both queues. The native worker blocks on
+// this endpoint; the bridge awaits it alongside VT and input on its runtime.
+pub(crate) struct Server {
+    inbox: channel::Receiver<Request>,
+    outbox: mpsc::Sender<io::Result<Page>>,
 }
 
 impl Pages {
     pub fn new(host: Weak<View>, wake: Waker) -> Self {
         Self {
-            host,
-            wake,
-            worker: None,
+            source: Source::Local(host, wake),
             pending: false,
         }
+    }
+
+    pub(crate) fn channel() -> (Self, Server) {
+        let (requests, inbox) = channel::channel(1);
+        let (outbox, replies) = mpsc::channel();
+        let pages = Self {
+            source: Source::Active { requests, replies },
+            pending: false,
+        };
+        (pages, Server { inbox, outbox })
     }
 
     pub fn request(&mut self, generation: u64, before: u64, rows: usize) -> io::Result<()> {
         if self.pending {
             return Err(ErrorKind::WouldBlock.into());
         }
-        let worker = match &self.worker {
-            Some(worker) => worker,
-            None => self
-                .worker
-                .insert(Worker::start(self.host.clone(), self.wake.clone())?),
-        };
-        let request = Request {
-            generation,
-            before,
-            rows,
-        };
-        if worker.requests.send(request).is_err() {
-            self.worker = None;
-            return Err(ErrorKind::BrokenPipe.into());
+        if let Source::Local(host, wake) = &self.source {
+            let (pages, server) = Self::channel();
+            let host = host.clone();
+            let wake = wake.clone();
+            std::thread::Builder::new()
+                .name("history".into())
+                .spawn(move || server.run(host, wake))?;
+            *self = pages;
         }
+        let Source::Active { requests, .. } = &self.source else {
+            unreachable!()
+        };
+        requests
+            .try_send(Request {
+                generation,
+                before,
+                rows,
+            })
+            .map_err(|_| ErrorKind::BrokenPipe)?;
         self.pending = true;
         Ok(())
     }
@@ -90,42 +111,41 @@ impl Pages {
         if !self.pending {
             return None;
         }
-        let result = match self.worker.as_ref()?.replies.try_recv() {
+        let Source::Active { replies, .. } = &self.source else {
+            unreachable!()
+        };
+        let result = match replies.try_recv() {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.worker = None;
-                Err(ErrorKind::BrokenPipe.into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(ErrorKind::BrokenPipe.into()),
         };
         self.pending = false;
         Some(result)
     }
 }
 
-impl Worker {
-    fn start(host: Weak<View>, wake: Waker) -> io::Result<Self> {
-        let (requests, inbox) = mpsc::channel::<Request>();
-        let (outbox, replies) = mpsc::channel();
-        // One outstanding request bounds both queues. Closing the view drops the
-        // channels without waiting for a pending overlapped operation to finish.
-        std::thread::Builder::new()
-            .name("history".into())
-            .spawn(move || {
-                for request in inbox {
-                    // Neither an idle worker nor style conversion holds the seat.
-                    let Some(view) = host.upgrade() else {
-                        break;
-                    };
-                    let page = view.history_page(request.generation, request.before, request.rows);
-                    drop(view);
-                    if outbox.send(page.and_then(Page::from_history)).is_err() {
-                        break;
-                    }
-                    wake.wake();
-                }
-            })?;
-        Ok(Self { requests, replies })
+impl Server {
+    pub(crate) async fn next(&mut self) -> Option<Request> {
+        self.inbox.recv().await
+    }
+
+    pub(crate) fn reply(&self, page: io::Result<HistoryPage>) -> bool {
+        self.outbox.send(page.and_then(Page::from_history)).is_ok()
+    }
+
+    fn run(mut self, host: Weak<View>, wake: Waker) {
+        while let Some(request) = self.inbox.blocking_recv() {
+            // Neither an idle worker nor style conversion holds the seat.
+            let Some(view) = host.upgrade() else {
+                break;
+            };
+            let page = view.history_page(request.generation, request.before, request.rows);
+            drop(view);
+            if !self.reply(page) {
+                break;
+            }
+            wake.wake();
+        }
     }
 }
 

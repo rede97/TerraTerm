@@ -89,8 +89,8 @@ impl StopTarget {
 }
 
 pub enum Job {
-    Start(Profile, LaunchHistory, usize, Size),
-    Duplicate(Bookmark, usize, Size),
+    Start(Profile, LaunchHistory, Size),
+    Duplicate(Bookmark, Size),
     Replay(String, Size),
     Join(String, Option<Bookmark>, Size),
     Claim(String, u32, Size),
@@ -100,7 +100,7 @@ pub enum Job {
     History(Change),
     Ssh(PathBuf),
     Ports,
-    Serial(serial::Settings, usize, Size),
+    Serial(serial::Settings, Size),
     ConfigureSerial(Bookmark, serial::Draft),
     Terminate(StopTarget),
 }
@@ -150,12 +150,11 @@ fn launch(
     command: &[String],
     cwd: Option<&std::path::Path>,
     remember: bool,
-    budget: usize,
 ) -> io::Result<reconsole::Session> {
     let (exe, args) = command
         .split_first()
         .ok_or_else(|| io::Error::other(tr("No executable was given")))?;
-    let mut builder = runtime.launch().remember(remember).history(budget);
+    let mut builder = runtime.launch().remember(remember);
     if let Some(cwd) = cwd {
         if !cwd.is_dir() {
             return Err(io::Error::new(
@@ -198,9 +197,9 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             let (hosts, error) = crate::ssh::catalog(&path);
             return Ok(Event::Ssh(hosts, error));
         }
-        Job::Serial(settings, budget, size) => {
+        Job::Serial(settings, size) => {
             refresh_recent = true;
-            (runtime.launch_serial(&settings, budget)?, None, None, size)
+            (runtime.launch_serial(&settings, None)?, None, None, size)
         }
         Job::ConfigureSerial(mark, mut draft) => {
             let session = runtime.get(&mark.name)?;
@@ -234,14 +233,13 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             refresh_recent = true;
             (runtime.replay(&id)?, None, None, size)
         }
-        Job::Start(profile, policy, budget, size) => {
+        Job::Start(profile, policy, size) => {
             refresh_recent = policy == LaunchHistory::Record;
             let session = launch(
                 runtime,
                 &profile.command,
                 profile.cwd.as_deref(),
                 refresh_recent,
-                budget,
             )?;
             let label = match profile.cwd {
                 Some(cwd) if refresh_recent => {
@@ -251,7 +249,7 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             };
             (session, None, Some(label), size)
         }
-        Job::Duplicate(mark, budget, size) => {
+        Job::Duplicate(mark, size) => {
             // Duplicate the actual launch, never the volatile OSC title or a
             // possibly renamed or deleted profile with a similar name.
             let info = runtime.get(&mark.name)?.info()?;
@@ -260,13 +258,7 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
                 return Err(io::Error::other(tr("The session was disconnected")));
             }
             refresh_recent = info.remember;
-            let session = launch(
-                runtime,
-                &info.command,
-                info.cwd.as_deref(),
-                info.remember,
-                budget,
-            )?;
+            let session = launch(runtime, &info.command, info.cwd.as_deref(), info.remember)?;
             (session, None, Some(mark.label), size)
         }
     };

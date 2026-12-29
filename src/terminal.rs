@@ -1,6 +1,8 @@
 use crate::i18n::tr;
 use cpui::Waker;
-use reconsole::{Activity, Boundary, Output, OutputDecoder, View};
+use reconsole::{
+    Activity, Boundary, Capabilities, HistoryLimits, MAX_HISTORY_ROWS, Output, OutputDecoder, View,
+};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -13,10 +15,10 @@ use crate::{
     pages::Pages,
     schemes::{self, Colors},
     scrollback::Archive,
+    shared::{Frame, Stream},
     ui::theme::Skin,
 };
 
-const SCROLLBACK: usize = 128;
 const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
 
 // Indexed cells (including history) and responses to OSC queries use the same palette.
@@ -37,11 +39,12 @@ pub struct Screen {
     pub theme: Theme,
     pub cursor_text: [u8; 3],
     pub selection: [u8; 3],
-    cols: usize,
+    size: Size,
     lines: Vec<Line>,
     history: (u64, u64),
     scrolled: Vec<Line>,
     archive: Option<Archive>,
+    pending_boundary: Option<Boundary>,
     pan: usize,
     deadline: Option<Instant>,
     pub revision: u64,
@@ -67,43 +70,46 @@ pub struct Screen {
 impl Screen {
     #[cfg(test)]
     fn new(size: Size) -> Self {
-        Self::with_history(size, false)
+        Self::with_history(size, false, HistoryLimits::default().rows)
     }
 
     /// Feed a local ANSI transcript through the same parser as a live session,
     /// without registering a host or delivering its terminal events.
     pub fn preview(size: Size, colors: Colors, transcript: &str) -> Self {
-        let mut screen = Self::with_history(size, false);
+        let mut screen = Self::with_history(size, false, HistoryLimits::default().rows);
         screen.set_appearance(screen.skin, colors);
         screen.feed(transcript.as_bytes());
         screen.publish();
         screen
     }
 
-    fn with_history(size: Size, host: bool) -> Self {
-        // Only one authority for scrollback. In framed mode Winc keeps the
-        // live grid, but cannot add its own duplicate rows during RIS/reflow.
+    fn emulator(size: Size, theme: Theme, rows: u32) -> winc_pty::Terminal {
         let mut term = winc_pty::Terminal::new(
             size.cols.into(),
             size.rows.into(),
-            if host { 0 } else { SCROLLBACK },
+            rows.min(MAX_HISTORY_ROWS) as usize,
         );
+        term.set_theme(Some(theme));
+        term.resize(size); // Also supplies the pixel dimensions for window queries.
+        term
+    }
+
+    fn with_history(size: Size, host: bool, scrollback_rows: u32) -> Self {
         let skin = Skin::default();
         let colors = schemes::resolve("", &[], skin);
         let theme = colors.into();
-        term.set_theme(Some(theme));
-        term.resize(size); // Also supplies the pixel dimensions for window queries.
         let mut screen = Self {
-            term,
+            term: Self::emulator(size, theme, if host { 0 } else { scrollback_rows }),
             skin,
             theme,
             cursor_text: colors.cursor_text,
             selection: colors.selection,
-            cols: size.cols.into(),
+            size,
             lines: Vec::new(),
             history: (0, 0),
             scrolled: Vec::new(),
             archive: host.then(Archive::default),
+            pending_boundary: None,
             pan: 0,
             deadline: None,
             revision: 0,
@@ -122,6 +128,17 @@ impl Screen {
         };
         screen.publish();
         screen
+    }
+
+    // A remote view starts with only the live grid. On a legacy or activity-only
+    // ACK the parser is still empty, but the UI may have resized or recolored it.
+    fn attach(&mut self, paged: bool, scrollback_rows: u32) {
+        if paged {
+            self.archive = Some(Archive::default());
+        } else if scrollback_rows != 0 {
+            self.term = Self::emulator(self.size, self.theme, scrollback_rows);
+            self.publish();
+        }
     }
 
     pub fn set_appearance(&mut self, skin: Skin, colors: Colors) {
@@ -157,8 +174,8 @@ impl Screen {
     }
 
     pub fn resize(&mut self, size: Size) {
-        let reflow = self.cols != size.cols as usize || self.term.rows() != size.rows as usize;
-        self.cols = size.cols.into();
+        let reflow = self.size.cols != size.cols || self.size.rows != size.rows;
+        self.size = size;
         self.term.resize(size);
         if reflow {
             self.pan = 0;
@@ -250,7 +267,7 @@ impl Screen {
             })
             .max()
             .unwrap_or(0);
-        let limit = width.saturating_sub(self.cols);
+        let limit = width.saturating_sub(self.size.cols.into());
         let next = self.pan.saturating_add_signed(delta as isize).min(limit);
         if self.pan != next {
             self.pan = next;
@@ -259,8 +276,9 @@ impl Screen {
     }
 
     pub fn reveal_column(&mut self, row: u64, col: usize) {
-        if row < self.history.1 && (col < self.pan || col >= self.pan + self.cols) {
-            self.pan_by(col.saturating_sub(self.cols / 2) as i32 - self.pan as i32);
+        let cols = usize::from(self.size.cols);
+        if row < self.history.1 && (col < self.pan || col >= self.pan + cols) {
+            self.pan_by(col.saturating_sub(cols / 2) as i32 - self.pan as i32);
         }
     }
 
@@ -427,7 +445,14 @@ impl Screen {
         if mark.next > u64::MAX - 300 || mark.next - mark.first > i32::MAX as u64 - 300 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        self.advance(mark);
+        // Older byte-only hosts can advertise a larger range. Keep the newest
+        // bounded window without renumbering host IDs or rejecting the session.
+        self.pending_boundary = Some(Boundary {
+            first: mark
+                .first
+                .max(mark.next.saturating_sub(MAX_HISTORY_ROWS.into())),
+            ..mark
+        });
         if !self.term.syncing() {
             self.publish();
         } else {
@@ -439,6 +464,11 @@ impl Screen {
 
     fn publish(&mut self) {
         self.deadline = None;
+        // Synchronized output can span several commits. Advancing the seam
+        // sooner would display a scrolled-out row in both history and the grid.
+        if let Some(mark) = self.pending_boundary.take() {
+            self.advance(mark);
+        }
         let Some(frame) = self.term.take_frame() else {
             return;
         };
@@ -538,7 +568,6 @@ struct Hosted {
     reader: Arc<ReaderState>,
     output: mpsc::Receiver<io::Result<(Buffer, usize)>>,
     recycle: mpsc::SyncSender<Buffer>,
-    decoder: OutputDecoder,
 }
 
 enum Transport {
@@ -569,7 +598,8 @@ pub(crate) fn window_title(text: &str) -> Option<&str> {
 
 pub struct Terminal {
     transport: Transport,
-    pages: Option<Pages>,
+    stream: Stream,
+    scrollback_rows: u32,
     pub screen: Screen,
     pub activity: Activity,
     pub notify: bool,
@@ -586,7 +616,7 @@ impl Drop for Hosted {
 }
 
 impl Terminal {
-    pub fn open(view: View, size: Size, waker: Waker) -> io::Result<Self> {
+    pub fn open(view: View, size: Size, waker: Waker, scrollback_rows: u32) -> io::Result<Self> {
         let stream = Arc::new(view);
         let decoder = stream.decoder();
         let pages = stream
@@ -636,15 +666,24 @@ impl Terminal {
                 reader: state,
                 output,
                 recycle,
-                decoder,
             }),
             size,
-            pages,
+            Some(Stream { decoder, pages }),
+            scrollback_rows,
         ))
     }
 
-    pub fn participant(connection: crate::shared::Connection, size: Size) -> Self {
-        Self::new(Transport::Shared(Box::new(connection)), size, None)
+    pub fn participant(
+        connection: crate::shared::Connection,
+        size: Size,
+        scrollback_rows: u32,
+    ) -> Self {
+        Self::new(
+            Transport::Shared(Box::new(connection)),
+            size,
+            None,
+            scrollback_rows,
+        )
     }
 
     pub fn shared(&self) -> Option<&crate::shared::Connection> {
@@ -655,15 +694,32 @@ impl Terminal {
         }
     }
 
-    pub fn embedded(connection: crate::ssh::Connection, size: Size) -> Self {
-        Self::new(Transport::Ssh(Box::new(connection)), size, None)
+    pub fn embedded(connection: crate::ssh::Connection, size: Size, scrollback_rows: u32) -> Self {
+        Self::new(
+            Transport::Ssh(Box::new(connection)),
+            size,
+            None,
+            scrollback_rows,
+        )
     }
 
-    fn new(transport: Transport, size: Size, pages: Option<Pages>) -> Self {
+    fn new(transport: Transport, size: Size, stream: Option<Stream>, scrollback_rows: u32) -> Self {
+        let stream = stream.unwrap_or_else(|| Stream {
+            decoder: OutputDecoder::new(&Capabilities::default()),
+            pages: None,
+        });
+        // Observers receive snapshots, not scrollback. An interactive bridge
+        // selects its single history authority in FIFO order at the first ACK.
+        let rows = if matches!(transport, Transport::Shared(_)) {
+            0
+        } else {
+            scrollback_rows
+        };
         Self {
-            screen: Screen::with_history(size, pages.is_some()),
+            screen: Screen::with_history(size, stream.pages.is_some(), rows),
             transport,
-            pages,
+            stream,
+            scrollback_rows,
             activity: activity::IDLE,
             notify: false,
             title: String::new(),
@@ -721,12 +777,47 @@ impl Terminal {
         // Rearm before receiving: a concurrent enqueue either belongs to this
         // bounded batch or leaves a wake for the next, even when minimized.
         let mut received = 0;
+        let mut receive = |frame: Frame<'_>| -> io::Result<()> {
+            let data = match frame {
+                Frame::Attached(stream) => {
+                    screen.attach(stream.pages.is_some(), self.scrollback_rows);
+                    self.stream = *stream;
+                    return Ok(());
+                }
+                Frame::Bytes(data) => data,
+            };
+            #[cfg(terra_perf)]
+            {
+                bytes += data.len();
+            }
+            let mut result = Ok(());
+            self.stream.decoder.feed(data, |record| {
+                if result.is_err() {
+                    return;
+                }
+                match record {
+                    Output::Bytes(data) => screen.feed(data),
+                    Output::Commit(mark) => {
+                        #[cfg(terra_perf)]
+                        {
+                            commits += 1;
+                        }
+                        result = screen.commit(mark);
+                    }
+                    Output::Activity(state, initial) => {
+                        self.notify |= activity::alert(state, self.activity, initial);
+                        self.activity = state;
+                    }
+                }
+            })?;
+            result
+        };
         match &mut self.transport {
             Transport::Ssh(client) => {
                 (received, screen.closed) = client.drain(|data| screen.feed(data))?;
             }
             Transport::Shared(client) => {
-                (received, screen.closed) = client.drain(|data| screen.feed(data))?;
+                (received, screen.closed) = client.drain(receive)?;
             }
             Transport::Hosted(host) => {
                 host.reader.wake_pending.swap(false, Ordering::AcqRel);
@@ -734,38 +825,12 @@ impl Terminal {
                     match host.output.try_recv() {
                         Ok(result) => {
                             let (buf, n) = result?;
-                            #[cfg(terra_perf)]
-                            {
-                                bytes += n;
-                            }
-                            let mut result = Ok(());
-                            host.decoder.feed(&buf[..n], |record| {
-                                if result.is_err() {
-                                    return;
-                                }
-                                match record {
-                                    Output::Bytes(data) => screen.feed(data),
-                                    Output::Commit(mark) => {
-                                        #[cfg(terra_perf)]
-                                        {
-                                            commits += 1;
-                                        }
-                                        result = screen.commit(mark);
-                                    }
-                                    Output::Activity(state, initial) => {
-                                        self.notify |=
-                                            activity::alert(state, self.activity, initial);
-                                        self.activity = state;
-                                    }
-                                }
-                            })?;
-                            result?;
+                            receive(Frame::Bytes(&buf[..n]))?;
                             let _ = host.recycle.send(buf);
                             received += 1;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
-                            host.decoder.finish()?;
                             screen.closed = true;
                             break;
                         }
@@ -822,7 +887,25 @@ impl Terminal {
         if received != 0 {
             crate::perf::output(bytes, received, commits, started.elapsed());
         }
-        if let Some(pages) = &mut self.pages {
+        if screen.closed {
+            self.stream.decoder.finish()?;
+            if self.stream.pages.take().is_some() {
+                screen.pending_boundary = None;
+                screen.archive = None;
+            } else {
+                screen.publish();
+            }
+            screen.viewport((0, 0), 0, true);
+            return Ok(None);
+        }
+        if let Some(pages) = &mut self.stream.pages {
+            // Never flush a split snapshot at the end of an arbitrary read.
+            // Only a marker or a synchronized-output deadline may publish.
+            let delay = if screen.deadline.is_some() && screen.term.syncing() {
+                screen.flush(Instant::now())
+            } else {
+                None
+            };
             let visible = screen.visible_history();
             if let Some(result) = pages.poll() {
                 screen
@@ -846,12 +929,9 @@ impl Terminal {
                     screen.invalidate();
                 }
             }
-            // Do not expose partially received snapshots just because the pipe
-            // split a large payload. Only a marker (or sync timeout) publishes.
-            if screen.deadline.is_none() || !screen.term.syncing() {
-                return Ok(None);
-            }
-        } else if received == 0 && screen.deadline.is_none() {
+            return Ok(delay);
+        }
+        if received == 0 && screen.deadline.is_none() {
             return Ok(None);
         }
         Ok(screen.flush(Instant::now()))
@@ -1159,8 +1239,32 @@ mod tests {
     }
 
     #[test]
+    fn byte_only_hosts_keep_absolute_ids_when_their_row_span_exceeds_the_limit() {
+        let mut screen = Screen::with_history(size(2), true, 0);
+        let next = u64::from(MAX_HISTORY_ROWS) + 750;
+        screen
+            .commit(Boundary {
+                first: 3,
+                next,
+                ..Boundary::default()
+            })
+            .unwrap();
+        screen.scroll(i32::MAX);
+        assert_eq!(screen.top(), 750);
+        assert_eq!(screen.range(), 750..next + 2);
+        assert_eq!(
+            screen
+                .archive
+                .as_ref()
+                .unwrap()
+                .request(screen.visible_history()),
+            Some((752, 2))
+        );
+    }
+
+    #[test]
     fn impossible_scroll_ranges_do_not_move_the_viewport() {
-        let mut screen = Screen::with_history(size(3), true);
+        let mut screen = Screen::with_history(size(3), true, 0);
         for (first, next) in [(0, i32::MAX as u64), (u64::MAX - 1, u64::MAX)] {
             let mark = Boundary {
                 first,
@@ -1181,7 +1285,7 @@ mod tests {
             pages::Page,
             text::{self, Point, Span},
         };
-        let mut screen = Screen::with_history(size(3), true);
+        let mut screen = Screen::with_history(size(3), true, 0);
         let mark = Boundary {
             sequence: 10,
             generation: 0,
@@ -1293,7 +1397,7 @@ mod tests {
 
     #[test]
     fn partial_history_follows_host_commits_but_never_leaks_into_the_alternate_screen() {
-        let mut screen = Screen::with_history(size(3), true);
+        let mut screen = Screen::with_history(size(3), true, 0);
         let mark = Boundary {
             sequence: 10,
             generation: 0,
@@ -1341,6 +1445,26 @@ mod tests {
             .unwrap();
         assert_eq!(screen.visible_history(), 24..25);
         assert_eq!(screen.line(1).text, "b");
+    }
+
+    #[test]
+    fn synchronized_scroll_publishes_the_host_seam_with_the_live_rows() {
+        let mut screen = Screen::with_history(size(2), true, 0);
+        screen.feed(b"one\r\ntwo");
+        screen.commit(Boundary::default()).unwrap();
+        screen.feed(b"\x1b[?2026h\r\nthree");
+        let mark = Boundary {
+            sequence: 1,
+            next: 1,
+            ..Boundary::default()
+        };
+        screen.commit(mark).unwrap();
+        assert_eq!(screen.line(0).text, "one");
+        assert_eq!(screen.scroll_limit(), 0.);
+        screen.feed(b"\x1b[?2026l");
+        screen.commit(mark).unwrap();
+        assert_eq!(screen.line(0).text, "two");
+        assert_eq!(screen.scroll_limit(), 1.);
     }
 
     #[test]
@@ -1428,21 +1552,16 @@ mod tests {
 
     #[test]
     fn a_scrolled_view_follows_the_oldest_retained_line_on_eviction() {
-        let mut screen = Screen::new(size(2));
-        for i in 0..129 {
-            screen.feed(format!("{i}\r\n").as_bytes());
-        }
-        screen.feed(b"129");
-        screen.publish();
+        let mut screen = Screen::with_history(size(2), false, 4);
+        screen.feed_frame(b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
         screen.scroll(i32::MAX);
         assert_eq!(screen.line(0).text, "0");
-        screen.feed(b"\r\n130\r\n131");
-        screen.publish();
+        screen.feed_frame(b"\r\n6\r\n7");
         assert_eq!(screen.line(0).text, "2");
         assert_eq!(screen.line(1).text, "3");
         screen.scroll(i32::MIN);
-        assert_eq!(screen.line(0).text, "130");
-        assert_eq!(screen.line(1).text, "131");
+        assert_eq!(screen.line(0).text, "6");
+        assert_eq!(screen.line(1).text, "7");
     }
 
     #[test]

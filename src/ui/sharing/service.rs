@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ReConsole owns these settings. Never mirror them in TerraTerm's settings.json.
 use super::{
-    ButtonKind, FS_BODY, FS_LABEL, Icon, Panel, Request, Snapshot, Tokens, Ui, WEIGHT_TITLE, kit,
-    tr,
+    ButtonKind, FS_BODY, FS_LABEL, Icon, Panel, Request, Snapshot, Tokens, Ui, WEIGHT_TITLE,
+    history, kit, tr,
 };
 use crate::{
     service::Startup,
@@ -31,6 +31,9 @@ impl Panel {
             "ReConsole",
             tr("Service"),
             tr("Service settings"),
+            tr(history::TITLE),
+            tr(history::ROWS),
+            tr(history::HELP),
             tr("Startup and access"),
             tr("Start service"),
             tr("Stop service"),
@@ -45,6 +48,7 @@ impl Panel {
     }
 
     pub(in crate::ui) fn hide(&mut self) {
+        self.history.hide();
         if self.client.state.is_some() || self.client.error.is_some() || self.client.pending() {
             self.client.clear();
             self.confirm = None;
@@ -76,6 +80,18 @@ impl Panel {
                     } else {
                         kit::notice(ui, tr("Loading…"), t.muted);
                     }
+                });
+        });
+        Page::group(ui, t, tr(history::TITLE), |ui| {
+            ui.column()
+                .w_fill()
+                .p(SETTINGS_INSET)
+                .gap(10.)
+                .children(|ui| {
+                    self.history
+                        .draw(ui, t, crate::service::Task::poll, |ui, change| {
+                            crate::service::history(&self.runtime, change, ui.waker())
+                        });
                 });
         });
         if let Some(state) = &self.client.state {

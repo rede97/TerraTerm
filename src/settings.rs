@@ -95,7 +95,8 @@ pub struct Settings {
     pub fonts: String,
     pub size: u32,
     pub terminal_layout: TerminalLayout,
-    pub history_mib: u32,
+    /// Local scrollback for connections without host-provided pages.
+    pub scrollback_rows: u32,
     pub ime: ImeMode,
     pub restore: bool,
     pub inline_tab_confirm: bool,
@@ -125,7 +126,7 @@ impl Default for Settings {
             fonts: DEFAULT_FONT.into(),
             size: 16,
             terminal_layout: TerminalLayout::default(),
-            history_mib: 1,
+            scrollback_rows: 10_000,
             ime: ImeMode::Auto,
             restore: true,
             inline_tab_confirm: false,
@@ -334,7 +335,7 @@ impl Store {
         }
         s.size = s.size.clamp(8, 36);
         s.terminal_layout.padding = s.terminal_layout.padding.min(MAX_PADDING);
-        s.history_mib = s.history_mib.min(64);
+        s.scrollback_rows = s.scrollback_rows.min(reconsole::MAX_HISTORY_ROWS);
         Ok(s)
     }
 
@@ -353,6 +354,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_scrollback_does_not_reinterpret_old_host_budgets() {
+        let dir = env::temp_dir().join(format!("terraterm-scrollback-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let store = Store::in_dir(dir.clone(), "default", false).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"history_mib":0}"#).unwrap();
+        let mut settings = store.settings().unwrap();
+        assert_eq!(settings.scrollback_rows, 10_000);
+        settings.scrollback_rows = 0;
+        store.configure(&settings).unwrap();
+        assert_eq!(store.settings().unwrap().scrollback_rows, 0);
+        let json: serde_json::Value = load(&path).unwrap();
+        assert!(json.get("history_mib").is_none());
+        fs::write(path, r#"{"scrollback_rows":100001}"#).unwrap();
+        assert_eq!(store.settings().unwrap().scrollback_rows, 100_000);
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn ssh_client_name_is_portable_and_only_overrides_are_stored() {
         assert_eq!(desktop_name("LAB-PC"), "desktop-lab-pc-terraterm");

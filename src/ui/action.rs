@@ -29,7 +29,7 @@ pub(super) enum Action {
     Flyout,
     Dashboard,
     LoadHosts,
-    NewRemote(Box<crate::remote::Target>),
+    NewRemote(Box<crate::remote::Target>, Option<crate::remote::Location>),
     RemoteChoice(RemoteChoice),
     ConfirmClear(Option<Box<crate::remote::Target>>),
     EditRemote(Box<crate::remote::Target>, crate::remote::catalog::Edit),
@@ -76,6 +76,13 @@ pub(super) enum Action {
 }
 
 impl Action {
+    pub(super) fn choose_recent(entry: &crate::recent::Entry) -> Self {
+        match &entry.serial {
+            Some(link) => Self::SerialRecipe(link.clone()),
+            None => Self::OpenWith(entry.directory.clone()),
+        }
+    }
+
     pub fn keeps_palette(&self, sessions: bool) -> bool {
         matches!(
             self,

@@ -50,7 +50,9 @@ struct Tab {
 
 impl Tab {
     fn label(&self) -> &str {
-        if self.shared() {
+        // An interactive remote pane receives real VT titles, including the
+        // host's restored title. Read-only snapshots keep their viewer label.
+        if self.pane.shared().is_some_and(|peer| peer.read_only()) {
             &self.mark.label
         } else {
             self.pane.title().unwrap_or(&self.mark.label)

@@ -45,7 +45,18 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Shown to remote ReConsole services for identification only. Use up to 64 letters (A–Z), digits, - or _. Clear to use the computer name." => {
             "供远端 ReConsole 识别客户端。限 64 个英文字母、数字、- 或 _，留空时根据计算机名自动生成。"
         }
-        "ReConsole, startup and active SSH clients" => "ReConsole、启动选项与活动 SSH 客户端",
+        "ReConsole, scrollback, startup and active SSH clients" => {
+            "ReConsole、回滚历史、启动选项与活动 SSH 客户端"
+        }
+        "Scrollback history" => "服务回滚历史",
+        "Scrollback rows" => "回滚行数",
+        "New sessions keep rows that scroll off the main screen, even while disconnected. Set to 0 to turn off history on this service." => {
+            "仅对新会话生效。断开连接后仍保留滚出主屏的行。设为 0 可关闭此服务的回滚历史。"
+        }
+        "Cannot read scrollback settings for this service." => "无法读取此服务的回滚设置。",
+        "Cannot save scrollback settings for this service." => "无法保存此服务的回滚设置。",
+        "Invalid scrollback settings from the remote service." => "远程服务返回的回滚设置无效。",
+        "Scrollback settings saved." => "回滚设置已保存。",
         "Add and connect" => "添加并连接",
         "Install SSH public key" => "安装 SSH 公钥",
         "Paste your OpenSSH public key" => "粘贴 OpenSSH 格式的公钥",
@@ -63,9 +74,29 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "服务端返回的指纹与所选公钥不符。"
         }
         "Check the client name in Settings → General." => "请检查“设置 → 通用”中的客户端名称。",
-        "SSH connected, but ReConsole did not reply. Check its version, SSH PATH and service name." => {
-            "SSH 已连接，但 ReConsole 没有响应。请检查版本、非交互 SSH 的 PATH 和服务名。"
+        "No ReConsole handshake after SSH login. Check the service name and SSH PATH, or upgrade the remote bridge and service." => {
+            "SSH 已登录，但 ReConsole 未响应握手。请检查服务名和 SSH 的 PATH，或升级远端桥接程序与服务。"
         }
+        "Incompatible ReConsole protocol" => "ReConsole 协议不兼容",
+        "This service did not complete the required ReConsole handshake" => {
+            "远端服务未完成所需的 ReConsole 握手"
+        }
+        "Invalid ReConsole handshake. Check the bridge and service versions." => {
+            "ReConsole 握手响应无效，请核对桥接程序和服务版本。"
+        }
+        "SSH connected, but the ReConsole manager is unavailable. Check service status, permissions and the installed bridge." => {
+            "SSH 已登录，但无法访问 ReConsole 管理器。请检查服务状态、权限和桥接程序。"
+        }
+        "Upgrade ReConsole on the remote host." => "请升级远端 ReConsole。",
+        "Upgrade TerraTerm on this device." => "请升级本机 TerraTerm。",
+        "Client" => "客户端",
+        "Protocol" => "协议",
+        "Online" => "在线",
+        "Offline" => "离线",
+        "Limit" => "协议受限",
+        "Unavailable on this service" => "此服务不支持",
+        "Read-only viewing" => "只读查看",
+        "In use · read-only viewing unavailable" => "已占用 · 不支持只读查看",
         "Service stopped" => "服务已停止",
         "Start service" => "启动服务",
         "Restart service" => "重启服务",
@@ -265,6 +296,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "More folders…" => "更多目录…",
         "New remote profile…" => "新建远端配置…",
         "Launch options" => "启动选项",
+        "No saved serial profiles on this host" => "此主机没有已保存的串口配置",
         "Default shell" => "默认 Shell",
         "Update remote ReConsole for automatic profile discovery." => {
             "更新远端 ReConsole 可自动发现已安装的程序。"
@@ -637,9 +669,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions." => {
             "重连关闭窗口时仍打开的常驻标签。点击标签数字可切换常驻状态。手动分离的会话可从会话列表重连。"
         }
-        "New session history" => "新会话历史",
-        "How much scrollback each new session keeps, in MiB." => {
-            "每个新会话保留的回滚内容上限，单位 MiB。"
+        "Local scrollback rows" => "本地回滚行数",
+        "For built-in SSH and older hosts without scrollback pages. Set to 0 to disable. For ReConsole sessions, see Service." => {
+            "适用于内置 SSH 和不支持回滚分页的旧版宿主。设为 0 即关闭。ReConsole 会话的回滚上限请在“服务”中设置。"
         }
         "Input method position" => "输入法定位",
         "The candidate window follows the terminal cursor, or stays in the bottom left." => {

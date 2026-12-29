@@ -88,11 +88,7 @@ impl Workspace {
             self.send(Job::Ports)?;
             self.palette.edit_serial(draft, None);
         } else {
-            self.send(Job::Duplicate(
-                tab.mark.clone(),
-                (self.settings.history_mib as usize) << 20,
-                size,
-            ))?;
+            self.send(Job::Duplicate(tab.mark.clone(), size))?;
         }
         Ok(())
     }
@@ -138,12 +134,12 @@ impl Workspace {
                 self.dashboard.hosts.reload();
                 self.send(Job::Ssh(self.ssh_path.clone()))?;
             }
-            Action::NewRemote(target) => self.palette.new_remote(self.remote.client(ui), target)?,
+            Action::NewRemote(target, location) => {
+                self.palette
+                    .new_remote(self.remote.client(ui), target, location)?
+            }
             Action::RemoteChoice(choice) => {
-                if let Some(next) =
-                    self.palette
-                        .remote_choice(ui, choice, self.settings.history_mib)?
-                {
+                if let Some(next) = self.palette.remote_choice(ui, choice)? {
                     self.action(ui, next, size)?;
                 }
             }
@@ -185,6 +181,7 @@ impl Workspace {
                 self.picker = Some(Picker::open(ui, profile, initial)?);
             }
             Action::OpenWith(folder) => {
+                self.send(Job::Local)?;
                 self.palette
                     .show_folder(folder, &self.tabs, &self.settings, &self.catalog);
             }
@@ -285,11 +282,7 @@ impl Workspace {
                     .settings
                     .serials
                     .for_device(&self.settings.serial_profile, port)?;
-                self.send(Job::Serial(
-                    link,
-                    (self.settings.history_mib as usize) << 20,
-                    size,
-                ))?;
+                self.send(Job::Serial(link, size))?;
             }
             Action::SerialRecipe(recipe) => {
                 self.send(Job::Ports)?;
@@ -309,7 +302,7 @@ impl Workspace {
             }
             Action::ConnectSerial(mark, draft) => self.send(match mark {
                 Some(mark) => Job::ConfigureSerial(mark, *draft),
-                None => Job::Serial(draft.link, (self.settings.history_mib as usize) << 20, size),
+                None => Job::Serial(draft.link, size),
             })?,
             Action::Stop(StopTarget::Tab(mark))
                 if self.tabs.iter().any(|t| !t.hosted() && t.mark == mark) =>

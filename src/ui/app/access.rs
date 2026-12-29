@@ -65,7 +65,10 @@ impl TerraTerm {
             )?),
         };
         let view = conn.read_only();
-        let pane = Pane::new(Terminal::participant(conn, size), size);
+        let pane = Pane::new(
+            Terminal::participant(conn, size, workspace.settings.scrollback_rows),
+            size,
+        );
         if let Some(old) = viewer {
             self.handoffs.push((old, pane.id()));
         }
