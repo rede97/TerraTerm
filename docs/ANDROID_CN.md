@@ -2,11 +2,12 @@
 
 手机通过 SSH 连接电脑上的 ReConsole，查看运行状态或接着操作同一个终端。关闭应用、网络断开或分离终端都不会结束远端进程。
 
-## 安装 Android Beta
+## 安装 Android 正式版
 
-1. 在 [GitHub Releases](https://github.com/rede97/TerraTerm/releases) 选择标签以 `android-v` 开头的预发布版本，下载 `terraterm-android.apk` 和同名 `.sha256` 文件。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
-2. Beta 使用 `io.github.rede97.terraterm`，可与 Debug 版并存，但不会读取 Debug 版的主机、凭据或 SSH 密钥。更新 Beta 时请直接覆盖安装，不要先卸载。
-3. 在 Windows 或 Linux 主机上安装支持 **ReConsole 协议 v2 握手**的 [ReConsole](https://github.com/rede97/ReConsole)。仅支持 SSH 登录、尚不支持握手的旧服务也需要升级。软件版本号与协议版本号无关。
+1. 从 [Android 0.1.0 正式版](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0) 下载 `terraterm-android.apk` 和 `terraterm-android.apk.sha256`。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
+2. 正式版与 Beta 使用相同包名 `io.github.rede97.terraterm` 和签名。从 Beta 升级时请直接覆盖安装，**不要先卸载**，以保留主机配置和本机密钥。Debug 版可与正式版并存，数据和密钥互不共享。
+3. 远程电脑必须支持 **ReConsole 协议 v2 握手**。独立发布的 ReConsole v0.2.0 尚不支持，软件版本号不等于协议版本号。Windows x64 可使用 [TerraTerm 桌面版 0.2.0-beta.4](https://github.com/rede97/TerraTerm/releases/tag/v0.2.0-beta.4) 随附的 ReConsole；Linux 或需要完整主机状态与会话占用信息时，参见[配套版本的构建说明](https://github.com/rede97/ReConsole/blob/5764e6f9740ec96c0c7bad74fd911ff80fc841ad/docs/building.md)。
+4. 从旧协议升级时，请同时更新远端桥接程序和管理器，重启管理器后再连接。重启会断开客户端连接，但不会结束已托管的终端进程。
 
 ## 打开 Android 工程
 

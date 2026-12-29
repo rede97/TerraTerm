@@ -18,6 +18,8 @@
 
 ## Android · 在手机上接着用
 
+[下载签名 APK](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk) · [SHA-256 校验](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk.sha256) · [Android 0.1.0 发布说明](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0)
+
 <table>
   <tr>
     <td width="30%" align="center"><img src="docs/images/android-dashboard.zh-CN.png" width="210" alt="Android 概览预览，展示在线、协议受限和离线三种主机状态"></td>
@@ -45,6 +47,6 @@ flowchart LR
     M -->|Unix 套接字| L["Linux<br/>PTY 宿主"]
 ```
 
-**兼容性：** Remote 通过 SSH 进行 [ReConsole v2 握手](docs/desktop.zh-CN.md#远程-reconsole)，不需要额外开放端口。图中的 Android 预览版支持 v2，首个公开的 Android 测试版仍使用旧协议。普通 SSH 连接只需 SSH 服务。
+**兼容性：** Android 0.1.0 和桌面端 Remote 都通过 SSH 进行 [ReConsole v2 握手](docs/desktop.zh-CN.md#远程-reconsole)，无需额外开放端口。从 Android Beta 升级时，请同时更新远程桥接程序和正在运行的管理器。Windows 桌面端的普通 SSH 连接只需 SSH 服务。
 
 [Windows 指南](docs/desktop.zh-CN.md) · [Android 指南](docs/ANDROID_CN.md) · [快捷键](docs/desktop.zh-CN.md#快捷键) · [从源码构建](docs/desktop.zh-CN.md#构建与打包) · [GPL-3.0-or-later](LICENSE) · [第三方声明](NOTICE)

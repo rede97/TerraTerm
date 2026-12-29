@@ -18,6 +18,8 @@
 
 ## Android · Take a session with you
 
+[Download the signed APK](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk) · [SHA-256](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk.sha256) · [Android 0.1.0 release notes](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0)
+
 <table>
   <tr>
     <td width="30%" align="center"><img src="docs/images/android-dashboard.png" width="210" alt="Android dashboard preview showing online, limited and offline hosts"></td>
@@ -45,6 +47,6 @@ flowchart LR
     M -->|Unix sockets| L["Linux<br/>PTY host"]
 ```
 
-**Compatibility:** Remote uses the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. The Android preview shown here supports v2; the first public Android beta uses the older protocol. Plain SSH needs only an SSH server.
+**Compatibility:** Android 0.1.0 and desktop Remote require the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. Upgrading from the Android beta? Update both the remote bridge and the running manager. Plain SSH on Windows needs only an SSH server.
 
 [Windows guide](docs/desktop.md) · [Android guide (中文)](docs/ANDROID_CN.md) · [Shortcuts](docs/desktop.md#keyboard-shortcuts) · [Build](docs/desktop.md#build-and-package) · [GPL-3.0-or-later](LICENSE) · [Notices](NOTICE)
