@@ -382,6 +382,36 @@ class ReConsoleTest {
         assertEquals("OpenConsole.exe", windowTitle("OpenConsole.exe"))
     }
 
+    @Test fun timelineUsesProcessCreationTimeAndExplicitNamingNotTheNamePrefix() {
+        val labels = service.labels(Channel("""{"ok":[
+            {"name":"run-work","auto_remove":false,"host":{"pid":4}},
+            {"name":"generated","auto_remove":true,"host":{"pid":5}}]}"""))
+        val state = ReConsoleJson.Watch()
+        val rows = state.apply("""{"event":"initial","removed":[],"sessions":[
+            {"name":"run-work","status":"attached","host":{"pid":4,"started_at_ms":1770703445000}},
+            {"name":"generated","status":"detached","host":{"pid":5,"started_at_ms":null}}]}""".encodeToByteArray())
+        val named = rows.single { it.name == "run-work" }
+        val generated = rows.single { it.name == "generated" }
+        assertEquals(1770703445000L, named.startedAtMs)
+        assertEquals(true, named.label(labels).named)
+        assertNull(generated.startedAtMs)
+        assertEquals(false, generated.label(labels).named)
+        val next = state.apply("""{"event":"change","removed":["generated"],"sessions":[
+            {"name":"run-work","status":"detached","host":{"pid":6}}]}""".encodeToByteArray()).single()
+        assertNull(next.startedAtMs)
+        assertNull(next.label(labels).named)
+    }
+
+    @Test fun invalidSessionTimingOrNamingIsNotCoercedToDisplayMetadata() {
+        for (time in listOf("-1", "1.5", "9223372036854775808", "\"42\"")) {
+            val initial = """{"event":"initial","removed":[],"sessions":[
+                {"name":"work","status":"attached","host":{"pid":1,"started_at_ms":$time}}]}"""
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, initial)) }
+        }
+        fails(Failure.Protocol) {
+            service.labels(Channel("""{"ok":[{"name":"session","auto_remove":"false","host":{"pid":1}}]}"""))
+        }
+    }
     private fun watchWithoutUpdates(channel: Channel) = service.watch(channel,
         { _, _, _ -> error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
 

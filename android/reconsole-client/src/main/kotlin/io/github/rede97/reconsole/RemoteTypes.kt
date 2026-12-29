@@ -70,6 +70,8 @@ data class SessionLabel(
     val profile: String? = null,
     val directory: String? = null,
     val launchDirectory: Boolean = false,
+    /** Only show the registration name when the manager confirms it was chosen by the user. */
+    val named: Boolean? = null,
 ) {
     val heading get() = title ?: profile
     val subtitleProfile get() = profile?.takeIf { title != null && !it.equals(title, ignoreCase = true) }
@@ -82,12 +84,13 @@ data class RemoteSession(
     val pid: Long?,
     val directory: String? = null,
     val profile: String? = null,
+    val startedAtMs: Long? = null,
 ) {
     val target = pid?.let { SessionRef(name, it) }
 
     fun label(details: Map<SessionRef, SessionLabel>): SessionLabel {
         val launch = target?.let(details::get)
         return SessionLabel(title, profile ?: launch?.profile, directory ?: launch?.directory,
-            launchDirectory = directory == null && launch?.directory != null)
+            launchDirectory = directory == null && launch?.directory != null, named = launch?.named)
     }
 }

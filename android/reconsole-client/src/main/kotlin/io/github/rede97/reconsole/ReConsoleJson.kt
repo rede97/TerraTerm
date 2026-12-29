@@ -211,6 +211,14 @@ internal object ReConsoleJson {
     private fun JsonReader.unsigned() = number().toULongOrNull() ?: invalid()
     private fun JsonReader.integer() = number().toIntOrNull() ?: invalid()
 
+    private fun JsonReader.timestamp(): Long? {
+        if (peek() == JsonToken.NULL) {
+            nextNull()
+            return null
+        }
+        return unsigned().toLong().takeIf { it >= 0 } ?: invalid()
+    }
+
     fun view(bytes: ByteArray): ViewCapabilities = reply(bytes) {
         if (peek() == JsonToken.BOOLEAN) {
             if (!nextBoolean()) invalid()
@@ -506,9 +514,7 @@ internal object ReConsoleJson {
                         directory = path.display(4096)
                     }
                     "history" -> unsigned()
-                    "last_used_ms" -> if (peek() == JsonToken.NULL) nextNull() else {
-                        lastUsed = unsigned().toLong().takeIf { time -> time >= 0 } ?: invalid()
-                    }
+                    "last_used_ms" -> lastUsed = timestamp()
                     else -> skipValue()
                 }
             }
@@ -546,9 +552,11 @@ internal object ReConsoleJson {
             var profile: String? = null
             var program: String? = null
             var directory: String? = null
+            var named: Boolean? = null
             fields {
                 when (it) {
                     "name" -> name = identifier()
+                    "auto_remove" -> named = !nextBoolean()
                     "cwd" -> directory = hint(4096)
                     "command" -> {
                         beginArray()
@@ -570,7 +578,8 @@ internal object ReConsoleJson {
                 }
             }
             val target = SessionRef(name ?: invalid(), pid ?: continue)
-            val label = SessionLabel(profile = profile ?: program, directory = directory, launchDirectory = directory != null)
+            val label = SessionLabel(profile = profile ?: program, directory = directory,
+                launchDirectory = directory != null, named = named)
             if (entries.put(target, label) != null) invalid()
         }
         endArray()
@@ -646,6 +655,7 @@ internal object ReConsoleJson {
         var title: String? = null
         var directory: String? = null
         var profile: String? = null
+        var startedAtMs: Long? = null
         fields {
             when (it) {
                 "name" -> name = identifier()
@@ -653,6 +663,7 @@ internal object ReConsoleJson {
                 "host" -> fields { key ->
                     when (key) {
                         "pid" -> pid = readPid()
+                        "started_at_ms" -> startedAtMs = timestamp()
                         "title" -> if (peek() == JsonToken.NULL) nextNull() else title = windowTitle(text())
                         "cwd" -> directory = hint(4096)
                         "profile" -> profile = hint(128)
@@ -665,10 +676,11 @@ internal object ReConsoleJson {
         val state = status ?: invalid()
         when (state) {
             "attached", "detached" -> if (pid == null) invalid()
-            "exited", "unavailable" -> if (pid != null || title != null || directory != null || profile != null) invalid()
+            "exited", "unavailable" -> if (pid != null || title != null || directory != null ||
+                profile != null || startedAtMs != null) invalid()
             else -> invalid()
         }
-        return RemoteSession(name ?: invalid(), state, title, pid, directory, profile)
+        return RemoteSession(name ?: invalid(), state, title, pid, directory, profile, startedAtMs)
     }
 
 }
