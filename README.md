@@ -11,11 +11,40 @@
 ## One session, more than one window
 
 - **Leave a build running.** Click a tab number to keep its process alive. Reopen TerraTerm to return to the same shell, working directory and environment.
-- **Catch up from your phone.** Connect to a Windows or Linux [ReConsole](https://github.com/rede97/ReConsole) host over SSH. Pick up a detached session and scroll back through output you missed.
+- **Read what you missed.** The host keeps scrollback while you're away. Reconnect and scroll up to load earlier output on demand.
 - **Switch tools without switching apps.** Press `Ctrl+T` to launch PowerShell, WSL, Git Bash, SSH or a serial console. `Ctrl+Shift+R` finds sessions already running.
 
 ![TerraTerm launcher with local shells, OpenSSH hosts and serial ports](docs/images/launcher.png)
 
-**Using Remote?** Pair a client and host that both support the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole). Plain SSH connections need only an SSH server.
+## Android · Take a session with you
+
+<table>
+  <tr>
+    <td width="30%" align="center"><img src="docs/images/android-dashboard.png" width="210" alt="Android dashboard preview showing online, limited and offline hosts"></td>
+    <td valign="middle">
+      <p><strong>Dashboard</strong><br>Pick a Windows or Linux host and resume a detached shell. Switch to <em>My sessions</em> to see just the terminals you control from this phone.</p>
+      <p><strong>Terminal</strong><br>Tap the title to switch sessions. Two rows of keys put Esc, Ctrl and arrows within reach. Draft a command locally before sending it.</p>
+      <p><strong>Settings</strong><br>Choose a color scheme, adjust the keyboard and manage your SSH identity. Private keys stay in Android Keystore.</p>
+      <p><sub>Android 10+ · Kotlin · Jetpack Compose · Material 3</sub></p>
+    </td>
+  </tr>
+</table>
+
+## How sessions stay alive
+
+Each [ReConsole](https://github.com/rede97/ReConsole) session has its own host process. It keeps the terminal running when a client disconnects. Reattaching connects to that process instead of replaying the launch command.
+
+```mermaid
+flowchart LR
+    D["Desktop<br/>Rust · CPUI"] -->|Local| S["ReConsole SDK"]
+    D -->|SSH| B["ReConsole<br/>Bridge"]
+    A["Android<br/>Kotlin client"] -->|SSH| B
+    B -->|v2| M["ReConsole<br/>Manager"]
+    S -->|Named pipes| W["Windows<br/>OpenConsole.exe"]
+    M -->|Named pipes| W
+    M -->|Unix sockets| L["Linux<br/>PTY host"]
+```
+
+**Compatibility:** Remote uses the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. The Android preview shown here supports v2; the first public Android beta uses the older protocol. Plain SSH needs only an SSH server.
 
 [Windows guide](docs/desktop.md) · [Android guide (中文)](docs/ANDROID_CN.md) · [Shortcuts](docs/desktop.md#keyboard-shortcuts) · [Build](docs/desktop.md#build-and-package) · [GPL-3.0-or-later](LICENSE) · [Notices](NOTICE)
