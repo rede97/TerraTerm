@@ -158,6 +158,7 @@ impl<'a> Identity<'a> {
                 remote::Launch::Attach { name, pid }
             },
             label: label.into(),
+            focus_only: false,
         }
     }
 }
@@ -167,6 +168,8 @@ pub(super) struct Open {
     pub target: Option<remote::Target>,
     pub launch: remote::Launch,
     pub label: String,
+    /// An occupied seat without observe support may still be in another local window.
+    pub focus_only: bool,
 }
 
 impl Open {
@@ -211,7 +214,10 @@ impl Open {
 #[derive(Clone)]
 enum Source {
     Local,
-    Remote(Box<remote::Target>),
+    Remote {
+        target: Box<remote::Target>,
+        named: Option<bool>,
+    },
     Ssh(Bookmark),
 }
 
@@ -276,13 +282,16 @@ impl Session {
         status: &'static str,
     ) -> Self {
         Self {
-            source: Source::Remote(Box::new(target.clone())),
+            source: Source::Remote {
+                target: Box::new(target.clone()),
+                named: row.named,
+            },
             name: row.name.clone(),
             pid: row.pid,
             attached: row.attached,
             title: clean(title),
             directory: clean(directory),
-            profile: String::new(),
+            profile: row.profile.clone(),
             command: String::new(),
             status,
             running: running(row.started_at_ms),
@@ -332,7 +341,11 @@ impl Session {
             {
                 self.profile = clean(exe.rsplit(['/', '\\']).next().unwrap_or(exe));
             }
-            self.command = clean(&CommandLine(command).to_string());
+            self.command = if self.target().is_some() {
+                command.first().map(|exe| clean(exe)).unwrap_or_default()
+            } else {
+                clean(&CommandLine(command).to_string())
+            };
         }
         if self.running.is_none() {
             self.running = running(host.extra.get("started_at_ms").and_then(|v| v.as_u64()));
@@ -341,9 +354,18 @@ impl Session {
     pub fn is_ssh(&self) -> bool {
         matches!(self.source, Source::Ssh(_))
     }
+    pub fn display_name(&self) -> &str {
+        match &self.source {
+            Source::Remote {
+                named: Some(false), ..
+            } => tr("Unnamed"),
+            Source::Remote { named: None, .. } => tr("Not reported"),
+            _ => &self.name,
+        }
+    }
     pub fn target(&self) -> Option<&remote::Target> {
         match &self.source {
-            Source::Remote(target) => Some(target),
+            Source::Remote { target, .. } => Some(target),
             _ => None,
         }
     }
@@ -370,7 +392,7 @@ impl Session {
                 attached: self.attached,
             }),
             Source::Ssh(mark) => Action::Stop(StopTarget::Tab(mark.clone())),
-            Source::Remote(target) => Action::EditRemote(
+            Source::Remote { target, .. } => Action::EditRemote(
                 target.clone(),
                 catalog::Edit::Abort {
                     name: self.name.clone(),

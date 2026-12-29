@@ -85,7 +85,7 @@ impl Inspector {
             if let Some(target)=session.target() {
                 ui.text(format_args!("{} · {} / {}",target.host.alias,target.host.endpoint(),target.service)).text_size(FS_LABEL).w_fill().truncate().text_color(t.muted);
             }
-            field(ui,t,tr("Session"),&session.name,false);
+            field(ui,t,tr("Session"),session.display_name(),false);
             if let Some(error)=&self.error{ui.text(error).text_size(FS_LABEL).text_color(t.bad).w_fill();}
             else if self.request.is_some(){ui.text(tr("Loading…")).text_size(FS_LABEL).text_color(t.muted);}
             else{

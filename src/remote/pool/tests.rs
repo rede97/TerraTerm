@@ -183,6 +183,51 @@ impl server::Handler for Server {
                 Some(ChannelMsg::Exec { command, .. })
                     if matches!(
                         command.as_slice(),
+                        b"reconsole bridge status"
+                            | b"reconsole bridge malformed"
+                            | b"reconsole bridge oversize"
+                            | b"reconsole bridge eof"
+                            | b"reconsole bridge crossed"
+                    ) =>
+                {
+                    handle.channel_success(id).await.unwrap();
+                    let mut reader = channel.make_reader();
+                    let greeting = receive(&mut reader, hello::MAX_HELLO).await;
+                    let offer = hello::offer(&greeting).unwrap();
+                    handle
+                        .data(id, frame(offer.reply("0.2.0", "linux")))
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        receive(&mut reader, reconsole_protocol::MAX_REQUEST).await,
+                        json!({"op":"status.watch"})
+                    );
+                    handle.data(id, frame(json!({"ok":true}))).await.unwrap();
+                    match command.as_slice() {
+                        b"reconsole bridge eof" => handle.eof(id).await.unwrap(),
+                        b"reconsole bridge oversize" => {
+                            let n = (reconsole_protocol::status::MAX_FRAME + 1) as u32;
+                            handle.data(id, n.to_le_bytes().to_vec()).await.unwrap();
+                        }
+                        b"reconsole bridge malformed" => handle
+                            .data(id, frame(json!({"error":"private failure"})))
+                            .await
+                            .unwrap(),
+                        _ => {
+                            handle.data(id,frame(json!({
+                                "event":"status","sampled_at_ms":5000,"cpu":{"usage_percent":17.5},
+                                "memory":{"used_bytes":1024,"total_bytes":4096},"gpus":[],
+                                "manager":{"namespace":"status","version":"0.2.0","pid":3,"uptime_seconds":12}
+                            }))).await.unwrap();
+                        }
+                    }
+                    // The lease must close even when the worker is waiting for the next sample.
+                    let _ = reader.read_u8().await;
+                    return;
+                }
+                Some(ChannelMsg::Exec { command, .. })
+                    if matches!(
+                        command.as_slice(),
                         b"reconsole bridge identity"
                             | b"reconsole bridge basic"
                             | b"reconsole bridge legacy"
@@ -472,9 +517,12 @@ async fn incompatible_services_never_receive_the_operation_even_on_a_pooled_logi
             ("old", "v1.9"),
             ("future", "v3.0"),
             ("limited", ""),
+            ("limited", "status"),
         ] {
             target.service = service.into();
-            let req = if service == "limited" {
+            let req = if expected == "status" {
+                reconsole_protocol::status::request()
+            } else if service == "limited" {
                 json!({"op":"history.set","rows":1000})
             } else {
                 json!({"op":"start","command":["private-argument"]})
@@ -483,7 +531,9 @@ async fn incompatible_services_never_receive_the_operation_even_on_a_pooled_logi
             assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
             let text = error.to_string();
             assert!(!text.contains("sensitive"));
-            if !expected.is_empty() {
+            if expected == "status" {
+                assert!(text.contains(crate::i18n::tr("Host status")));
+            } else if !expected.is_empty() {
                 assert!(text.contains(expected) && text.contains("v2.0"), "{text}");
             }
             loop {
@@ -493,6 +543,67 @@ async fn incompatible_services_never_receive_the_operation_even_on_a_pooled_logi
                 }
             }
         }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn status_cancel_errors_and_stream_limits_leave_pooled_login_intact() {
+    use crate::remote::{Bridge, status::Subscription};
+    use std::{io::ErrorKind, sync::Arc};
+    timeout(DEADLINE, async {
+        let mut fixture = Fixture::start().await;
+        let pool = Pool::new(fixture.known(), "desktop-test");
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let notify = ready.clone();
+        let (client, mut prompts) = pool.client(Waker::new(move || notify.notify_one()));
+        let target = &mut fixture.target;
+        for (service, expected) in [
+            ("status", None),
+            ("oversize", Some(ErrorKind::InvalidData)),
+            ("malformed", Some(ErrorKind::InvalidData)),
+            ("crossed", Some(ErrorKind::InvalidData)),
+            ("eof", Some(ErrorKind::NotConnected)),
+        ] {
+            target.service = service.into();
+            let subscription = Subscription::open(target, &client).unwrap();
+            let answers = [Answer::Trust(&target.host), Answer::Password(&target.host)];
+            let sample = answering(
+                &mut prompts,
+                if service == "status" { &answers } else { &[] },
+                async {
+                    loop {
+                        if let Some(sample) = subscription.take() {
+                            break sample;
+                        }
+                        ready.notified().await;
+                    }
+                },
+            )
+            .await;
+            if let Some(kind) = expected {
+                let error = sample.unwrap_err();
+                assert_eq!(error.kind(), kind);
+                assert!(!error.to_string().contains("private"));
+            } else {
+                let (protocol, sample) = sample.unwrap();
+                assert_eq!(protocol, hello::CURRENT);
+                assert_eq!(sample.cpu.usage_percent, Some(17.5));
+                assert_eq!(sample.manager.pid, 3);
+            }
+            drop(subscription);
+            while fixture.events.recv().await.unwrap() != Event::Closed {}
+        }
+        target.service = "identity".into();
+        let id = answering(
+            &mut prompts,
+            &[],
+            Bridge::call(&client, target, json!({"op":"list"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(id["name"], "desktop-test");
     })
     .await
     .unwrap();

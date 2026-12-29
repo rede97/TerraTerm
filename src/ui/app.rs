@@ -1187,6 +1187,7 @@ impl App for TerraTerm {
             }
             // Hidden terminals must still answer VT queries and release buffers.
             if !app.is_window_visible(w.window) || app.is_window_minimized(w.window) {
+                w.dashboard.hosts.suspend_status();
                 w.update_tabs();
             }
             true

@@ -19,7 +19,10 @@ pub struct Row {
     pub rows: u16,
     pub activity: String,
     pub title: String,
+    pub profile: String,
+    pub named: Option<bool>,
     pub directory: String,
+    pub launch_directory: bool,
     pub started_at_ms: Option<u64>,
 }
 
@@ -44,7 +47,8 @@ pub struct Recent {
 #[derive(PartialEq)]
 struct Label {
     pid: u32,
-    fallback: String,
+    named: Option<bool>,
+    profile: String,
     directory: String,
 }
 type Labels = BTreeMap<String, Label>;
@@ -107,18 +111,16 @@ impl Monitor {
         }
         let mut rows = updates.rows.clone();
         for row in &mut rows {
-            if let Some(label) = updates.labels.get(&row.name).filter(|m| row.pid == m.pid) {
-                if row.title.is_empty() {
-                    row.title.clone_from(&label.fallback);
-                }
-                if row.directory.is_empty() {
-                    row.directory.clone_from(&label.directory);
-                }
-            }
-            if row.title.is_empty() {
-                row.title.clone_from(&row.name);
-            }
+            row.apply_label(updates.labels.get(&row.name));
         }
+        drop(updates);
+        // The feed stays name-sorted for its membership checks. Sort only a
+        // changed UI snapshot, with unknown start times after all known ones.
+        rows.sort_unstable_by(|a, b| {
+            b.started_at_ms
+                .cmp(&a.started_at_ms)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         Some(Ok(rows))
     }
 
@@ -132,6 +134,21 @@ impl Monitor {
 
     pub fn refresh(&mut self) {
         self.feed.refresh.notify_one();
+    }
+}
+
+impl Row {
+    fn apply_label(&mut self, label: Option<&Label>) {
+        if let Some(label) = label.filter(|m| self.pid == m.pid) {
+            self.named = label.named;
+            if self.profile.is_empty() {
+                self.profile.clone_from(&label.profile);
+            }
+            if self.directory.is_empty() && !label.directory.is_empty() {
+                self.directory.clone_from(&label.directory);
+                self.launch_directory = true;
+            }
+        }
     }
 }
 
@@ -267,11 +284,26 @@ fn live_rows(current: &BTreeMap<String, Value>) -> io::Result<Vec<Row>> {
                 .chars()
                 .take(512)
                 .collect(),
+            profile: profile(host),
+            named: None,
             directory: display(&host["cwd"], 32768),
-            started_at_ms: host["started_at_ms"].as_u64(),
+            launch_directory: false,
+            started_at_ms: host["started_at_ms"]
+                .as_u64()
+                .filter(|ms| (1..=253_402_300_799_999).contains(ms)),
         });
     }
     Ok(rows)
+}
+
+fn profile(host: &Value) -> String {
+    host["profile"]
+        .as_str()
+        .and_then(crate::terminal::window_title)
+        .unwrap_or_default()
+        .chars()
+        .take(128)
+        .collect()
 }
 
 fn display(value: &Value, limit: usize) -> String {
@@ -304,26 +336,27 @@ fn labels(value: &Value) -> io::Result<Labels> {
             continue;
         };
         let Ok(pid) = live_pid(session) else { continue };
-        // A cleared live title must revert to a stable name, not a cached title.
-        let fallback = if session["auto_remove"] == false {
-            name.to_owned()
-        } else if let Some(profile) = session["host"]["profile"]
-            .as_str()
-            .and_then(crate::terminal::window_title)
-        {
-            profile.to_owned()
-        } else {
-            program(session["command"][0].as_str().unwrap_or_default())
-        };
+        // Neither an absent flag nor the spelling of a name proves it is user-chosen.
+        let named = session["auto_remove"].as_bool().map(|auto| !auto);
+        let mut profile = profile(&session["host"]);
+        if profile.is_empty() {
+            profile = program(session["command"][0].as_str().unwrap_or_default());
+        }
         let directory = display(&session["cwd"], 32768);
-        labels.insert(
-            name.to_owned(),
-            Label {
-                pid,
-                fallback,
-                directory,
-            },
-        );
+        if labels
+            .insert(
+                name.to_owned(),
+                Label {
+                    pid,
+                    named,
+                    profile,
+                    directory,
+                },
+            )
+            .is_some()
+        {
+            return Err(bad_reply());
+        }
     }
     Ok(labels)
 }
@@ -404,14 +437,52 @@ mod tests {
         assert_eq!(history[0].detail, "/tmp/ project");
         assert_eq!(history[0].kind, RecentKind::ReplayOnly);
         let label = labels(&data).unwrap().remove("job").unwrap();
-        assert_eq!(label.fallback, "editor.exe");
+        assert_eq!(label.profile, "editor.exe");
+        assert_eq!(label.named, None);
         assert_eq!(label.directory, "/tmp/ project");
         let mut named = data.clone();
         named[0]["auto_remove"] = json!(false);
-        assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
+        assert_eq!(labels(&named).unwrap()["job"].named, Some(true));
         named[0]["host"]["title"] = json!("work\u{1b}bench");
-        assert_eq!(labels(&named).unwrap()["job"].fallback, "job");
+        assert_eq!(labels(&named).unwrap()["job"].profile, "editor.exe");
         assert!(recent(json!([{"id":"../job", "command":["bad"]}])).is_err());
+    }
+
+    #[test]
+    fn timeline_keeps_live_fields_and_never_reuses_launch_data_for_a_new_pid() {
+        let mut sessions = BTreeMap::from([(
+            "run-123".into(),
+            json!({
+                "status":"attached", "host":{"pid":7,"cols":80,"rows":24,"started_at_ms":1700000000123u64,
+                    "cwd":"/now","profile":"Build","title":"Live"}
+            }),
+        )]);
+        let list = labels(&json!([{"name":"run-123","auto_remove":true,"cwd":"/start",
+            "command":["/bin/sh","private"],"host":{"pid":7,"title":"stale"}}]))
+        .unwrap();
+        let current = |sessions: &BTreeMap<String, Value>| {
+            let mut row = live_rows(sessions).unwrap().pop().unwrap();
+            row.apply_label(list.get(&row.name));
+            row
+        };
+        let live = current(&sessions);
+        assert_eq!(live.title, "Live");
+        assert_eq!(live.profile, "Build");
+        assert_eq!(live.directory, "/now");
+        assert!(!live.launch_directory);
+        assert_eq!(live.started_at_ms, Some(1700000000123));
+        assert_eq!(live.named, Some(false));
+        sessions.get_mut("run-123").unwrap()["host"] = json!({"pid":7,"cols":80,"rows":24});
+        let cleared = current(&sessions);
+        assert!(cleared.title.is_empty());
+        assert_eq!(cleared.profile, "sh");
+        assert_eq!(cleared.directory, "/start");
+        assert!(cleared.launch_directory);
+        assert_eq!(cleared.started_at_ms, None);
+        sessions.get_mut("run-123").unwrap()["host"]["pid"] = 8.into();
+        let replaced = current(&sessions);
+        assert!(replaced.directory.is_empty() && replaced.profile.is_empty());
+        assert_eq!(replaced.named, None);
     }
 
     #[test]

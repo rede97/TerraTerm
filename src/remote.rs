@@ -7,6 +7,7 @@ mod exec;
 mod monitor;
 pub(crate) mod pins;
 mod pool;
+pub(crate) mod status;
 
 pub use monitor::{Monitor, Recent, RecentKind, Row};
 pub(crate) use pool::{Client, Pool, Prompt};

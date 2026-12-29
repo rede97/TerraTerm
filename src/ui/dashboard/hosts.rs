@@ -2,6 +2,8 @@
 mod enroll;
 mod history;
 mod install;
+mod status;
+mod timeline;
 use super::*;
 use crate::remote::pins::{self, Pin};
 use reconsole_protocol::hello::{self, Negotiated};
@@ -9,10 +11,36 @@ use std::{io, path::PathBuf};
 
 const DIALOG: &str = "remote-enrollment";
 
+fn teal(ui: &Ui<'_>) -> cpui::Color {
+    if ui.theme().is_dark() {
+        cpui::Color::hex(0x79c4ca)
+    } else {
+        cpui::Color::hex(0x246970)
+    }
+}
+
+struct Age(u64);
+
+impl std::fmt::Display for Age {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.0;
+        if n >= 86_400 {
+            write!(f, "{}{} {}{}", n / 86_400, tr("d"), n / 3600 % 24, tr("h"))
+        } else if n >= 3600 {
+            write!(f, "{}{} {}{}", n / 3600, tr("h"), n / 60 % 60, tr("m"))
+        } else if n >= 60 {
+            write!(f, "{}{} {}{}", n / 60, tr("m"), n % 60, tr("s"))
+        } else {
+            write!(f, "{n}{}", tr("s"))
+        }
+    }
+}
+
 enum Editor {
     Add(enroll::Form),
     Install(Box<install::Form>),
     History(Box<history::Form>),
+    Status(Box<status::Form>),
 }
 
 impl Editor {
@@ -21,6 +49,7 @@ impl Editor {
             Self::Add(_) => return Ok(()),
             Self::Install(form) => (&form.pin, &form.target),
             Self::History(form) => (&form.pin, &form.target),
+            Self::Status(form) => (&form.pin, &form.target),
         };
         if !hosts.iter().any(|h| h.pin == *pin) {
             return Err(io::Error::other(tr(
@@ -35,6 +64,7 @@ enum HostCommand {
     Unpin,
     Install,
     History,
+    Status,
 }
 
 fn missing_features(peer: &Negotiated) -> impl Iterator<Item = &'static str> {
@@ -47,6 +77,7 @@ fn missing_features(peer: &Negotiated) -> impl Iterator<Item = &'static str> {
         ),
         (!caps.recent, "Launch history"),
         (!caps.install_key, "Install SSH public key"),
+        (!caps.status, "Host status"),
     ]
     .into_iter()
     .filter_map(|(missing, label)| missing.then_some(label))
@@ -159,44 +190,16 @@ impl Watch {
         if !self.sessions_closed {
             if rows.is_empty() {
                 note(ui, t, tr("No running sessions"), false);
-            }
-            for r in rows {
-                ui.key((&r.name, r.pid), |ui| {
-                    let identity = Identity::remote(&self.target, &r.name, r.pid);
-                    let existing = tabs.iter().find(|tab| identity.matches(tab));
-                    let controller = existing.filter(|tab| identity.owns(tab));
-                    let title = controller
-                        .and_then(|tab| tab.pane.title())
-                        .unwrap_or(&r.title);
-                    let badge = Badge::host(controller.is_some(), r.attached, &r.activity);
-                    let directory = controller
-                        .and_then(|tab| tab.pane.directory())
-                        .unwrap_or(&r.directory);
-                    let Some(pick) = session_row(
-                        ui,
-                        t,
-                        title,
-                        directory,
-                        Icon::Folder,
-                        badge,
-                        existing.is_some_and(|t| t.mark.name == active),
-                        peer.capabilities.observe,
-                    ) else {
-                        return;
-                    };
-                    if pick == Pick::Open {
-                        let label = format!("{} · {}", self.target.host.alias, title);
-                        action = Some(
-                            identity
-                                .open(&label, r.attached || ui.input().shift)
-                                .action(),
-                        );
-                    } else {
-                        let session =
-                            Session::remote(&self.target, r, title, directory, badge.status());
-                        action = Some(Action::Inspect(Box::new(session), pick == Pick::Remove));
-                    }
-                });
+            } else {
+                action = timeline::draw(
+                    ui,
+                    t,
+                    &self.target,
+                    rows,
+                    tabs,
+                    active,
+                    peer.capabilities.observe,
+                );
             }
         }
         if !peer.capabilities.recent {
@@ -250,6 +253,7 @@ impl Watch {
                                 HistoryPick::Replay => Open {
                                     target: Some(self.target.clone()),
                                     launch: remote::Launch::Replay(entry.id.clone()),
+                                    focus_only: false,
                                     label: format!("{} · {}", self.target.host.alias, entry.label),
                                 }
                                 .action(),
@@ -303,6 +307,7 @@ impl Host {
             Some(Ok(w)) if w.rows.is_some() => w.monitor.peer(),
             _ => None,
         };
+        let online = peer.is_some();
         let caps = peer.map(|p| p.capabilities).unwrap_or_default();
         let (_, hit) = kit::interactive_keyed(ui, "host", Style::row().w_fill(), |ui, over| {
             ui.row()
@@ -400,6 +405,19 @@ impl Host {
                         .text_color(t.muted)
                         .response();
                     ui.tooltip(&source, &self.pin.source.endpoint);
+                    if online
+                        && kit::icon_button(
+                            ui,
+                            t,
+                            Icon::Cpu,
+                            IconButton::Tool(false),
+                            tr("Host status"),
+                            false,
+                        )
+                        .clicked()
+                    {
+                        *command = Some(HostCommand::Status);
+                    }
                     if caps.scrollback
                         && kit::icon_button(
                             ui,
@@ -541,6 +559,11 @@ impl Board {
             false
         });
     }
+    pub(in crate::ui) fn suspend_status(&mut self) {
+        if let Some(Editor::Status(form)) = &mut self.editor {
+            form.suspend();
+        }
+    }
     pub fn pause(&mut self) {
         self.editor = None;
         for host in &mut self.hosts {
@@ -661,6 +684,15 @@ impl Board {
                     });
                     match command {
                         Some(HostCommand::Unpin) => remove = Some(i),
+                        Some(HostCommand::Status) => {
+                            if let Some(Ok(w)) = &host.watch {
+                                self.editor = Some(Editor::Status(Box::new(status::Form::new(
+                                    host.pin.clone(),
+                                    w.target.clone(),
+                                ))));
+                                ui.open_dialog(DIALOG);
+                            }
+                        }
                         Some(command @ (HostCommand::Install | HostCommand::History)) => match host
                             .pin
                             .target(settings, &catalog.hosts)
@@ -710,6 +742,20 @@ impl Board {
                 }
                 Some(Editor::Install(form)) => form.draw(ui, t, login.client(ui)),
                 Some(Editor::History(form)) => form.draw(ui, t, login.client(ui)),
+                Some(Editor::Status(form)) => {
+                    let peer = self
+                        .hosts
+                        .iter()
+                        .find(|h| h.pin == form.pin)
+                        .and_then(|h| h.watch.as_ref()?.as_ref().ok())
+                        .filter(|w| w.target == form.target && w.rows.is_some())
+                        .and_then(|w| w.monitor.peer());
+                    if let Some(peer) = peer {
+                        form.draw(ui, t, login.client(ui), peer);
+                    } else {
+                        ui.close_dialog(DIALOG);
+                    }
+                }
                 None => {}
             }
         }
@@ -729,7 +775,7 @@ mod tests {
     fn host_limitations_follow_the_negotiated_platform_not_the_release() {
         let mut reply = json!({"ok":{
             "platform":"linux","version":"4.8.2","protocol":{"major":2,"minor":7},
-            "capabilities":["scrollback","recent","install_key"]
+            "capabilities":["scrollback","recent","install_key","status"]
         }});
         let linux = hello::negotiate(&reply).unwrap();
         assert!(!limited(&linux));
@@ -737,11 +783,16 @@ mod tests {
         let windows = hello::negotiate(&reply).unwrap();
         assert!(limited(&windows));
         assert!(missing_features(&windows).eq(["Read-only viewing"]));
-        reply["ok"]["capabilities"] = json!(["observe", "scrollback", "recent", "install_key"]);
+        reply["ok"]["capabilities"] =
+            json!(["observe", "scrollback", "recent", "install_key", "status"]);
         assert!(!limited(&hello::negotiate(&reply).unwrap()));
         reply["ok"]["capabilities"] = json!(["observe", "recent"]);
         let partial = hello::negotiate(&reply).unwrap();
         assert!(limited(&partial));
-        assert!(missing_features(&partial).eq(["Scrollback history", "Install SSH public key"]));
+        assert!(missing_features(&partial).eq([
+            "Scrollback history",
+            "Install SSH public key",
+            "Host status"
+        ]));
     }
 }

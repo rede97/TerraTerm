@@ -71,11 +71,17 @@ Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats ov
 
 Click **+** beside **Session** to open the launcher. Hover over a **History** row to see the full path. Click the row to repeat the launch, the arrow to choose a different terminal in that directory on the same host, or **×** to remove just that entry. Serial entries keep the device. The trash button clears only the selected host's history after confirmation, never its sessions. Terminal windows have a minimum size of 720 × 480 logical pixels.
 
-Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, command, directory, host PID and uptime. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client. For built-in russh it disconnects instead. A history row's × removes only that entry.
+Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, executable, directory, host PID and uptime. Remote command arguments are not displayed. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client. For built-in russh it disconnects instead. A history row's × removes only that entry.
 
 Selecting a tab in another window of this app focuses that window. A session occupied by another client opens as a live, read-only text snapshot without input, resizing or scrollback replay. After the owner detaches, click the eye beside Search to request input. Access is exclusive and never forced. Closing a viewer or remote tab does not stop its host. Built-in russh connections are not shared.
 
 On Windows, sharing requires the same user, logon, integrity level and trusted host path. If ReConsole is installed separately, set `TERRATERM_RECONSOLE_DIR` before starting TerraTerm to its trusted local installation directory (an absolute path containing the persistent `OpenConsole.exe`). This replaces the bundled host for both launch and verification. Finish sessions using the old path before switching.
+
+### Remote timeline and host status
+
+Expand a connected host to see its sessions, newest first. The time column shows the host's actual start time in your local time zone and elapsed time. A dash means the host did not report a start time. The dot shows who controls input: teal for this window, green for available, amber for in use. Click the time or dot for details. Click the title to return to an open tab, attach to a free session or view an occupied one read-only where supported. **Started in** marks a launch directory, not a live path.
+
+Click the **Host status** chip icon in the host toolbar for a separate live view. Only that view subscribes to metrics. It shows CPU and memory, GPU and dedicated video memory where available, and the ReConsole instance and live session counts. Charts cover the last minute at about one sample per second; a gap is not a zero. Closing or minimizing the view stops sampling. Older services still show their negotiated version without opening a metrics channel.
 
 ### Remote ReConsole
 

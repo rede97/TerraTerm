@@ -213,6 +213,7 @@ impl Launcher {
             ),
             target: Some((*self.target).clone()),
             launch: self.profiles.launch(index, location),
+            focus_only: false,
         }
         .action()
     }

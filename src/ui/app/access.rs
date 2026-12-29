@@ -23,6 +23,12 @@ impl TerraTerm {
             ui.waker().wake();
             return Ok(());
         }
+        if open.focus_only {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                tr("This service does not support read-only viewing."),
+            ));
+        }
         let viewer = if let (Some(target), remote::Launch::Attach { name, pid }) =
             (&open.target, &open.launch)
         {

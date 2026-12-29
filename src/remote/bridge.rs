@@ -6,7 +6,7 @@ use reconsole::{Capabilities, HistoryPage};
 use reconsole_protocol::{
     MAX_REPLY, MAX_REQUEST,
     hello::{self, Negotiated},
-    valid_name,
+    status, valid_name,
 };
 use serde_json::{Value, json};
 use std::{
@@ -182,6 +182,7 @@ fn prepare(request: &mut Value, peer: &Negotiated) -> io::Result<()> {
             "observe" => tr("Read-only viewing"),
             "recent" => tr("Launch history"),
             "install_key" => tr("Install SSH public key"),
+            "status" => tr("Host status"),
             _ => tr("Remote"),
         };
         return Err(io::Error::new(
@@ -288,11 +289,27 @@ impl Bridge {
         target: &Target,
         request: Value,
     ) -> io::Result<(Self, Negotiated)> {
-        let (bridge, reply, peer) = Self::request(client, target, request, MAX_REPLY).await?;
+        let limit = if request["op"] == "status.watch" {
+            status::MAX_FRAME
+        } else {
+            MAX_REPLY
+        };
+        let (bridge, reply, peer) = Self::request(client, target, request, limit).await?;
         if reply != true {
             return Err(bad_reply());
         }
         Ok((bridge, peer))
+    }
+
+    pub(super) async fn status_event(&mut self) -> io::Result<status::HostStatus> {
+        // Unlike session watch, every status frame must contain a full sample.
+        let bytes = timeout(
+            Duration::from_secs(6),
+            read_frame(&mut self.io.output, status::MAX_FRAME),
+        )
+        .await
+        .map_err(timed_out)??;
+        status::parse(&bytes).map_err(|_| bad_reply())
     }
 
     pub(super) async fn event(&mut self) -> io::Result<Value> {
