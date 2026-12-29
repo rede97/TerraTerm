@@ -28,6 +28,7 @@ import androidx.core.graphics.withClip
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TextStyle
 import com.termux.view.TerminalRenderer
+import io.github.rede97.terraterm.remote.Scrollback
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -42,7 +43,8 @@ internal class TerminalSurface(context: Context) : View(context) {
     private var topInset = 0
     private var columns = 0
     private var rows = 0
-    private var topRow = 0
+    private lateinit var scrollback: Scrollback
+    private lateinit var historyRenderer: HistoryRenderer
     private lateinit var pointer: TerminalPointer
     private var mouseReporting = false
     private lateinit var directInput: () -> Boolean
@@ -64,6 +66,7 @@ internal class TerminalSurface(context: Context) : View(context) {
 
     fun bind(
         emulator: TerminalEmulator,
+        scrollback: Scrollback,
         typeface: Typeface,
         textSizePx: Int,
         enabled: Boolean,
@@ -85,20 +88,18 @@ internal class TerminalSurface(context: Context) : View(context) {
         this.mouseReporting = mouseReporting
         if (inputChanged) stopEditing()
         this.emulator = emulator
+        this.scrollback = scrollback
         this.resize = resize
         this.send = send
         this.modifiers = modifiers
         this.paste = paste
-        if (changed) {
-            topRow = 0
-            emulator.clearScrollCounter()
-        }
         if (fontChanged) {
             renderer = TerminalRenderer(textSizePx, typeface)
             preedit.typeface = typeface
             preedit.textSize = textSizePx.toFloat()
             // TerminalRenderer starts the first cell at lineSpacing + ceil(ascent).
             topInset = renderer.fontLineSpacing + ceil(preedit.ascent()).toInt()
+            historyRenderer = HistoryRenderer(typeface, textSizePx, renderer, topInset)
         }
         if (inputChanged) {
             isEnabled = direct
@@ -115,7 +116,7 @@ internal class TerminalSurface(context: Context) : View(context) {
         if (changed || fontChanged) {
             pointer = TerminalPointer(
                 emulator, renderer.fontWidth, renderer.fontLineSpacing, ViewConfiguration.get(context).scaledTouchSlop,
-                canReport = { this.mouseReporting && interactive && topRow == 0 },
+                canReport = { this.mouseReporting && interactive && scrollback.atBottom },
                 scrollTranscript = ::scrollTranscript, send = { this.send(it) },
             )
             columns = 0
@@ -137,13 +138,12 @@ internal class TerminalSurface(context: Context) : View(context) {
         columns = cols
         rows = lines
         resize(cols, lines, renderer.fontWidth.roundToInt().coerceAtLeast(1), renderer.fontLineSpacing)
-        topRow = topRow.coerceAtLeast(-emulator.screen.activeTranscriptRows)
+        scrollback.sync(emulator)
     }
 
     fun screenChanged() {
         if (!::emulator.isInitialized) return
-        if (topRow < 0) topRow = (topRow - emulator.scrollCounter).coerceAtLeast(-emulator.screen.activeTranscriptRows)
-        emulator.clearScrollCounter()
+        scrollback.sync(emulator)
         invalidate()
     }
 
@@ -154,9 +154,18 @@ internal class TerminalSurface(context: Context) : View(context) {
         canvas.withClip(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom) {
             drawColor(palette[TextStyle.COLOR_INDEX_BACKGROUND])
             translate(paddingLeft.toFloat(), paddingTop.toFloat())
-            renderer.render(emulator, this, topRow, 1, 0, 0, 0)
+            val above = historyRenderer.draw(this, emulator, scrollback)
+            if (above == 0) renderer.render(emulator, this, scrollback.localTop, 1, 0, 0, 0)
+            else if (above < emulator.mRows) {
+                val offset = above * renderer.fontLineSpacing
+                // Clip Termux's reverse-video clear to the visible portion of the live screen.
+                withClip(0, topInset + offset, width, topInset + emulator.mRows * renderer.fontLineSpacing) {
+                    translate(0f, offset.toFloat())
+                    renderer.render(emulator, this, 0, 1, 0, 0, 0)
+                }
+            }
             val text = editor?.editable
-            if (!text.isNullOrEmpty() && topRow == 0) {
+            if (!text.isNullOrEmpty() && scrollback.atBottom) {
                 val length = preedit.measureText(text, 0, text.length)
                 val x = minOf(emulator.cursorCol * renderer.fontWidth, this@TerminalSurface.width - paddingLeft - paddingRight - length)
                 val y = ((emulator.cursorRow + 1) * renderer.fontLineSpacing).toFloat()
@@ -169,11 +178,8 @@ internal class TerminalSurface(context: Context) : View(context) {
     }
 
     private fun scrollTranscript(lines: Int) {
-        val target = (topRow + lines).coerceIn(-emulator.screen.activeTranscriptRows, 0)
-        if (target != topRow) {
-            topRow = target
-            invalidate()
-        }
+        scrollback.scroll(lines, emulator)
+        invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -258,8 +264,8 @@ internal class TerminalSurface(context: Context) : View(context) {
         if (action == AccessibilityNodeInfo.ACTION_PASTE) pasteClipboard() else super.performAccessibilityAction(action, arguments)
 
     fun bottom() {
-        if (topRow != 0) {
-            topRow = 0
+        if (!scrollback.atBottom) {
+            scrollback.bottom()
             invalidate()
         }
     }

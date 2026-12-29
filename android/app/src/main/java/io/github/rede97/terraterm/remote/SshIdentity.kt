@@ -2,6 +2,9 @@
 package io.github.rede97.terraterm.remote
 
 import com.jcraft.jsch.Identity
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.OpenSshPublicKey
+import io.github.rede97.reconsole.RemoteError
 import org.bouncycastle.crypto.signers.StandardDSAEncoding
 import org.bouncycastle.util.BigIntegers
 import java.io.IOException
@@ -28,10 +31,10 @@ private fun strings(vararg fields: ByteArray): ByteArray {
 }
 
 /** Only this public representation crosses the ReConsole boundary. */
-internal class SshPublicKey(publicKey: ECPublicKey) {
+internal class SshPublicKey(publicKey: ECPublicKey) : OpenSshPublicKey {
     val blob: ByteArray
-    val fingerprint: String
-    val line: String
+    override val fingerprint: String
+    override val line: String
 
     init {
         require(publicKey.params.curve.field.fieldSize == 256)

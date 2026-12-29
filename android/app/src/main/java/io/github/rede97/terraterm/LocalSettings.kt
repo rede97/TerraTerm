@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.validIdentifier
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -34,11 +36,13 @@ internal class LocalSettings(context: Context) {
         private set
     var mouseReporting by mutableStateOf(prefs.getBoolean("mouseReporting", true))
         private set
+    var fallbackRows by mutableIntStateOf(prefs.getInt("fallbackRows", 10_000))
+        private set
     var hosts by mutableStateOf(loadHosts())
         private set
 
     fun rename(name: String) {
-        require(validDeviceName(name))
+        require(validIdentifier(name))
         deviceName = name
         prefs.edit { putString("deviceName", name) }
     }
@@ -73,6 +77,11 @@ internal class LocalSettings(context: Context) {
     fun changeMouseReporting(value: Boolean) {
         mouseReporting = value
         prefs.edit { putBoolean("mouseReporting", value) }
+    }
+
+    fun changeFallbackRows(value: Int) {
+        fallbackRows = value
+        prefs.edit { putInt("fallbackRows", value) }
     }
 
     private fun loadHosts(): List<Host> {

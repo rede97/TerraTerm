@@ -15,7 +15,7 @@
     <string name="no_held_sessions">本机暂未接入会话</string>
     <string name="prepare">在电脑上准备</string>
     <string name="prepare_service">安装 ReConsole</string>
-    <string name="prepare_service_body">在 Windows 或 Linux 上安装支持 SSH 直接登录的版本。仍需配对的 v0.2.0 发布版不兼容。</string>
+    <string name="prepare_service_body">在 Windows 或 Linux 上安装支持协议 %1$s 握手的 ReConsole。</string>
     <string name="prepare_ssh">检查 SSH 登录</string>
     <string name="prepare_ssh_body">确认可用拥有这些会话的账户登录这台电脑。</string>
     <string name="prepare_path">检查 ReConsole 路径</string>

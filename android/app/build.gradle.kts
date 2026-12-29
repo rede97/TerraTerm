@@ -68,7 +68,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.jsch)
     implementation(libs.bouncycastle)
-    implementation(libs.gson)
+    implementation(project(":reconsole-client"))
     implementation(libs.terminal.view)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

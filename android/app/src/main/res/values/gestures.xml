@@ -6,6 +6,8 @@
     <string name="gesture_plain_help">Tap to open the keyboard. Swipe to scroll one row at a time.</string>
     <string name="gesture_tracking">Mouse tracking</string>
     <string name="gesture_tracking_help">Apps can receive taps as clicks and swipes as mouse wheel events.</string>
-    <string name="gesture_history">Local history</string>
+    <string name="gesture_history">Scrollback</string>
+    <string name="fallback_rows">Local scrollback: %1$d rows</string>
+    <string name="fallback_rows_help">Only for new connections without host history. Set to 0 to turn off local scrollback. Configure host history on the desktop.</string>
     <string name="gesture_history_help">Outside full-screen apps, swipe with two fingers or use Shift + scroll wheel.</string>
 </resources>

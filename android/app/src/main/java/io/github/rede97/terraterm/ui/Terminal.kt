@@ -148,6 +148,14 @@ internal fun TerminalPreferences(settings: LocalSettings, chooseScheme: () -> Un
             Divider()
             Item(Glyph.Mouse, stringResource(R.string.mouse_gestures), onClick = gestures)
         }
+        Group {
+            val rows = remember { listOf(0, 1000, 5000, 10000, 20000) }
+            Item(Glyph.Terminal, stringResource(R.string.fallback_rows, settings.fallbackRows))
+            SlidingBar(remember { rows.map { if (it == 0) "0" else "${it / 1000}k" } },
+                rows.indexOf(settings.fallbackRows), { settings.changeFallbackRows(rows[it]) },
+                Modifier.padding(horizontal = 16.dp))
+        }
+        Hint(stringResource(R.string.fallback_rows_help))
     }
 }
 

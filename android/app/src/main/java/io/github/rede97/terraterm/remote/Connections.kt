@@ -10,6 +10,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.Feature
+import io.github.rede97.reconsole.Negotiated
+import io.github.rede97.reconsole.ReConsole
+import io.github.rede97.reconsole.RemoteError
+import io.github.rede97.reconsole.RemoteSession
+import io.github.rede97.reconsole.SessionLabel
+import io.github.rede97.reconsole.SessionRef
+import io.github.rede97.reconsole.ShellCatalog
+import io.github.rede97.reconsole.ShellProfile
+import io.github.rede97.reconsole.catalog
+import io.github.rede97.reconsole.launch
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
@@ -26,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal class Connections(application: Application) : AndroidViewModel(application) {
     val settings = LocalSettings(application)
-    val terminals = TerminalTabs(viewModelScope)
+    val terminals = TerminalTabs(viewModelScope, settings)
     private val active = mutableStateMapOf<String, Connection>()
     var deviceKey by mutableStateOf<SshPublicKey?>(null)
         private set
@@ -116,6 +128,10 @@ internal class Connection(
         private set
     var sessions by mutableStateOf<List<RemoteSession>>(emptyList())
         private set
+    var server by mutableStateOf<Negotiated?>(null)
+        private set
+    var labelFailure by mutableStateOf<Failure.Negotiation?>(null)
+        private set
     private var installedKey: SshPublicKey? = null
     private var installState by mutableStateOf(Installation.Idle)
     var installation: Installation
@@ -128,7 +144,7 @@ internal class Connection(
         private set
     var catalogFailure by mutableStateOf<Failure?>(null)
         private set
-    internal val service = ReConsole(settings.deviceName)
+    internal val service = ReConsole(settings.deviceName, app = "terraterm", platform = "android")
     private var ssh: SshLink? = null
     internal val transport get() = ssh.takeIf { stage == Stage.Online }
     private var labels by mutableStateOf<Map<SessionRef, SessionLabel>>(emptyMap())
@@ -182,10 +198,11 @@ internal class Connection(
             labelJob = scope.launch { followLabels(transport) }
             withContext(Dispatchers.IO) {
                 transport.openBridge().use { bridge ->
-                    service.watch(bridge, onRows = { rows, platform ->
+                    service.watch(bridge, onRows = { rows, platform, negotiated ->
                         scope.launch {
                             if (ssh !== transport) return@launch
                             if (platform != host.platform) persist(host.copy(platform = platform))
+                            server = negotiated
                             sessions = rows
                             stage = Stage.Online
                         }
@@ -200,6 +217,7 @@ internal class Connection(
     private suspend fun followLabels(link: SshLink) {
         snapshotFlow { sessions.mapNotNullTo(HashSet()) { it.target } }.collect { targets ->
             labels = labels.filterKeys { it in targets }
+            labelFailure = null
             if (labels.size == targets.size) return@collect
             val fetched = try {
                 withContext(Dispatchers.IO) {
@@ -212,7 +230,8 @@ internal class Connection(
                         }
                     }
                 }
-            } catch (_: IOException) {
+            } catch (e: IOException) {
+                if (ssh === link) labelFailure = (e as? RemoteError)?.failure as? Failure.Negotiation
                 return@collect
             }
             if (ssh === link) labels = fetched.filterKeys { it in targets }
@@ -232,9 +251,8 @@ internal class Connection(
 
     fun newShell(profile: ShellProfile, directory: String) {
         val current = catalog ?: return
-        val link = transport ?: return
-        terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) {
-            service.launch(link::openBridge, current, profile, directory)
+        terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) { bridge ->
+            service.launch(bridge, current, profile, directory)
         }
     }
 
@@ -252,6 +270,7 @@ internal class Connection(
     /** Only the confirm action may call this. A failed request never changes the login method. */
     fun installPublicKey() {
         if (stage != Stage.Online || upload?.isActive == true) return
+        if (server?.features?.contains(Feature.InstallKey) != true) return
         val key = deviceKey()
         if (key == null) {
             installationFailure = Failure.LocalKey
@@ -334,6 +353,8 @@ internal class Connection(
         terminals.disconnected(host.id)
         labelJob?.cancel()
         labels = emptyMap()
+        labelFailure = null
+        server = null
         catalogJob?.cancel()
         action?.cancel()
         upload?.cancel()

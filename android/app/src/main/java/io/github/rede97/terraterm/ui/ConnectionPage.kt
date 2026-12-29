@@ -26,11 +26,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.Feature
+import io.github.rede97.reconsole.ProtocolVersion
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
-import io.github.rede97.terraterm.remote.Failure
 import io.github.rede97.terraterm.remote.Stage
 
 @Composable
@@ -96,17 +98,31 @@ private fun Warning(message: String) {
         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
 }
 
+internal val Feature.unavailable: Int get() = when (this) {
+    Feature.Scrollback -> R.string.no_host_history
+    Feature.InstallKey -> R.string.no_key_install
+    Feature.Observe -> R.string.no_observe
+}
+
 @Composable
 internal fun FailureText(failure: Failure) {
-    Warning(stringResource(when (failure) {
-        Failure.Network -> R.string.network_error
-        Failure.Login -> R.string.login_error
-        Failure.Bridge -> R.string.bridge_error
-        Failure.Protocol -> R.string.protocol_error
-        Failure.Service -> R.string.service_error
-        Failure.LocalKey -> R.string.key_error
-        Failure.Timeout -> R.string.timeout
-    }))
+    val current = ProtocolVersion.CURRENT
+    Warning(when (failure) {
+        Failure.Network -> stringResource(R.string.network_error)
+        Failure.Login -> stringResource(R.string.login_error)
+        Failure.Bridge -> stringResource(R.string.bridge_error)
+        Failure.Protocol -> stringResource(R.string.protocol_error)
+        Failure.Service -> stringResource(R.string.service_error)
+        Failure.LocalKey -> stringResource(R.string.key_error)
+        Failure.Timeout -> stringResource(R.string.timeout)
+        Failure.Legacy -> stringResource(R.string.hello_unsupported, current.toString())
+        Failure.InvalidHello -> stringResource(R.string.hello_invalid, current.toString())
+        Failure.ManagerUnavailable -> stringResource(R.string.manager_unavailable)
+        is Failure.Incompatible -> stringResource(
+            if (failure.remote.major < current.major) R.string.upgrade_server else R.string.upgrade_client,
+            current.toString(), failure.remote.toString())
+        is Failure.Missing -> stringResource(failure.feature.unavailable)
+    })
 }
 
 internal val Authentication.label: Int get() = when (this) {

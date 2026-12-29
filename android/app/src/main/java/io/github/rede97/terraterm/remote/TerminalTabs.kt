@@ -12,7 +12,19 @@ import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import io.github.rede97.reconsole.Bridge
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.HistoryQuery
+import io.github.rede97.reconsole.ReConsole
+import io.github.rede97.reconsole.RemoteError
+import io.github.rede97.reconsole.SessionLabel
+import io.github.rede97.reconsole.SessionRef
+import io.github.rede97.reconsole.TerminalWriter
+import io.github.rede97.reconsole.attach
+import io.github.rede97.reconsole.historyPage
+import io.github.rede97.reconsole.windowTitle
 import io.github.rede97.terraterm.Host
+import io.github.rede97.terraterm.LocalSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,7 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-internal class TerminalTabs(private val scope: CoroutineScope) {
+internal class TerminalTabs(private val scope: CoroutineScope, private val settings: LocalSettings) {
     val tabs = mutableStateListOf<ShellTab>()
     // A remote watch row marked "attached" can belong to another client.
     val held by derivedStateOf { tabs.filter { it.state == ShellState.Attached } }
@@ -40,13 +52,13 @@ internal class TerminalTabs(private val scope: CoroutineScope) {
         if (tab in tabs) current = tab
     }
 
-    fun open(client: Connection, label: SessionLabel, target: SessionRef? = null, launch: (() -> SessionRef)? = null) {
+    fun open(client: Connection, label: SessionLabel, target: SessionRef? = null, launch: ((Bridge) -> SessionRef)? = null) {
         val transport = client.transport ?: return
         if (target != null) {
             find(client.host.id, target)?.let { select(it); return }
             tabs.removeAll { it.hostId == client.host.id && it.target == target && !it.live }
         }
-        val tab = ShellTab(scope, client.host, label, client.service, transport, target, launch)
+        val tab = ShellTab(scope, client.host, label, client.service, transport, settings.fallbackRows, target, launch)
         tabs.add(tab)
         current = tab
     }
@@ -75,8 +87,9 @@ internal class ShellTab(
     private val initial: SessionLabel,
     private val service: ReConsole,
     private val transport: SshLink,
+    fallbackRows: Int,
     target: SessionRef?,
-    private var launchShell: (() -> SessionRef)?,
+    private var launchShell: ((Bridge) -> SessionRef)?,
 ) : TerminalOutput() {
     val hostId get() = host.id
     val hostTitle get() = host.title
@@ -103,6 +116,8 @@ internal class ShellTab(
 
     var state by mutableStateOf(ShellState.WaitingForSize)
         private set
+    var negotiationFailure by mutableStateOf<Failure.Negotiation?>(null)
+        private set
     val live get() = state == ShellState.WaitingForSize || state == ShellState.Opening || state == ShellState.Attached
     var cols by mutableStateOf(80)
         private set
@@ -126,14 +141,67 @@ internal class ShellTab(
         class Grid(val cols: Int, val rows: Int) : Output
     }
 
-    val emulator = TerminalEmulator(this, cols, rows, 8, 16, 2000, TerminalEvents(this))
+    private var pageJob: Job? = null
+    private var pageChannel: Bridge? = null
+    val scrollback = Scrollback(fallbackRows, ::loadPage)
+    private var cellWidth = 8
+    private var cellHeight = 16
+    // Termux's capacity includes the screen. Reserve the largest supported grid, not a second
+    // client transcript, until the seat has explicitly negotiated local scrollback.
+    private fun newEmulator() = TerminalEmulator(this, cols, rows, cellWidth, cellHeight,
+        300 + scrollback.localLimit, TerminalEvents(this))
+    var emulator by mutableStateOf(newEmulator())
+        private set
+    private var mainScreen = emulator.screen
+
+    private fun loadPage(query: HistoryQuery) {
+        val id = checkNotNull(target)
+        pageJob = scope.launch {
+            val page = try {
+                withContext(Dispatchers.IO) {
+                    transport.openBridge().use { bridge ->
+                        withContext(Dispatchers.Main.immediate) { pageChannel = bridge }
+                        val deadline = launch { delay(20_000); bridge.close() }
+                        try {
+                            service.historyPage(bridge, id, query)
+                        } finally {
+                            deadline.cancel()
+                        }
+                    }
+                }
+            } catch (e: IOException) {
+                ensureActive()
+                negotiationFailure = (e as? RemoteError)?.failure as? Failure.Negotiation
+                null // A failed page leaves a gap, never a fallback to the local transcript.
+            } finally {
+                pageChannel = null
+            }
+            if (page != null) negotiationFailure = null
+            scrollback.received(query, page, rows)
+            onScreenChanged?.invoke()
+        }
+    }
+
+    private fun forgetHistory() {
+        pageJob?.cancel()
+        pageJob = null
+        val bridge = pageChannel
+        if (bridge != null) Dispatchers.IO.asExecutor().execute { bridge.close() }
+        pageChannel = null
+        scrollback.close()
+        mainScreen.clearTranscript()
+        onScreenChanged?.invoke()
+    }
 
     fun measure(columns: Int, lines: Int, width: Int, height: Int) {
         if (!live) return
         val changed = cols != columns || rows != lines
         cols = columns
         rows = lines
+        cellWidth = width
+        cellHeight = height
         emulator.resize(columns, lines, width, height)
+        if (scrollback.localLimit == 0) mainScreen.clearTranscript()
         if (state == ShellState.WaitingForSize) open(columns, lines)
         else if (changed && state == ShellState.Attached) {
             resize?.cancel()
@@ -154,7 +222,13 @@ internal class ShellTab(
                 if (state == ShellState.Opening) disconnect()
             }
             try {
-                val id = target ?: withContext(Dispatchers.IO) { checkNotNull(create).invoke() }
+                val id = target ?: withContext(Dispatchers.IO) {
+                    // Cancellation must also close a launch channel blocked in hello.
+                    transport.openBridge().use { bridge ->
+                        withContext(Dispatchers.Main.immediate) { channel = bridge }
+                        checkNotNull(create).invoke(bridge)
+                    }
+                }
                 target = id
                 withContext(Dispatchers.IO) {
                     transport.openBridge().use { bridge ->
@@ -162,6 +236,11 @@ internal class ShellTab(
                         val input = service.attach(bridge, id, initialCols, initialRows)
                         withContext(Dispatchers.Main.immediate) {
                             timeout.cancel()
+                            scrollback.attach(input.capabilities.sessionId)
+                            if (scrollback.localLimit > 0) {
+                                emulator = newEmulator()
+                                mainScreen = emulator.screen
+                            }
                             state = ShellState.Attached
                             if (cols != initialCols || rows != initialRows) enqueue(Output.Grid(cols, rows))
                         }
@@ -186,7 +265,11 @@ internal class ShellTab(
                                     val count = input.read(bytes)
                                     if (count < 0) break
                                     withContext(Dispatchers.Main.immediate) {
-                                        hints.appendTo(emulator, bytes, count)
+                                        if (count == 0) scrollback.commit(input.mark)
+                                        else {
+                                            hints.appendTo(emulator, bytes, count)
+                                            if (scrollback.localLimit == 0) mainScreen.clearTranscript()
+                                        }
                                         onScreenChanged?.invoke()
                                     }
                                 }
@@ -197,8 +280,9 @@ internal class ShellTab(
                     }
                 }
                 if (live) state = ShellState.Ended
-            } catch (_: RemoteError) {
+            } catch (e: RemoteError) {
                 ensureActive()
+                negotiationFailure = e.failure as? Failure.Negotiation
                 state = ShellState.Rejected
             } catch (_: IOException) {
                 ensureActive()
@@ -209,6 +293,7 @@ internal class ShellTab(
                 writes.cancel()
                 draft = TextFieldValue()
                 channel = null
+                forgetHistory()
             }
         }
     }
@@ -228,7 +313,7 @@ internal class ShellTab(
     }
 
     override fun titleChanged(oldTitle: String?, newTitle: String?) {
-        terminalTitle = ReConsoleJson.windowTitle(newTitle)
+        terminalTitle = windowTitle(newTitle)
     }
 
     // OSC clipboard operations are not user actions. Never read or write the Android clipboard here.
@@ -245,6 +330,7 @@ internal class ShellTab(
         if (state != ShellState.Attached) { disconnect(); return }
         resize?.cancel()
         state = ShellState.Ended
+        forgetHistory()
         writes.close()
         // A graceful zero frame normally ends the reader. Bound an unresponsive peer.
         scope.launch {
@@ -255,6 +341,7 @@ internal class ShellTab(
 
     fun disconnect(reason: ShellState = ShellState.Disconnected) {
         state = reason
+        forgetHistory()
         stream?.cancel()
         ring?.cancel()
         resize?.cancel()

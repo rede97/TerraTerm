@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package io.github.rede97.terraterm.remote
+package io.github.rede97.reconsole
 
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
-import io.github.rede97.terraterm.HostPlatform
-import io.github.rede97.terraterm.validDeviceName
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStreamReader
@@ -17,11 +15,12 @@ internal object ReConsoleJson {
     private const val MAX_CATALOG_ARGS = 128 * 1024
     private const val MAX_ARGS = 4096
     private const val MAX_STRING_BYTES = 256 * 1024
+    const val MAX_HISTORY_PAGE = 4 * 1024 * 1024
 
     private fun invalid(): Nothing = throw RemoteError(Failure.Protocol)
 
-    private inline fun <T> decode(bytes: ByteArray, read: JsonReader.() -> T): T {
-        if (bytes.size > MAX_STRING_BYTES) boundStrings(bytes)
+    private inline fun <T> decode(bytes: ByteArray, maxString: Int = MAX_STRING_BYTES, read: JsonReader.() -> T): T {
+        if (bytes.size > maxString) boundStrings(bytes, maxString)
         val input = ByteArrayInputStream(bytes)
         val json = JsonReader(InputStreamReader(input, Charsets.UTF_8.newDecoder()))
         json.strictness = Strictness.STRICT
@@ -44,11 +43,11 @@ internal object ReConsoleJson {
 
     // JsonReader bounds nesting but not a single token's StringBuilder. On large frames
     // limit quoted tokens before decoding (including keys and escaped characters).
-    private fun boundStrings(bytes: ByteArray) {
+    private fun boundStrings(bytes: ByteArray, maxString: Int) {
         var start = -1
         var i = 0
         while (i < bytes.size) {
-            if (start >= 0 && i - start > MAX_STRING_BYTES) invalid()
+            if (start >= 0 && i - start > maxString) invalid()
             when (bytes[i].toInt()) {
                 '"'.code -> start = if (start < 0) i + 1 else -1
                 '\\'.code -> if (start >= 0) i++
@@ -84,9 +83,11 @@ internal object ReConsoleJson {
         return nextString()
     }
 
-    private fun JsonReader.identifier() = text().also { if (!validDeviceName(it)) invalid() }
+    private fun JsonReader.identifier() = text().also { if (!validIdentifier(it)) invalid() }
 
-    private inline fun <T : Any> reply(bytes: ByteArray, read: JsonReader.() -> T): T = decode(bytes) {
+    private inline fun <T : Any> reply(
+        bytes: ByteArray, maxString: Int = MAX_STRING_BYTES, read: JsonReader.() -> T,
+    ): T = decode(bytes, maxString) {
         var result: T? = null
         fields {
             when (it) {
@@ -99,6 +100,79 @@ internal object ReConsoleJson {
             }
         }
         result ?: invalid()
+    }
+
+    private val softwareVersion = Regex("[A-Za-z0-9.+-]{1,64}")
+
+    private fun JsonReader.protocolVersion(): ProtocolVersion {
+        var major: Int? = null
+        var minor: Int? = null
+        fields {
+            when (it) {
+                "major" -> major = unsigned().takeIf { n -> n in 1uL..65535uL }?.toInt() ?: invalid()
+                "minor" -> minor = unsigned().takeIf { n -> n <= 65535uL }?.toInt() ?: invalid()
+                else -> skipValue()
+            }
+        }
+        return ProtocolVersion(major ?: invalid(), minor ?: invalid())
+    }
+
+    private fun JsonReader.readServer(): Negotiated {
+        var version: String? = null
+        var platform: String? = null
+        var protocol: ProtocolVersion? = null
+        var capabilities = false
+        val names = HashSet<String>()
+        fields {
+            when (it) {
+                "version" -> version = text().takeIf(softwareVersion::matches) ?: invalid()
+                "platform" -> platform = identifier()
+                "protocol" -> protocol = protocolVersion()
+                "capabilities" -> {
+                    beginArray()
+                    while (hasNext()) if (names.size >= 64 || !names.add(identifier())) invalid()
+                    endArray()
+                    capabilities = true
+                }
+                else -> skipValue()
+            }
+        }
+        if (!capabilities) invalid()
+        val os = platform ?: invalid()
+        val features = Feature.entries.filterTo(mutableSetOf()) { it.wire in names && it.appliesTo(os) }
+        return Negotiated(version ?: invalid(), os, protocol ?: invalid(), features)
+    }
+
+    fun hello(bytes: ByteArray): Negotiated = decode(bytes) {
+        var server: Negotiated? = null
+        var error = false
+        var code: String? = null
+        var remote: ProtocolVersion? = null
+        fields {
+            when (it) {
+                "ok" -> server = readServer()
+                "error" -> {
+                    if (peek() != JsonToken.STRING) invalid()
+                    skipValue() // Never surface text supplied by the server.
+                    error = true
+                }
+                "code" -> code = text()
+                "protocol" -> remote = protocolVersion()
+                else -> skipValue()
+            }
+        }
+        if (error) {
+            if (server != null) invalid()
+            if (code == "manager_unavailable") throw RemoteError(Failure.ManagerUnavailable)
+            if (code != "protocol_mismatch" && code != "protocol_required") throw RemoteError(Failure.Legacy)
+            val offered = remote ?: invalid()
+            if (offered.major == ProtocolVersion.CURRENT.major) invalid()
+            throw RemoteError(Failure.Incompatible(offered))
+        }
+        if (code != null || remote != null) invalid()
+        val result = server ?: invalid()
+        if (result.remote.major != ProtocolVersion.CURRENT.major) throw RemoteError(Failure.Incompatible(result.remote))
+        result
     }
 
     fun installation(bytes: ByteArray, fingerprint: String): Boolean = reply(bytes) {
@@ -119,8 +193,137 @@ internal object ReConsoleJson {
         if (!nextBoolean()) invalid()
     }
 
+    fun validSessionId(id: String) = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+    private fun JsonReader.number(): String {
+        if (peek() != JsonToken.NUMBER) invalid()
+        return nextString()
+    }
+
+    private fun JsonReader.unsigned() = number().toULongOrNull() ?: invalid()
+    private fun JsonReader.integer() = number().toIntOrNull() ?: invalid()
+
+    fun view(bytes: ByteArray): ViewCapabilities = reply(bytes) {
+        if (peek() == JsonToken.BOOLEAN) {
+            if (!nextBoolean()) invalid()
+            return@reply ViewCapabilities()
+        }
+        var id: String? = null
+        var activity = false
+        fields {
+            when (it) {
+                "scrollback" -> {
+                    var version: Int? = null
+                    fields { field ->
+                        when (field) {
+                            "version" -> version = integer()
+                            "session_id" -> id = text()
+                            else -> skipValue()
+                        }
+                    }
+                    if (version != 1 || !validSessionId(id ?: invalid())) invalid()
+                }
+                "activity" -> {
+                    if (integer() != 1) invalid()
+                    activity = true
+                }
+                else -> skipValue()
+            }
+        }
+        if (id == null && !activity) invalid()
+        ViewCapabilities(id, activity)
+    }
+
+    private fun JsonReader.historyColor(): Int {
+        val value = integer()
+        if (value !in -1..255 && value !in 0x01000000..0x01ffffff) invalid()
+        return value
+    }
+
+    private fun JsonReader.historyLine(charge: (Int) -> Unit): HistoryLine {
+        var id: ULong? = null
+        var content: String? = null
+        var wrapped: Boolean? = null
+        var runs: List<HistoryRun> = emptyList()
+        fields {
+            when (it) {
+                "line_id" -> id = unsigned()
+                "text" -> content = text()
+                "wrapped" -> wrapped = nextBoolean()
+                "runs" -> runs = array(MAX_HISTORY_PAGE / 12) {
+                    beginArray()
+                    val offset = integer()
+                    val flags = integer()
+                    if (offset < 0 || flags !in 0..0x5ff) invalid()
+                    val run = HistoryRun(offset, flags, historyColor(), historyColor(), historyColor())
+                    endArray()
+                    run
+                }
+                else -> skipValue()
+            }
+        }
+        val text = content ?: invalid()
+        var run = 0
+        var bytes = 0
+        var i = 0
+        while (i < text.length) {
+            val point = text.codePointAt(i)
+            if (Character.isISOControl(point) || point in 0xd800..0xdfff) invalid()
+            if (run < runs.size && runs[run].start == bytes) runs[run++].start = i
+            bytes += when {
+                point < 0x80 -> 1
+                point < 0x800 -> 2
+                point < 0x10000 -> 3
+                else -> 4
+            }
+            i += Character.charCount(point)
+        }
+        // Duplicates, out-of-order changes and offsets inside a scalar cannot all have matched.
+        if (run != runs.size) invalid()
+        charge(bytes + runs.size * 20)
+        return HistoryLine(id ?: invalid(), text, wrapped ?: invalid(), runs)
+    }
+
+    // A single oversized row is allowed to guarantee forward progress, within the frame cap.
+    fun history(bytes: ByteArray, query: HistoryQuery): List<HistoryLine> = reply(bytes, MAX_HISTORY_PAGE) {
+        var session: String? = null
+        var sequence: ULong? = null
+        var generation: ULong? = null
+        var first: ULong? = null
+        var next: ULong? = null
+        var lines: List<HistoryLine>? = null
+        var payload = 0
+        var count = 0
+        fields {
+            when (it) {
+                "session_id" -> session = text()
+                "sequence" -> sequence = unsigned()
+                "generation" -> generation = unsigned()
+                "oldest_line_id" -> first = unsigned()
+                "next_line_id" -> next = unsigned()
+                "lines" -> lines = array(PAGE_ROWS) {
+                    historyLine { size ->
+                        payload += size
+                        if (++count > 1 && payload > 128 * 1024) invalid()
+                    }
+                }
+                else -> skipValue()
+            }
+        }
+        val oldest = first ?: invalid()
+        val end = next ?: invalid()
+        val page = lines ?: invalid()
+        if (session != query.sessionId || sequence == null || generation == null || oldest > end) invalid()
+        val stale = generation != query.generation || query.before <= oldest || query.before > end
+        if (page.isEmpty() != stale) invalid()
+        var cursor = query.before
+        for (i in page.indices.reversed()) {
+            if (cursor <= oldest || page[i].id != --cursor) invalid()
+        }
+        page
+    }
+
     // These strings are sent back verbatim. Reject unsafe values instead of applying display().
-    private val drive = Regex("^[a-zA-Z]:[/\\\\]")
     private val unpairedSurrogate = Regex("\\p{Cs}")
 
     fun validPath(path: String): Boolean =
@@ -238,15 +441,6 @@ internal object ReConsoleJson {
             return null
         }
         return text().display(limit).trim().ifEmpty { null }
-    }
-
-    // A Windows console initially reports its host executable until the shell sets a real title.
-    fun windowTitle(value: String?): String? {
-        val title = value?.display(512)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return title.takeUnless {
-            (drive.containsMatchIn(it) || it.startsWith("\\\\")) &&
-                it.substringAfterLast('\\').substringAfterLast('/').equals("OpenConsole.exe", ignoreCase = true)
-        }
     }
 
     /** Only retain launch labels. Never cache command arguments or a stale window title from list. */
@@ -386,11 +580,22 @@ internal object ReConsoleJson {
         return RemoteSession(name ?: invalid(), state, title, pid, directory, profile)
     }
 
-    // Display metadata is never a command or a path to send back to the host.
-    private val controls = Regex("[\\p{Cc}\\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+}
 
-    private fun String.display(max: Int): String {
-        val end = if (length > max && this[max - 1].isHighSurrogate()) max - 1 else minOf(length, max)
-        return controls.replace(substring(0, end), " ")
+// Display metadata is never a command or a path to send back to the host.
+private val controls = Regex("[\\p{Cc}\\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+private val drive = Regex("^[a-zA-Z]:[/\\\\]")
+
+private fun String.display(max: Int): String {
+    val end = if (length > max && this[max - 1].isHighSurrogate()) max - 1 else minOf(length, max)
+    return controls.replace(substring(0, end), " ")
+}
+
+/** Sanitize a terminal title and suppress the initial Windows host executable path. */
+fun windowTitle(value: String?): String? {
+    val title = value?.display(512)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return title.takeUnless {
+        (drive.containsMatchIn(it) || it.startsWith("\\\\")) &&
+            it.substringAfterLast('\\').substringAfterLast('/').equals("OpenConsole.exe", ignoreCase = true)
     }
 }

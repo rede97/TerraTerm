@@ -121,12 +121,13 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                     if (tabs.current == null) dashboard()
                 }) { Icon(Glyph.Close, stringResource(R.string.detach_terminal), Modifier.size(21.dp)) }
             }
+            tab.negotiationFailure?.let { FailureText(it) }
             if (tab.clipboardBlocked) Hint(stringResource(R.string.clipboard_blocked))
             Column(Modifier.fillMaxWidth().weight(1f).background(colors.background)) {
                 AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f)
                     .padding(horizontal = 6.dp, vertical = 4.dp).clipToBounds(),
                     update = { surface ->
-                        surface.bind(tab.emulator, typeface, size, active, tab::measure,
+                        surface.bind(tab.emulator, tab.scrollback, typeface, size, active, tab::measure,
                             tab::send, keys::consume, keys::paste, if (local) ::showLocalEditor else null,
                             directInput = { tabs.current === tab && keys.active && !keys.local },
                             mouseReporting = settings.mouseReporting)
@@ -192,7 +193,10 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
             val title = connections.label(tab).heading ?: stringResource(R.string.terminal)
             Text(sessionLabelText("${tab.hostTitle} / $title"), style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(stringResource(state) + if (tab.live) " · ${tab.cols}×${tab.rows}" else "",
+            val history = if (tab.state == ShellState.Attached && !tab.scrollback.remote) {
+                " · " + stringResource(if (tab.scrollback.localLimit > 0) R.string.local_history else R.string.history_off)
+            } else ""
+            Text(stringResource(state) + if (tab.live) " · ${tab.cols}×${tab.rows}$history" else "",
                 style = MaterialTheme.typography.labelSmall, color = when {
                     tab.bell -> MaterialTheme.colorScheme.secondary
                     tab.live -> MaterialTheme.colorScheme.onSurfaceVariant

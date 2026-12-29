@@ -7,6 +7,7 @@
     <string name="rename_device">修改本机名称</string>
     <string name="device_key_replaced">密钥已更换。使用新密钥登录前，请在各台主机上授权新公钥。</string>
     <string name="platform">系统版本</string>
+    <string name="supported_protocol">支持的 ReConsole 协议</string>
     <string name="device_keys_title">本机 SSH 密钥</string>
     <string name="device_keys_fingerprint">公钥指纹 · ECDSA P-256</string>
     <string name="device_public_key">OpenSSH 公钥</string>

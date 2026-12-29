@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import io.github.rede97.reconsole.Feature
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
@@ -79,6 +80,13 @@ internal fun HostDetails(
                 Group {
                     Item(Glyph.Terminal, stringResource(R.string.service_value, host.service),
                         if (host.program == "reconsole") stringResource(R.string.automatic_path) else host.program)
+                    client?.server?.let { server ->
+                        Hint(stringResource(R.string.server_protocol, server.version, server.protocol.toString()))
+                        for (feature in Feature.entries) {
+                            if (server.missing(feature)) Hint(stringResource(feature.unavailable))
+                        }
+                    }
+                    client?.labelFailure?.let { FailureText(it) }
                     Divider()
                     ValueItem(Glyph.Shield, stringResource(R.string.host_security),
                         stringResource(if (host.pin == null) R.string.pin_pending else R.string.pin_trusted), openSecurity)
@@ -104,6 +112,11 @@ private fun DestructiveAction(label: Int, enabled: Boolean, onClick: () -> Unit)
 
 @Composable
 private fun InstallKey(client: Connection) {
+    if (client.server?.features?.contains(Feature.InstallKey) != true) {
+        Hint(stringResource(R.string.no_key_install))
+        Hint(stringResource(R.string.manual_key_install))
+        return
+    }
     var confirm by remember(client) { mutableStateOf(false) }
     val state = client.installation
     when (state) {

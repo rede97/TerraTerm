@@ -16,7 +16,7 @@
     <string name="no_held_sessions">No active sessions on this device</string>
     <string name="prepare">Prepare your computer</string>
     <string name="prepare_service">Install ReConsole</string>
-    <string name="prepare_service_body">Install a Windows or Linux build with direct SSH login. The v0.2.0 release still requires pairing and is not compatible.</string>
+    <string name="prepare_service_body">Install a Windows or Linux build that supports the ReConsole protocol %1$s handshake.</string>
     <string name="prepare_ssh">Check SSH sign-in</string>
     <string name="prepare_ssh_body">Sign in to the computer with the account that owns your sessions.</string>
     <string name="prepare_path">Check the ReConsole path</string>

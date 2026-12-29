@@ -3,6 +3,8 @@ package io.github.rede97.terraterm.remote
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.terraterm.Host
 import java.io.IOException
 import java.security.GeneralSecurityException

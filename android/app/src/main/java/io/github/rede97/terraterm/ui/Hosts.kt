@@ -27,12 +27,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.LoginKeys
-import io.github.rede97.terraterm.remote.RemoteError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch

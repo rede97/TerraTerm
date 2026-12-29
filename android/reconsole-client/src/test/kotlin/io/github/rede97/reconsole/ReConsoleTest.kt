@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.rede97.reconsole
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+internal fun serverHello(
+    major: Int = 2, minor: Int = 0, version: String = "0.2.0-beta.1+test", platform: String = "linux",
+    features: String = """["scrollback","install_key"]""",
+) = """{"ok":{"protocol":{"major":$major,"minor":$minor},"version":"$version","platform":"$platform","capabilities":$features}}"""
+
+internal fun ByteBuffer.readObject(): JsonObject {
+    val json = ByteArray(int).also { get(it) }.decodeToString(throwOnInvalidSequence = true)
+    return JsonParser.parseString(json).asJsonObject
+}
+
+internal fun ByteBuffer.expectHello(name: String, app: String = "terraterm", platform: String = "android") {
+    val expected = """{"op":"hello","client":{"name":"$name","app":"$app","platform":"$platform"},
+        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","install_key"]}"""
+    assertEquals(JsonParser.parseString(expected), readObject())
+}
+
+class ReConsoleTest {
+    private val service = ReConsole("Pixel_7-test", "terraterm", "android")
+    private val key = object : OpenSshPublicKey {
+        override val line = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPMXyepsq2qD5bp2oMA+67TEePINLHZkOCDUyJejd1gEybgMwbf/9b5gl79UUevKBTbPXMhvK4ZMbC6rAWDmeMA="
+        override val fingerprint = "SHA256:tEzrtIWKMgxtcDOelt/wlCptIVi/Hr9ry2ET7SVkMB8"
+    }
+    private val ack = """{"ok":true}"""
+    private val baseline = """{"event":"initial","sessions":[],"removed":[]}"""
+    private fun length(n: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(n).array()
+
+    private inner class Channel(
+        vararg frames: Any, tail: ByteArray = byteArrayOf(), hello: Any? = serverHello(),
+        override val transportConnected: Boolean = true,
+    ) : Bridge {
+        override val input = ByteArrayInputStream(ByteArrayOutputStream().apply {
+            fun frame(value: Any) {
+                val payload = if (value is String) value.encodeToByteArray() else value as ByteArray
+                write(length(payload.size))
+                write(payload)
+            }
+            if (hello != null) frame(hello)
+            for (value in frames) frame(value)
+            write(tail)
+        }.toByteArray())
+        override val output = ByteArrayOutputStream()
+        override fun close() = error("Only the caller owns the channel")
+
+        private fun sent() = ByteBuffer.wrap(output.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).apply {
+            expectHello("Pixel_7-test")
+        }
+
+        fun helloOnly() = assertFalse(sent().hasRemaining())
+
+        fun request(operation: String): JsonObject {
+            val data = sent()
+            val obj = data.readObject()
+            assertFalse(data.hasRemaining())
+            assertEquals(operation, obj["op"].asString)
+            assertFalse(obj.has("client"))
+            return obj
+        }
+    }
+
+    private fun fails(failure: Failure, action: () -> Unit) {
+        val error = assertThrows(RemoteError::class.java) { action() }
+        assertEquals(failure, error.failure)
+        assertNull(error.message)
+        assertNull(error.cause)
+    }
+
+    @Test fun independentClientsSendTheirOwnIdentityOnlyInHello() {
+        val channel = Channel("""{"ok":[]}""")
+        val client = ReConsole("lab", "monitor", "linux")
+        assertTrue(client.labels(channel).isEmpty())
+        val data = ByteBuffer.wrap(channel.output.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+        data.expectHello("lab", "monitor", "linux")
+        assertEquals(JsonParser.parseString("""{"op":"list"}"""), data.readObject())
+        assertFalse(data.hasRemaining())
+    }
+
+    @Test fun installingSendsOnlyThePublicKeyAndRequiresAMatchingReceipt() {
+        for (added in listOf(true, false)) {
+            val channel = Channel("""{"ok":{"added":$added,"fingerprint":"${key.fingerprint}"}}""")
+            assertEquals(added, service.installKey(channel, key))
+            val request = channel.request("ssh.install_key")
+            assertEquals(setOf("op", "public_key"), request.keySet())
+            assertEquals(key.line, request["public_key"].asString)
+        }
+        for (wrong in listOf("""{"added":true,"fingerprint":"another"}""", """{"added":true}""",
+            """{"fingerprint":"${key.fingerprint}"}""", """{"added":"true","fingerprint":"${key.fingerprint}"}""")) {
+            fails(Failure.Protocol) { service.installKey(Channel("""{"ok":$wrong}"""), key) }
+        }
+    }
+
+    @Test fun unsupportedBridgeOrRefusedRequestDoesNotRetryOrStartASecondHandshake() {
+        for (hello in listOf(null, """{"error":"missing field"}""", """{"error":"unknown operation"}""")) {
+            val old = Channel(hello = hello)
+            fails(Failure.Legacy) { watchWithoutUpdates(old) }
+            old.helloOnly()
+        }
+        val down = Channel(hello = """{"code":"manager_unavailable","error":"private detail"}""")
+        fails(Failure.ManagerUnavailable) { watchWithoutUpdates(down) }
+        down.helloOnly()
+        val disconnected = Channel(hello = null, transportConnected = false)
+        fails(Failure.Network) { watchWithoutUpdates(disconnected) }
+        disconnected.helloOnly()
+        val refused = Channel()
+        assertThrows(EOFException::class.java) { watchWithoutUpdates(refused) }
+        assertEquals(setOf("op"), refused.request("watch").keySet())
+        for (error in listOf("""{"error":"service refused"}""", """{"code":"refused","error":"private server text"}""")) {
+            val channel = Channel(error)
+            fails(Failure.Service) { watchWithoutUpdates(channel) }
+            assertEquals(setOf("op"), channel.request("watch").keySet())
+        }
+        for (invalid in listOf("", "a b", "a/host", "设备", "x".repeat(65))) {
+            assertThrows(IllegalArgumentException::class.java) { ReConsole(invalid, "terraterm", "android") }
+            assertThrows(IllegalArgumentException::class.java) { ReConsole("lab", invalid, "linux") }
+            assertThrows(IllegalArgumentException::class.java) { ReConsole("lab", "monitor", invalid) }
+        }
+    }
+
+    @Test fun incompatibleMajorsStopBeforeWatchListAndKeyInstallationInEitherEnvelope() {
+        for (major in listOf(1, 3, 65535)) {
+            val failure = Failure.Incompatible(ProtocolVersion(major, 8))
+            for (hello in listOf(
+                serverHello(major, 8),
+                """{"error":"private text","protocol":{"major":$major,"minor":8},"code":"protocol_mismatch"}""",
+            )) {
+                val watch = Channel(ack, baseline, hello = hello)
+                fails(failure) { watchWithoutUpdates(watch) }
+                watch.helloOnly()
+                val list = Channel("""{"ok":[]}""", hello = hello)
+                fails(failure) { service.labels(list) }
+                list.helloOnly()
+                val install = Channel(hello = hello)
+                fails(failure) { service.installKey(install, key) }
+                install.helloOnly()
+            }
+        }
+    }
+
+    @Test fun helloHasStrictTypesNamesAndBoundsAndCannotSmuggleAnOperationReply() {
+        val good = serverHello()
+        val tooMany = (0..64).joinToString(",", "[", "]") { "\"f$it\"" }
+        for (hello in listOf(
+            "", ack, good + ack, good.replace("\"major\":2", "\"major\":2,\"major\":2"),
+            good.replace("\"major\":2", "\"major\":\"2\""), good.replace("\"minor\":0", "\"minor\":0.0"),
+            good.replace("\"minor\":0", "\"minor\":1e0"), good.replace("\"protocol\"", "\"other\""),
+            good.replace("\"capabilities\"", "\"unknown\""), good.replace("\"version\"", "\"other\""),
+            good.replace("\"platform\"", "\"other\""), good.dropLast(1) + ""","error":"try me"}""",
+            serverHello(major = 0), serverHello(major = 65536), serverHello(minor = -1), serverHello(minor = 65536),
+            serverHello(version = ""), serverHello(version = "x".repeat(65)), serverHello(version = "fake\\u202e"),
+            serverHello(platform = "../linux"), serverHello(platform = ""), serverHello(features = """["x","x"]"""),
+            serverHello(features = """["scrollback","scrollback"]"""), serverHello(features = """["bad name"]"""),
+            serverHello(features = "[1]"), serverHello(features = "null"), serverHello(features = tooMany),
+            """{"error":"private","code":"protocol_mismatch","protocol":{"major":2,"minor":0}}""",
+            """{"error":"private","code":"protocol_mismatch"}""", good.padEnd(4097),
+            good.encodeToByteArray() + 0xff.toByte(),
+        )) {
+            val channel = Channel(ack, baseline, hello = hello)
+            fails(Failure.InvalidHello) { watchWithoutUpdates(channel) }
+            channel.helloOnly()
+        }
+        for (size in listOf(-1, 4097)) {
+            val channel = Channel(hello = null, tail = length(size))
+            fails(Failure.InvalidHello) { watchWithoutUpdates(channel) }
+            channel.helloOnly()
+        }
+    }
+
+    @Test fun watchNegotiatesPerChannelAndPublishesOnlyTheMutualFeaturesWithTheBaseline() {
+        val names = """["observe","Scrollback","install_key","future-1"]"""
+        for (platform in listOf("linux", "windows", "future_OS")) {
+            val hello = serverHello(minor = 65535, version = "dev-5.0+123", platform = platform, features = names)
+            val channel = Channel(ack, baseline, hello = hello.padEnd(4096))
+            var result: Negotiated? = null
+            assertThrows(EOFException::class.java) {
+                service.watch(channel, { _, _, server -> result = server }, {})
+            }
+            val server = requireNotNull(result)
+            assertEquals(ProtocolVersion(2, 0), server.protocol)
+            assertEquals(ProtocolVersion(2, 65535), server.remote)
+            assertEquals("dev-5.0+123", server.version)
+            val expected = if (platform == "windows") setOf(Feature.Observe, Feature.InstallKey) else setOf(Feature.InstallKey)
+            assertEquals(expected, server.features)
+            channel.request("watch")
+        }
+        val hello = serverHello(features = "[]")
+        val list = Channel("""{"ok":[]}""", hello = hello)
+        assertTrue(service.labels(list).isEmpty())
+        list.request("list")
+        val install = Channel(hello = hello)
+        fails(Failure.Missing(Feature.InstallKey)) { service.installKey(install, key) }
+        install.helloOnly()
+        val observe = Channel(hello = serverHello(features = names))
+        fails(Failure.Missing(Feature.Observe)) { service.request(observe, "observe") }
+        observe.helloOnly()
+    }
+
+    @Test fun limitationsReflectMissingPlatformFeaturesNotTheServerReleaseOrNewerMinor() {
+        fun peer(platform: String, features: String) = ReConsoleJson.hello(
+            serverHello(minor = 7, version = "4.8.2", platform = platform, features = features).encodeToByteArray()
+        )
+        val common = """["scrollback","install_key"]"""
+        val linux = peer("linux", common)
+        assertFalse(linux.limited)
+        assertFalse(linux.missing(Feature.Observe))
+        assertTrue(peer("linux", """["install_key"]""").limited)
+        assertTrue(peer("linux", """["scrollback"]""").limited)
+        val windows = peer("windows", common)
+        assertTrue(windows.limited)
+        assertTrue(windows.missing(Feature.Observe))
+        assertFalse(peer("windows", """["scrollback","observe","install_key"]""").limited)
+    }
+
+    @Test fun watchPublishesOnlySnapshotsAndReplacesWholeRows() {
+        val channel = Channel(ack, "",
+            """{"event":"initial","sessions":[{"name":"old","status":"unavailable"},
+                {"name":"job","status":"attached","host":{"title":"ab\u001bcd","pid":4294967295}}],"removed":[]}""",
+            "", """{"sessions":[{"name":"job","status":"detached","host":{"pid":7}}],"removed":["old"],"event":"change"}""",
+            """{"event":"change","sessions":[{"name":"job","status":"exited"}],"removed":[]}""",
+            baseline, """{"error":"service stopped"}""")
+        var pulses = 0
+        val snapshots = mutableListOf<List<RemoteSession>>()
+        fails(Failure.Service) { service.watch(channel, { rows, _, _ -> snapshots.add(rows) }, { pulses++ }) }
+        assertEquals(6, pulses)
+        assertEquals(listOf(
+            listOf(RemoteSession("job", "attached", "ab cd", 4294967295L), RemoteSession("old", "unavailable", null, null)),
+            listOf(RemoteSession("job", "detached", null, 7L)),
+            listOf(RemoteSession("job", "exited", null, null)),
+            emptyList(),
+        ), snapshots)
+        assertEquals(setOf("op"), channel.request("watch").keySet())
+    }
+
+    @Test fun onlyValidBaselinesIdentifyTheRemoteSystemEvenWithNoSessions() {
+        fun initial(os: String) = """{"platform":"$os","event":"initial","sessions":[],"removed":[]}"""
+        val channel = Channel(ack, initial("linux"),
+            """{"event":"change","platform":"windows","sessions":[{"name":"job","status":"exited"}],"removed":[]}""",
+            initial("windows"), baseline, initial("macos"), initial("other"),
+            """{"event":"initial","platform":null,"client":{"platform":"android"},"sessions":[],"removed":[]}""",
+            """{"event":"initial","platform":"windows","sessions":[]}""")
+        val systems = mutableListOf<HostPlatform?>()
+        fails(Failure.Protocol) { service.watch(channel, { _, platform, _ -> systems.add(platform) }, {}) }
+        assertEquals(listOf(HostPlatform.Linux, HostPlatform.Linux, HostPlatform.Windows, HostPlatform.Linux,
+            HostPlatform.MacOS, null, null), systems)
+    }
+
+    @Test fun aLegacyBannerCannotOverrideTheManagerOrMisidentifyAnUnknownDistribution() {
+        fun event(fields: String) = """{"event":"initial","sessions":[],"removed":[],$fields}"""
+        val state = ReConsoleJson.Watch(HostPlatform.Ubuntu)
+        state.apply(baseline.encodeToByteArray())
+        assertEquals(HostPlatform.Ubuntu, state.platform)
+        for ((fields, expected) in listOf(
+            """"platform":"windows"""" to HostPlatform.Windows,
+            """"distro":"arch","platform":"linux"""" to HostPlatform.Arch,
+            """"platform":"linux","distro":"opensuse-leap"""" to HostPlatform.OpenSUSE,
+            """"platform":"linux","distro":"unrecognized"""" to HostPlatform.Linux,
+            """"platform":"macos","distro":"ubuntu"""" to HostPlatform.MacOS,
+            """"platform":"other"""" to null,
+        )) {
+            state.apply(event(fields).encodeToByteArray())
+            assertEquals(expected, state.platform)
+        }
+    }
+
+    @Test fun labelsFollowTheLiveProcessNotItsIdentifierOrArguments() {
+        val channel = Channel("""{"ok":[
+            {"name":"run-abc","command":["/usr/bin/bash","--secret"],"cwd":"/start","host":{"pid":17,"profile":"Work","title":"stale"}},
+            {"name":"job","command":["C:\\Tools\\pwsh.exe","token"],"cwd":"D:\\a\u001bpath","host":{"pid":21}},
+            {"name":"gone","status":"exited","command":["/bin/sh"]}]}""")
+        val labels = service.labels(channel)
+        assertEquals(setOf("op"), channel.request("list").keySet())
+        assertEquals(2, labels.size)
+        val state = ReConsoleJson.Watch()
+        fun update(event: String, pid: Int, extra: String = ""): SessionLabel {
+            val frame = """{"event":"$event","removed":[],"sessions":[
+                {"name":"run-abc","status":"attached","host":{"pid":$pid$extra}}]}"""
+            return state.apply(frame.encodeToByteArray()).single().label(labels)
+        }
+        val live = update("initial", 17, ""","title":"editor","cwd":"/project"""")
+        assertEquals(SessionLabel("editor", "Work", "/project"), live)
+        assertEquals("Work", live.subtitleProfile)
+        val cleared = update("change", 17)
+        assertEquals("Work", cleared.heading)
+        assertNull(cleared.subtitleProfile)
+        assertEquals("/start", cleared.directory)
+        assertTrue(cleared.launchDirectory)
+        assertEquals(SessionLabel(), update("change", 18))
+        val windows = RemoteSession("job", "attached", null, 21).label(labels)
+        assertEquals(SessionLabel(profile = "pwsh.exe", directory = "D:\\a path", launchDirectory = true), windows)
+        assertNull(windowTitle("""C:\Tools\OpenConsole.exe"""))
+        assertEquals("OpenConsole.exe", windowTitle("OpenConsole.exe"))
+    }
+
+    private fun watchWithoutUpdates(channel: Channel) = service.watch(channel,
+        { _, _, _ -> error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
+
+    @Test fun watchRejectsIncompleteOrAmbiguousFramesWithoutPublishing() {
+        for (bad in listOf("""{"ok":"true"}""", """{"ok":false}""", """{"ok":true,"ok":true}""",
+            "{ok:true}", "$ack{}", """{"ok":true,"error":null}""")) {
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(bad, baseline)) }
+        }
+        val live = """{"name":"a","status":"attached","host":{"pid":1}}"""
+        val initial = baseline.replace("\"sessions\":[]", "\"sessions\":[$live]")
+        for (bad in listOf(
+            baseline.replace("initial", "change"), baseline.replace("removed", "missing"),
+            baseline.replace("[]", "null"), initial.replace("attached", "other"),
+            initial.replace("\"a\"", "\"a/1\""), initial.replace(live, "$live,$live"),
+            initial.replace("pid", "shell_pid"), initial.replace(":1", ":0"), initial.replace(":1", ":4294967296"),
+            initial.replace(":1", ":1.0"), initial.replace(":1", ":\"1\""), "$initial trailing",
+        )) {
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, bad)) }
+        }
+        fails(Failure.Service) { watchWithoutUpdates(Channel(ack, """{"error":"private\u001btext"}""")) }
+    }
+
+    @Test fun rejectedDeltaDoesNotPublishPartialChangesOrExtendTheIdleDeadline() {
+        val initial = """{"event":"initial","sessions":[{"name":"old","status":"exited"}],"removed":[]}"""
+        val delta = """{"event":"change","removed":["old"],"sessions":[
+            {"name":"new","status":"exited"},{"name":"bad","status":"attached","host":{"pid":-1}}]}"""
+        var pulses = 0
+        val snapshots = mutableListOf<List<RemoteSession>>()
+        fails(Failure.Protocol) {
+            service.watch(Channel(ack, initial, delta), { rows, _, _ -> snapshots.add(rows) }, { pulses++ })
+        }
+        assertEquals(listOf(listOf(RemoteSession("old", "exited", null, null))), snapshots)
+        assertEquals(1, pulses)
+    }
+
+    @Test fun framesAreBoundedAndTruncationCannotPublishABaseline() {
+        for (size in listOf(-1, 16 * 1024 * 1024 + 1)) {
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, tail = length(size))) }
+        }
+        val truncated = length(baseline.length + 1) + baseline.encodeToByteArray()
+        assertThrows(EOFException::class.java) { watchWithoutUpdates(Channel(ack, tail = truncated)) }
+        val deep = "[".repeat(64) + "]".repeat(64)
+        val huge = "x".repeat(256 * 1024 + 1)
+        for (value in listOf(deep, "\"$huge\"")) {
+            val bad = baseline.dropLast(1) + ""","extra":$value}"""
+            fails(Failure.Protocol) { watchWithoutUpdates(Channel(ack, bad)) }
+        }
+        val malformed = """{"ok":true,"extra":"""".encodeToByteArray() + 0xff.toByte() + "\"}".encodeToByteArray()
+        fails(Failure.Protocol) { watchWithoutUpdates(Channel(malformed)) }
+    }
+}

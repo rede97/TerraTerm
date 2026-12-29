@@ -40,10 +40,11 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.rede97.reconsole.ProtocolVersion
+import io.github.rede97.reconsole.validIdentifier
 import io.github.rede97.terraterm.LocalSettings
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connections
-import io.github.rede97.terraterm.validDeviceName
 import kotlinx.coroutines.delay
 
 @Composable
@@ -88,6 +89,8 @@ internal fun DeviceIdentity(connections: Connections) {
             Item(Glyph.Phone, stringResource(R.string.device_name), settings.deviceName, { rename = true })
             Divider()
             ValueItem(Glyph.Info, stringResource(R.string.platform), "Android ${Build.VERSION.RELEASE}")
+            Divider()
+            ValueItem(Glyph.Link, stringResource(R.string.supported_protocol), ProtocolVersion.CURRENT.toString())
         }
         LabeledGroup(stringResource(R.string.device_keys_title)) {
             when {
@@ -137,7 +140,7 @@ internal fun DeviceIdentity(connections: Connections) {
 @Composable
 private fun RenameDevice(settings: LocalSettings, dismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(settings.deviceName) }
-    val valid = validDeviceName(name)
+    val valid = validIdentifier(name)
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.rename_device)) },

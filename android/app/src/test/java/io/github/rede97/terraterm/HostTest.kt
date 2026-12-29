@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm
 
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.validIdentifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -47,6 +49,7 @@ class HostTest {
         assertEquals("server", renamed.pin)
         assertNull(renamed.keyFingerprint)
     }
+
     @Test fun retiredFileLoginsPromptWithoutOfferingAnyKeystoreIdentity() {
         for (installed in listOf(false, true)) {
             val explicitFile = Authentication.restore("PrivateKey", "Password", installed)
@@ -88,10 +91,10 @@ class HostTest {
 
     @Test fun defaultNamePreservesTheInstallationSuffixOnLongOrNonAsciiModels() {
         val name = defaultDeviceName("Model ".repeat(30), "a91cf2")
-        assertTrue(validDeviceName(name))
+        assertTrue(validIdentifier(name))
         assertTrue(name.endsWith("-a91cf2-terraterm"))
         assertEquals("android-phone-a91cf2-terraterm", defaultDeviceName("手机", "a91cf2"))
-        assertFalse(validDeviceName("my phone"))
-        assertFalse(validDeviceName("-".repeat(65)))
+        assertFalse(validIdentifier("my phone"))
+        assertFalse(validIdentifier("-".repeat(65)))
     }
 }

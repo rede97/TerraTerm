@@ -61,7 +61,10 @@ internal class TerminalKeyboard(
         when {
             local -> draft = draft.insertAtSelection(text)
             text.needsPasteReview() -> pendingPaste = text
-            else -> tab.emulator.paste(text)
+            else -> {
+                view.bottom()
+                tab.emulator.paste(text)
+            }
         }
     }
 

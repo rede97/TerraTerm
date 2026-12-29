@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.core.os.LocaleListCompat
+import io.github.rede97.reconsole.CLIENT_VERSION
 import io.github.rede97.terraterm.Appearance
 import io.github.rede97.terraterm.BuildConfig
 import io.github.rede97.terraterm.Host
@@ -155,6 +156,8 @@ private fun About(open: (Section) -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            Divider()
+            ValueItem(Glyph.Terminal, "ReConsole Client", CLIENT_VERSION)
             Divider()
             Item(Glyph.Link, "GitHub", "rede97/TerraTerm", onClick = {
                 val url = "https://github.com/rede97/TerraTerm"

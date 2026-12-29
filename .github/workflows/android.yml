@@ -45,7 +45,7 @@ jobs:
       - name: Test, lint and build the release with JDK 17
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          bash gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+          bash gradlew --no-daemon --console=plain :reconsole-client:build :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
       - name: Check the APK and gate releases on a new version and higher versionCode
         id: version
         env:
@@ -168,5 +168,5 @@ jobs:
           if [[ "$TAG" == *-beta.* ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --latest=false "${flags[@]}" --title "TerraTerm for Android ${TAG#android-}" \
-            --notes "Android 10+ · Verify **terraterm-android.apk** against the attached SHA-256 file. Requires ReConsole with direct SSH login, not the legacy pairing protocol. [安装与连接说明](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/ANDROID_CN.md)" \
+            --notes "Android 10+ · Verify **terraterm-android.apk** against the attached SHA-256 file. Requires a ReConsole bridge and manager with the v2 SSH handshake. [安装与连接说明](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/ANDROID_CN.md)" \
             terraterm-android.apk terraterm-android.apk.sha256

@@ -25,10 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.rede97.reconsole.ProfileKind
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
-import io.github.rede97.terraterm.remote.ProfileKind
-import io.github.rede97.terraterm.remote.ReConsoleJson
 import io.github.rede97.terraterm.remote.Stage
 
 @Composable
@@ -63,7 +62,7 @@ internal fun NewSession(client: Connection, showTerminal: () -> Unit) {
                 else -> {
                     var cwd by rememberSaveable(catalog.home) { mutableStateOf(catalog.home) }
                     val directory = cwd.ifEmpty { catalog.home }
-                    val valid = ReConsoleJson.validPath(directory) && directory.startsWith('/') == catalog.home.startsWith('/')
+                    val valid = catalog.validDirectory(directory)
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Field(Glyph.Folder, R.string.remote_directory, cwd, { cwd = it },
                             error = if (valid) null else R.string.absolute_directory, keyboard = KeyboardType.Text, last = true)

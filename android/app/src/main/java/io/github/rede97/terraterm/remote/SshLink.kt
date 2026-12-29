@@ -8,10 +8,13 @@ import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.JSchSessionDisconnectException
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
+import io.github.rede97.reconsole.Bridge
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.RemoteError
+import io.github.rede97.reconsole.validIdentifier
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
-import io.github.rede97.terraterm.HostPlatform
-import io.github.rede97.terraterm.validDeviceName
 import io.github.rede97.terraterm.validProgram
 import java.io.Closeable
 import java.io.IOException
@@ -22,8 +25,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val CONNECT_MS = 10_000
 
-// Legacy managers don't identify their OS. Use only explicit SSH product/vendor
-// markers, never the host alias, username, home path or a generic OpenSSH version.
+internal class Untrusted(val fingerprint: String) : IOException()
+
+// Fill missing distribution details from explicit SSH product/vendor markers,
+// never the host alias, username, home path or a generic OpenSSH version.
 internal fun sshPlatformHint(version: String): HostPlatform? {
     if (!version.startsWith("SSH-2.0-")) return null
     if (version.startsWith("SSH-2.0-OpenSSH_for_Windows_")) return HostPlatform.Windows
@@ -37,7 +42,7 @@ internal fun sshPlatformHint(version: String): HostPlatform? {
 }
 
 internal fun sshBridgeCommand(program: String, service: String): String {
-    if (!validProgram(program) || !validDeviceName(service) || service.startsWith('-')) {
+    if (!validProgram(program) || !validIdentifier(service) || service.startsWith('-')) {
         throw RemoteError(Failure.Bridge)
     }
     val executable = if (program.startsWith('/')) program else program.replace('/', '\\')
@@ -139,7 +144,7 @@ internal class SshLink(private val host: Host) : Closeable {
             channel.setXForwarding(false)
             channel.setCommand(command)
             // Register stdout before the server can write. Leave the separate stderr sink unset.
-            val bridge = ExecBridge(channel)
+            val bridge = ExecBridge(channel, session)
             channel.connect(CONNECT_MS)
             if (!session.isConnected) throw RemoteError(Failure.Network)
             opened = true
@@ -181,7 +186,8 @@ private fun JSchException.asRemoteError(otherwise: Failure): RemoteError {
     })
 }
 
-private class ExecBridge(private val channel: ChannelExec) : Bridge {
+private class ExecBridge(private val channel: ChannelExec, private val session: Session) : Bridge {
+    override val transportConnected get() = session.isConnected
     override val input = channel.inputStream
     override val output = channel.outputStream
 

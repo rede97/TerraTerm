@@ -44,10 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.SessionLabel
 import io.github.rede97.terraterm.Host
-import io.github.rede97.terraterm.HostPlatform
 import io.github.rede97.terraterm.R
-import io.github.rede97.terraterm.remote.SessionLabel
 
 internal val GroupShape = RoundedCornerShape(16.dp)
 internal val ControlShape = RoundedCornerShape(10.dp)
@@ -108,6 +108,7 @@ internal fun ValueItem(icon: ImageVector, title: String, value: String, onClick:
         }
     }
 }
+
 @Composable
 internal fun Divider(start: Dp = 60.dp) {
     HorizontalDivider(Modifier.padding(start = start, end = 16.dp), thickness = 0.5.dp)
@@ -127,7 +128,7 @@ internal fun sessionLabelText(text: String): AnnotatedString = remember(text) {
 }
 
 @Composable
-private fun PlatformIcon(platform: HostPlatform?) {
+internal fun PlatformIcon(platform: HostPlatform?) {
     // Distribution marks already shipped in the terminal's Nerd Font subset.
     val mark = when (platform) {
         HostPlatform.Ubuntu -> "\uef72"
@@ -168,12 +169,10 @@ private fun PlatformIcon(platform: HostPlatform?) {
 internal fun HostItem(
     host: Host,
     title: String = host.title,
-    subtitle: String = "${host.destination}\n${host.service}",
+    subtitle: String,
     onClick: (() -> Unit)? = null,
-    onDetails: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
 ) {
-    ItemRow({ PlatformIcon(host.platform) }, onClick, trailing, onDetails) { ItemText(title, subtitle) }
+    ItemRow({ PlatformIcon(host.platform) }, onClick, trailing = null) { ItemText(title, subtitle) }
 }
 
 @Composable
@@ -212,10 +211,11 @@ internal fun SessionText(label: SessionLabel, host: String? = null) {
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Icon(Glyph.Folder, null, Modifier.size(13.dp), muted)
+        val path = label.directory
         val directory = when {
-            label.directory == null -> stringResource(R.string.directory_unknown)
-            label.launchDirectory -> stringResource(R.string.launch_directory, label.directory)
-            else -> label.directory
+            path == null -> stringResource(R.string.directory_unknown)
+            label.launchDirectory -> stringResource(R.string.launch_directory, path)
+            else -> path
         }
         Text(sessionLabelText(directory), color = muted, style = MaterialTheme.typography.bodySmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis)

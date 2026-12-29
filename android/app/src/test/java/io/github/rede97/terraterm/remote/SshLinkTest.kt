@@ -3,7 +3,9 @@ package io.github.rede97.terraterm.remote
 
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
-import io.github.rede97.terraterm.HostPlatform
+import io.github.rede97.reconsole.Failure
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.RemoteError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm
 
+import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.validIdentifier
 import java.net.URI
 import java.net.URISyntaxException
 
-private val identifier = Regex("[A-Za-z0-9_-]{1,64}")
 private val dnsLabel = Regex("[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?")
-
-internal fun validDeviceName(value: String) = identifier.matches(value)
 
 internal fun defaultDeviceName(model: String, suffix: String): String {
     val readable = model.replace(Regex("[^A-Za-z0-9_-]+"), "-").trim('-').ifEmpty { "phone" }
@@ -59,25 +58,6 @@ internal enum class Authentication {
     }
 }
 
-internal enum class HostPlatform(val label: String, val distro: String? = null) {
-    Linux("Linux"), Windows("Windows"), MacOS("macOS"),
-    Ubuntu("Ubuntu", "ubuntu"), Debian("Debian", "debian"), Fedora("Fedora", "fedora"),
-    Arch("Arch Linux", "arch"), RedHat("Red Hat Enterprise Linux", "rhel"), CentOS("CentOS", "centos"),
-    Rocky("Rocky Linux", "rocky"), AlmaLinux("AlmaLinux", "almalinux"), Alpine("Alpine Linux", "alpine"),
-    OpenSUSE("openSUSE", "opensuse"), Mint("Linux Mint", "linuxmint"), Manjaro("Manjaro", "manjaro"),
-    Kali("Kali Linux", "kali"), Gentoo("Gentoo", "gentoo"), NixOS("NixOS", "nixos"),
-    RaspberryPi("Raspberry Pi OS", "raspbian"), Artix("Artix Linux", "artix");
-
-    companion object {
-        fun parse(value: String) = entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
-
-        fun linux(id: String): HostPlatform = when (id) {
-            "opensuse-tumbleweed", "opensuse-leap", "opensuse-slowroll" -> OpenSUSE
-            else -> entries.firstOrNull { it.distro == id } ?: Linux
-        }
-    }
-}
-
 /** The pin identifies the server. The optional key fingerprint identifies this phone's SSH key. */
 internal data class Host(
     val id: String,
@@ -119,7 +99,7 @@ internal data class Host(
         !validAddress(address) -> Problem.Address
         port !in 1..65535 -> Problem.Port
         user.isEmpty() || user.any { it.isWhitespace() || it.isISOControl() || it in "@:" } -> Problem.User
-        !identifier.matches(service) || service.startsWith('-') -> Problem.Service
+        !validIdentifier(service) || service.startsWith('-') -> Problem.Service
         !validProgram(program) -> Problem.Program
         others.any { it.id != id && sameService(it) } -> Problem.Duplicate
         else -> null

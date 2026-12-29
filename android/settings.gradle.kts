@@ -29,4 +29,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TerraTerm"
-include(":app")
+include(":app", ":reconsole-client")

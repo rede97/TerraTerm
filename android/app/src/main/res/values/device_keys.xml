@@ -7,6 +7,7 @@
     <string name="rename_device">Rename device</string>
     <string name="device_key_replaced">Key replaced. Authorize the new public key on each host before signing in with it.</string>
     <string name="platform">Platform</string>
+    <string name="supported_protocol">Supported ReConsole protocol</string>
     <string name="device_keys_title">Device SSH key</string>
     <string name="device_keys_fingerprint">Public key fingerprint · ECDSA P-256</string>
     <string name="device_public_key">OpenSSH public key</string>
