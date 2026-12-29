@@ -1,0 +1,30 @@
+<resources>
+    <string name="session_details">会话详情</string>
+    <string name="session_details_for">查看会话详情：%1$s</string>
+    <string name="session_actions">会话操作</string>
+    <string name="session_open">打开</string>
+    <string name="session_detach">分离</string>
+    <string name="session_terminate">终止</string>
+    <string name="session_done">完成</string>
+    <string name="session_info">会话信息</string>
+    <string name="session_profile">启动配置</string>
+    <string name="session_command">启动命令</string>
+    <string name="session_host_pid">宿主 PID</string>
+    <string name="session_grid">终端尺寸（列 × 行）</string>
+    <string name="session_uptime">运行时长</string>
+    <string name="session_controller">当前控制客户端</string>
+    <string name="session_no_client">暂无客户端接入</string>
+    <string name="session_not_reported">主机未报告</string>
+    <string name="session_viewing">只读旁观</string>
+    <string name="session_supported">支持</string>
+    <string name="session_unsupported">不支持</string>
+    <string name="session_observers">旁观人数：%1$d</string>
+    <string name="session_history_rows">行数（已用 / 上限）</string>
+    <string name="session_history_bytes">存储（已用 / 上限）</string>
+    <string name="session_replaced">会话已结束或已被替换。请返回列表选择正在运行的会话。</string>
+    <string name="session_stop_title">终止会话？</string>
+    <string name="session_stop_warning">此操作会结束远端进程，未保存的工作将丢失。只想保留进程并退出时，请使用分离。</string>
+    <string name="session_stop_occupied">此会话正在使用中。终止将结束远端进程，所有客户端都会断开，未保存的工作将丢失。</string>
+    <string name="session_stop_changed">会话或占用状态已变更，未发送终止请求。请核对当前会话后重新操作。</string>
+    <string name="session_stop_failed">未能确认会话已结束。请求没有自动重试，请检查会话列表。</string>
+</resources>

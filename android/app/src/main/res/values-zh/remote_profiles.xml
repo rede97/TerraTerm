@@ -1,10 +1,11 @@
 <resources>
-    <string name="profile_launch_help">点按启动配置可新建会话。点按「+」可将主机上的 Shell 另存为共享配置。</string>
     <string name="profile_shared">保存在主机上 · 多设备共享</string>
     <string name="profile_add">添加启动配置</string>
     <string name="profile_edit">编辑启动配置</string>
     <string name="profile_edit_named">编辑“%1$s”</string>
-    <string name="profile_copy_named">将“%1$s”另存为启动配置</string>
+    <string name="profile_copy_named">复制“%1$s”</string>
+    <string name="profile_duplicate_name">%1$s 副本</string>
+    <string name="profile_remove_named">移除“%1$s”</string>
     <string name="profile_remove">移除启动配置</string>
     <string name="profile_remove_confirm">从 %2$s 移除“%1$s”？使用此账户和服务实例的所有设备都会受到影响。正在运行的会话和启动历史将保留。</string>
     <string name="profile_name">配置名称</string>

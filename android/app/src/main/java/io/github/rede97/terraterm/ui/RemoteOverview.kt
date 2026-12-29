@@ -49,6 +49,7 @@ import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Installation
+import io.github.rede97.terraterm.remote.SessionSelection
 import io.github.rede97.terraterm.remote.Stage
 import java.text.DateFormat
 import java.util.Date
@@ -56,7 +57,7 @@ import java.util.Date
 @Composable
 internal fun RemoteOverview(
     host: Host, client: Connection?, back: () -> Unit, navigate: (HostPage) -> Unit,
-    disconnect: () -> Unit, remove: () -> Unit, showTerminal: () -> Unit,
+    disconnect: () -> Unit, remove: () -> Unit, inspect: (SessionSelection) -> Unit, showTerminal: () -> Unit,
 ) {
     val online = client?.takeIf { it.stage == Stage.Online }
     val sending = online?.installation == Installation.Sending
@@ -69,6 +70,7 @@ internal fun RemoteOverview(
     val sessions = if (history) emptyList() else online?.sessions.orEmpty()
     val live = remember(sessions) { liveTimeline(sessions) }
     val clock = rememberSessionClock(live.firstOrNull()?.startedAtMs != null)
+    val timeWidth = timelineTimeWidth(live, clock)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
         item {
             IconButton(onClick = back) { Icon(Glyph.Back, stringResource(R.string.back), Modifier.size(21.dp)) }
@@ -89,7 +91,12 @@ internal fun RemoteOverview(
                     online != null -> R.string.disconnect
                     else -> R.string.connect
                 }
-                ActionTile(if (login == null) Glyph.Power else Glyph.Close, action, !sending, progress = busy) {
+                val linkIcon = when {
+                    login != null -> Glyph.Close
+                    online != null -> Glyph.Unlink
+                    else -> Glyph.Link
+                }
+                ActionTile(linkIcon, action, !sending, progress = busy) {
                     when {
                         login != null -> disconnect()
                         online == null -> navigate(HostPage.Overview)
@@ -131,7 +138,7 @@ internal fun RemoteOverview(
             else -> {
                 if (live.isEmpty()) item { Hint(stringResource(R.string.empty_sessions)) }
                 itemsIndexed(live, key = { _, row -> row.name }) { index, row ->
-                    SessionTimelineRow(online, row, clock, index == 0, index == live.lastIndex, showTerminal)
+                    SessionTimelineRow(online, row, clock, timeWidth, index == 0, index == live.lastIndex, inspect, showTerminal)
                 }
             }
         }
@@ -165,7 +172,7 @@ internal fun RemoteOverview(
 }
 
 @Composable
-private fun RowScope.ActionTile(
+internal fun RowScope.ActionTile(
     icon: ImageVector, label: Int, enabled: Boolean = true, danger: Boolean = false,
     progress: Int? = null, onClick: () -> Unit,
 ) {

@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,10 +57,11 @@ import io.github.rede97.terraterm.remote.Connection
 private class ProfileManager : ViewModel() {
     var client: Connection? = null
     var draft by mutableStateOf<ProfileDraft?>(null)
+    var removing by mutableStateOf<ShellProfile?>(null)
 }
 
 @Composable
-internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (ShellProfile) -> Unit) {
+internal fun RemoteProfiles(client: Connection, back: () -> Unit) {
     val activity = LocalView.current.context as ComponentActivity
     val manager = remember(activity) {
         val factory = viewModelFactory { initializer { ProfileManager() } }
@@ -71,12 +71,14 @@ internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (Shell
         if (manager.client !== client) {
             manager.client = client
             manager.draft = null
+            manager.removing = null
             client.loadCatalog()
         }
         onDispose {
             if (!activity.isChangingConfigurations) {
                 manager.client = null
                 manager.draft = null
+                manager.removing = null
             }
         }
     }
@@ -88,16 +90,17 @@ internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (Shell
         }
         return
     }
-    fun edit(source: ShellProfile?) {
+    fun edit(source: ShellProfile?, original: ShellProfile? = null) {
         client.clearProfileFailure()
-        manager.draft = ProfileDraft(source)
+        manager.draft = ProfileDraft(source, original)
     }
+    val saving = client.savingProfile
     val catalog = client.catalog
     val failure = client.catalogFailure
     val groups = remember(catalog) { catalog?.profiles?.groupBy { it.kind } }
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(R.string.remote_profiles), back) {
-            IconButton(onClick = client::loadCatalog, enabled = catalog != null || failure != null) {
+            IconButton(onClick = client::loadCatalog, enabled = !saving && (catalog != null || failure != null)) {
                 Icon(Glyph.Refresh, stringResource(R.string.refresh), Modifier.size(20.dp))
             }
         }
@@ -108,7 +111,6 @@ internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (Shell
                 groups == null -> item { StatusProgress() }
                 groups.isEmpty() -> item { Hint(stringResource(R.string.no_profiles)) }
                 else -> {
-                    item { Hint(stringResource(R.string.profile_launch_help)) }
                     for (kind in listOf(ProfileKind.Saved, ProfileKind.Login, ProfileKind.Discovered)) {
                         val profiles = groups[kind] ?: continue
                         val label = when (kind) {
@@ -119,12 +121,30 @@ internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (Shell
                         item { Box(Modifier.padding(top = 8.dp)) { Hint(stringResource(label)) } }
                         items(profiles) { profile ->
                             Group {
-                                Item(Glyph.Terminal, profile.name, profile.command.first(), { launch(profile) }) {
+                                Item(Glyph.Terminal, profile.name, profile.command.first()) {
                                     val saved = kind == ProfileKind.Saved
-                                    val action = if (saved) R.string.profile_edit_named else R.string.profile_copy_named
-                                    IconButton(onClick = { edit(profile) }) {
-                                        Icon(if (saved) Glyph.Edit else Glyph.Add, stringResource(action, profile.name),
-                                            Modifier.size(19.dp))
+                                    val context = androidx.compose.ui.platform.LocalContext.current
+                                    Row {
+                                        IconButton(enabled = !saving, modifier = Modifier.size(40.dp), onClick = {
+                                            val name = if (saved) context.getString(R.string.profile_duplicate_name, profile.name)
+                                                else profile.name
+                                            edit(profile.copy(name = name))
+                                        }) {
+                                            Icon(Glyph.Copy, stringResource(R.string.profile_copy_named, profile.name), Modifier.size(18.dp))
+                                        }
+                                        if (saved) {
+                                            IconButton(enabled = !saving, modifier = Modifier.size(40.dp),
+                                                onClick = { edit(profile, profile) }) {
+                                                Icon(Glyph.Edit, stringResource(R.string.profile_edit_named, profile.name), Modifier.size(18.dp))
+                                            }
+                                            IconButton(enabled = !saving, modifier = Modifier.size(40.dp), onClick = {
+                                                client.clearProfileFailure()
+                                                manager.removing = profile
+                                            }) {
+                                                Icon(Glyph.Trash, stringResource(R.string.profile_remove_named, profile.name),
+                                                    Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -137,15 +157,18 @@ internal fun RemoteProfiles(client: Connection, back: () -> Unit, launch: (Shell
             PrimaryAction(stringResource(R.string.profile_add)) { edit(null) }
         }
     }
+    manager.removing?.let { original ->
+        RemoveProfile(client, original) {
+            if (manager.removing === original) manager.removing = null
+        }
+    }
 }
 
 private class Argument(val id: Int, text: String) {
     var value by mutableStateOf(text)
 }
 
-private class ProfileDraft(source: ShellProfile?) {
-    // Login and detected shells seed a new profile; only saved templates can be replaced or removed.
-    val original = source?.takeIf { it.kind == ProfileKind.Saved }
+private class ProfileDraft(source: ShellProfile?, val original: ShellProfile?) {
     var name by mutableStateOf(source?.name.orEmpty())
     var program by mutableStateOf(source?.command?.first().orEmpty())
     private var nextId = 0
@@ -182,7 +205,6 @@ private fun ProfileEditor(client: Connection, draft: ProfileDraft, close: () -> 
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
     var pending by remember { mutableStateOf<Argument?>(null) }
-    var removing by rememberSaveable { mutableStateOf(false) }
     fun changed() {
         draft.problem = null
         client.clearProfileFailure()
@@ -196,12 +218,7 @@ private fun ProfileEditor(client: Connection, draft: ProfileDraft, close: () -> 
     BackHandler(onBack = ::back)
     Column(Modifier.fillMaxSize()) {
         Header(stringResource(if (original == null) R.string.profile_add else R.string.profile_edit),
-            if (saving) null else ::back) {
-            if (original != null) IconButton(enabled = !saving, onClick = { removing = true }) {
-                Icon(Glyph.Trash, stringResource(R.string.profile_remove), Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.error)
-            }
-        }
+            if (saving) null else ::back)
         LazyColumn(Modifier.weight(1f), state = list, contentPadding = PagePadding,
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
@@ -272,21 +289,30 @@ private fun ProfileEditor(client: Connection, draft: ProfileDraft, close: () -> 
             }
         }
     }
-    if (original != null && removing) AlertDialog(
-        onDismissRequest = { removing = false },
+}
+
+@Composable
+private fun RemoveProfile(client: Connection, original: ShellProfile, dismiss: () -> Unit) {
+    val saving = client.savingProfile
+    val failure = client.profileFailure
+    AlertDialog(
+        onDismissRequest = { if (!saving) dismiss() },
         title = { Text(stringResource(R.string.profile_remove)) },
         text = {
-            val address = client.host.destination
-            Text(addressMessage(stringResource(R.string.profile_remove_confirm, original.name, address), address))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val address = client.host.destination
+                Text(addressMessage(stringResource(R.string.profile_remove_confirm, original.name, address), address))
+                if (saving) StatusProgress()
+                if (failure == Failure.Service) Text(stringResource(R.string.profile_rejected), color = MaterialTheme.colorScheme.error)
+                else if (failure != null) FailureText(failure)
+            }
         },
         dismissButton = {
-            TextButton(onClick = { removing = false }) { Text(stringResource(R.string.cancel)) }
+            TextButton(enabled = !saving, onClick = dismiss) { Text(stringResource(R.string.cancel)) }
         },
         confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                removing = false
-                changed()
-                client.changeProfile(original, null, close)
+            TextButton(enabled = !saving && failure == null, onClick = {
+                client.changeProfile(original, null, dismiss)
             }) { Text(stringResource(R.string.remove), color = MaterialTheme.colorScheme.error) }
         },
     )

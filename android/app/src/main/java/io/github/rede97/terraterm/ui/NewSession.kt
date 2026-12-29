@@ -21,14 +21,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.rede97.reconsole.ProfileKind
-import io.github.rede97.reconsole.ShellProfile
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 
 @Composable
-internal fun NewSession(
-    client: Connection, selected: ShellProfile?, dismiss: () -> Unit, showTerminal: () -> Unit,
-) {
+internal fun NewSession(client: Connection, dismiss: () -> Unit, showTerminal: () -> Unit) {
     val catalog = client.catalog
     val error = client.catalogFailure
     AlertDialog(
@@ -53,7 +50,7 @@ internal fun NewSession(
                         Field(Glyph.Folder, R.string.remote_directory, cwd, { cwd = it },
                             error = if (valid) null else R.string.absolute_directory, keyboard = KeyboardType.Text, last = true)
                         LazyColumn(Modifier.heightIn(max = 384.dp)) {
-                            items(if (selected == null) catalog.profiles else listOf(selected)) { profile ->
+                            items(catalog.profiles) { profile ->
                                 val kind = when (profile.kind) {
                                     ProfileKind.Login -> R.string.login_shell
                                     ProfileKind.Saved -> R.string.saved_profile

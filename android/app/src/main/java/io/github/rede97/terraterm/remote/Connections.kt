@@ -18,11 +18,14 @@ import io.github.rede97.reconsole.ReConsole
 import io.github.rede97.reconsole.RecentLaunch
 import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.reconsole.RemoteSession
+import io.github.rede97.reconsole.SessionDetail
 import io.github.rede97.reconsole.SessionLabel
 import io.github.rede97.reconsole.SessionRef
 import io.github.rede97.reconsole.ShellCatalog
 import io.github.rede97.reconsole.ShellProfile
 import io.github.rede97.reconsole.catalog
+import io.github.rede97.reconsole.info
+import io.github.rede97.reconsole.killFor
 import io.github.rede97.reconsole.launch
 import io.github.rede97.reconsole.recent
 import io.github.rede97.reconsole.removeProfile
@@ -32,13 +35,17 @@ import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.LocalSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
@@ -158,7 +165,8 @@ internal class Connection(
         private set
     var recentFailure by mutableStateOf<Failure?>(null)
         private set
-    internal val service = ReConsole(settings.deviceName, app = "terraterm", platform = "android")
+    val deviceName = settings.deviceName
+    internal val service = ReConsole(deviceName, app = "terraterm", platform = "android")
     private var ssh: SshLink? = null
     internal val transport get() = ssh.takeIf { stage == Stage.Online }
     private var labels by mutableStateOf<Map<SessionRef, SessionLabel>>(emptyMap())
@@ -168,6 +176,9 @@ internal class Connection(
     private var recentJob: Job? = null
     private var action: Job? = null
     private var upload: Job? = null
+    private var terminateJob: Job? = null
+    var termination by mutableStateOf<SessionTermination?>(null)
+        private set
     private val pulse = AtomicLong()
 
     fun updateHost(updated: Host) {
@@ -220,6 +231,11 @@ internal class Connection(
                             if (platform != host.platform) persist(host.copy(platform = platform))
                             server = negotiated
                             sessions = rows
+                            termination?.let { pending ->
+                                if (pending.phase == SessionTermination.Phase.Confirm && !matches(pending)) {
+                                    pending.phase = SessionTermination.Phase.Changed
+                                }
+                            }
                             stage = Stage.Online
                         }
                     }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) }, platformHint = transport.platformHint)
@@ -311,12 +327,74 @@ internal class Connection(
     fun attach(row: RemoteSession): Boolean {
         if (stage != Stage.Online) return false
         val target = row.target ?: return false
+        val current = SessionSelection(row).find(sessions) ?: return false
         val existing = terminals.find(host.id, target)
         if (existing != null) terminals.select(existing)
-        else if (sessions.any { it.target == target && it.status == "detached" }) {
-            terminals.open(this, label(row), target)
+        else if (current.status == "detached") {
+            terminals.open(this, label(current), target)
         } else return false
         return true
+    }
+
+    fun inspect(
+        selection: SessionSelection, failed: (Failure) -> Unit, loaded: (SessionDetail) -> Unit,
+    ): Job? {
+        if (transport == null || selection.find(sessions) == null) return null
+        return request(failed, { open -> open().use { service.info(it, selection.target) } }) { detail ->
+            if (selection.find(sessions) == null || (selection.startedAtMs != null &&
+                detail.startedAtMs != null && selection.startedAtMs != detail.startedAtMs)) failed(Failure.Service)
+            else loaded(detail)
+        }
+    }
+
+    fun detachHere(row: RemoteSession) {
+        val ref = row.target ?: return
+        val tab = terminals.find(host.id, ref) ?: return
+        if (tab.state == ShellState.Attached && SessionSelection(row).find(sessions) != null) {
+            terminals.close(tab) // Release only this phone's existing channel, never detach by name.
+        }
+    }
+
+    fun askToTerminate(row: RemoteSession) {
+        val ref = row.target ?: return
+        if (transport == null || termination != null) return
+        val tab = terminals.find(host.id, ref)
+        val seat = sessionSeat(row, tab)
+        if (seat == SessionSeat.Opening) return
+        val remote = label(row)
+        val request = SessionTermination(row, seat, (tab?.label(remote) ?: remote).heading)
+        if (!matches(request)) request.phase = SessionTermination.Phase.Changed
+        termination = request
+    }
+
+    private fun matches(pending: SessionTermination): Boolean {
+        val current = pending.selection.find(sessions) ?: return false
+        return pending.matches(current, sessionSeat(current, terminals.find(host.id, pending.selection.target)))
+    }
+
+    fun dismissTermination() {
+        if (termination?.phase != SessionTermination.Phase.Sending) termination = null
+    }
+
+    fun confirmTermination(pending: SessionTermination) {
+        if (pending !== termination || pending.phase != SessionTermination.Phase.Confirm) return
+        if (transport == null || !matches(pending)) {
+            pending.phase = SessionTermination.Phase.Changed
+            return
+        }
+        pending.phase = SessionTermination.Phase.Sending
+        val ref = pending.selection.target
+        val tab = terminals.find(host.id, ref)
+        terminateJob = request({ pending.phase = SessionTermination.Phase.Failed }, { open ->
+            open().use { service.killFor(it, ref, pending.attached, confirmed = true) }
+        }) {
+            // An acknowledgement is not proof of exit. Never resend a destructive operation.
+            val exited = withTimeoutOrNull(5000) { snapshotFlow { pending.selection.find(sessions) == null }.first { it } }
+            if (exited == true) {
+                if (tab != null) terminals.close(tab)
+                pending.phase = SessionTermination.Phase.Ended
+            } else pending.phase = SessionTermination.Phase.Failed
+        }
     }
 
     /** Only the confirm action may call this. A failed request never changes the login method. */
@@ -341,21 +419,26 @@ internal class Connection(
     }
 
     // A catalog or history timeout must not disconnect the watch and all live terminals.
-    private fun <T> request(onFailure: (Failure) -> Unit, read: (() -> Bridge) -> T, accept: (T) -> Unit): Job {
+    private fun <T> request(onFailure: (Failure) -> Unit, read: (() -> Bridge) -> T, accept: suspend (T) -> Unit): Job {
         val link = checkNotNull(transport)
         return scope.launch {
             var timedOut = false
             try {
                 val result = withContext(Dispatchers.IO) {
+                    val operation = coroutineContext
                     var deadline: Job? = null
                     try {
                         read {
                             val bridge = link.openBridge()
                             deadline?.cancel()
-                            deadline = launch {
-                                delay(20_000)
-                                timedOut = true
-                                bridge.close()
+                            deadline = launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    delay(20_000)
+                                    timedOut = true
+                                } finally {
+                                    // A dismissed detail page can leave a synchronous info read blocked.
+                                    if (timedOut || !operation.isActive) bridge.close()
+                                }
                             }
                             bridge
                         }
@@ -430,6 +513,8 @@ internal class Connection(
         savingProfile = false
         action?.cancel()
         upload?.cancel()
+        terminateJob?.cancel()
+        termination = null
         val transport = ssh
         ssh = null
         if (transport != null) Dispatchers.IO.asExecutor().execute { transport.close() }

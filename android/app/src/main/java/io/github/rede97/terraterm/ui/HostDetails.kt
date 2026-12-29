@@ -16,21 +16,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.rede97.reconsole.Feature
-import io.github.rede97.reconsole.ShellProfile
+import io.github.rede97.reconsole.SessionRef
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Connections
 import io.github.rede97.terraterm.remote.Installation
+import io.github.rede97.terraterm.remote.SessionSelection
 import io.github.rede97.terraterm.remote.Stage
 
 internal enum class HostPage { Overview, Configuration, Security, Profiles, Status, NewSession }
+
+// Save only the selected process, never its command arguments or a destructive confirmation.
+private val selectionSaver = listSaver<SessionSelection?, Any>(
+    save = { if (it == null) emptyList() else listOf(it.target.name, it.target.pid, it.startedAtMs ?: -1L) },
+    restore = { SessionSelection(SessionRef(it[0] as String, it[1] as Long), (it[2] as Long).takeIf { ms -> ms >= 0 }) },
+)
 
 @Composable
 internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showTerminal: () -> Unit) {
@@ -39,8 +47,8 @@ internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showT
     val overview = rememberSaveableStateHolder()
     var page by rememberSaveable { mutableStateOf(HostPage.Overview) }
     var afterLogin by rememberSaveable { mutableStateOf<HostPage?>(null) }
-    var selected by remember(online) { mutableStateOf<ShellProfile?>(null) }
     var confirm by remember { mutableStateOf<HostAction?>(null) }
+    var inspection by rememberSaveable(online, stateSaver = selectionSaver) { mutableStateOf<SessionSelection?>(null) }
 
     fun open(destination: HostPage) {
         if (destination == HostPage.NewSession) online?.loadCatalog()
@@ -74,12 +82,23 @@ internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showT
         if (page == HostPage.Configuration) links.edited(host.id)
         if (page == HostPage.Overview) back() else page = HostPage.Overview
     }
+    val selectedSession = inspection
+    online?.termination?.let { pending ->
+        TerminationDialog(online, pending) {
+            if (inspection == pending.selection) inspection = null
+        }
+    }
+    if (online != null && selectedSession != null) {
+        BackHandler { inspection = null }
+        SessionDetails(online, selectedSession, { inspection = null }, showTerminal)
+        return
+    }
     BackHandler(connecting || page != HostPage.Overview, onBack = ::up)
     when (page) {
         HostPage.Configuration -> EditHost(links.settings, host, ::up)
         HostPage.Security -> HostSecurity(host, client, ::up, { connect(HostPage.Security) }) { confirm = it }
         HostPage.Status -> RemoteStatus(host, client, ::up) { connect(HostPage.Status) }
-        HostPage.Profiles -> if (online != null) RemoteProfiles(online, ::up) { selected = it }
+        HostPage.Profiles -> if (online != null) RemoteProfiles(online, ::up)
             else LaunchedEffect(Unit) { up() }
         HostPage.Overview, HostPage.NewSession -> overview.SaveableStateProvider(host.id) {
             RemoteOverview(host, client, ::up, navigate = {
@@ -88,13 +107,11 @@ internal fun HostDetails(host: Host, links: Connections, back: () -> Unit, showT
                     else -> open(it)
                 }
             }, disconnect = ::disconnect, remove = { confirm = HostAction.Remove },
-                showTerminal = showTerminal)
+                inspect = { inspection = it }, showTerminal = showTerminal)
         }
     }
-    if (page == HostPage.NewSession || selected != null) {
-        if (online != null) NewSession(online, selected, dismiss = {
-            if (selected != null) selected = null else up()
-        }, showTerminal = showTerminal)
+    if (page == HostPage.NewSession) {
+        if (online != null) NewSession(online, ::up, showTerminal)
         else LaunchedEffect(Unit) { up() }
     }
     confirm?.let { action ->

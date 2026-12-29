@@ -1,10 +1,11 @@
 <resources>
-    <string name="profile_launch_help">Tap a profile to start a session. Use + to save a copy of a host shell.</string>
     <string name="profile_shared">Saved on the host · shared across devices</string>
-    <string name="profile_add">Add ReConsole profile</string>
-    <string name="profile_edit">Edit ReConsole profile</string>
+    <string name="profile_add">Add profile</string>
+    <string name="profile_edit">Edit profile</string>
     <string name="profile_edit_named">Edit %1$s</string>
-    <string name="profile_copy_named">Save %1$s as a new profile</string>
+    <string name="profile_copy_named">Copy %1$s</string>
+    <string name="profile_duplicate_name">%1$s copy</string>
+    <string name="profile_remove_named">Remove %1$s</string>
     <string name="profile_remove">Remove profile</string>
     <string name="profile_remove_confirm">Remove “%1$s” from %2$s for all devices using this account and service? Running sessions and launch history will stay intact.</string>
     <string name="profile_name">Profile name</string>

@@ -1,0 +1,30 @@
+<resources>
+    <string name="session_details">Session details</string>
+    <string name="session_details_for">Session details: %1$s</string>
+    <string name="session_actions">Session actions</string>
+    <string name="session_open">Open</string>
+    <string name="session_detach">Detach</string>
+    <string name="session_terminate">Terminate</string>
+    <string name="session_done">Done</string>
+    <string name="session_info">Session info</string>
+    <string name="session_profile">Profile</string>
+    <string name="session_command">Launch command</string>
+    <string name="session_host_pid">Host PID</string>
+    <string name="session_grid">Columns × rows</string>
+    <string name="session_uptime">Uptime</string>
+    <string name="session_controller">Client in control</string>
+    <string name="session_no_client">No client attached</string>
+    <string name="session_not_reported">Not reported by the host</string>
+    <string name="session_viewing">Read-only viewing</string>
+    <string name="session_supported">Supported</string>
+    <string name="session_unsupported">Not supported</string>
+    <string name="session_observers">Viewers: %1$d</string>
+    <string name="session_history_rows">Rows used / limit</string>
+    <string name="session_history_bytes">Storage used / limit</string>
+    <string name="session_replaced">This session ended or was replaced. Return to the session list to select a running session.</string>
+    <string name="session_stop_title">Terminate session?</string>
+    <string name="session_stop_warning">This ends the remote process and discards unsaved work. Detaching instead keeps the process running.</string>
+    <string name="session_stop_occupied">This session is in use. Terminating it ends the remote process for everyone and discards unsaved work.</string>
+    <string name="session_stop_changed">The session or its control state changed. No termination request was sent. Check the current session before trying again.</string>
+    <string name="session_stop_failed">Could not confirm that the session ended. The request was not retried. Check the session list.</string>
+</resources>
