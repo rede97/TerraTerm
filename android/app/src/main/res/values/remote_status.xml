@@ -1,0 +1,17 @@
+<resources>
+    <string name="status_live">Live · 1 s</string>
+    <string name="status_connect">Connect to see live system load and service status on this host.</string>
+    <string name="no_status_support">This version of ReConsole does not report system metrics. Sessions remain available.</string>
+    <string name="status_system_uptime">Uptime: %1$s</string>
+    <string name="status_cores">Cores: %1$d</string>
+    <string name="status_threads">Threads: %1$d</string>
+    <string name="status_memory">Memory</string>
+    <string name="status_vram">VRAM</string>
+    <string name="status_capacity">Capacity: %1$s</string>
+    <string name="status_warming">Sampling…</string>
+    <string name="status_no_sample">Usage not reported</string>
+    <string name="status_window">Last %1$d s</string>
+    <string name="status_manager_uptime">Service uptime</string>
+    <string name="status_manager_pid">Service PID</string>
+    <string name="status_program">ReConsole path</string>
+</resources>

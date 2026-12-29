@@ -1,0 +1,17 @@
+<resources>
+    <string name="status_live">实时 · 1 秒</string>
+    <string name="status_connect">连接后查看这台主机的实时负载和服务状态。</string>
+    <string name="no_status_support">此版本的 ReConsole 不提供实时系统信息。会话仍可正常使用。</string>
+    <string name="status_system_uptime">开机时长：%1$s</string>
+    <string name="status_cores">%1$d 核心</string>
+    <string name="status_threads">%1$d 线程</string>
+    <string name="status_memory">内存</string>
+    <string name="status_vram">显存</string>
+    <string name="status_capacity">总容量：%1$s</string>
+    <string name="status_warming">正在采样…</string>
+    <string name="status_no_sample">主机未报告使用率</string>
+    <string name="status_window">最近 %1$d 秒</string>
+    <string name="status_manager_uptime">服务运行时长</string>
+    <string name="status_manager_pid">服务进程 PID</string>
+    <string name="status_program">ReConsole 路径</string>
+</resources>

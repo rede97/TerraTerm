@@ -53,6 +53,7 @@ class ReConsole(name: String, app: String, platform: String) {
         }
         val required = when (operation) {
             "ssh.install_key" -> Feature.InstallKey
+            "status.watch" -> Feature.Status
             "history.page", "history.get", "history.set" -> Feature.Scrollback
             "observe", "snapshot" -> Feature.Observe
             else -> if (operation.startsWith("recent.")) Feature.Recent else null

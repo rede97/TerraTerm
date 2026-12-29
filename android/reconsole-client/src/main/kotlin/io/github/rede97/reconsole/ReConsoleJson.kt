@@ -211,12 +211,134 @@ internal object ReConsoleJson {
     private fun JsonReader.unsigned() = number().toULongOrNull() ?: invalid()
     private fun JsonReader.integer() = number().toIntOrNull() ?: invalid()
 
-    private fun JsonReader.timestamp(): Long? {
-        if (peek() == JsonToken.NULL) {
-            nextNull()
-            return null
+    private inline fun <T> JsonReader.optional(read: JsonReader.() -> T): T? {
+        if (peek() != JsonToken.NULL) return read()
+        nextNull()
+        return null
+    }
+
+    private fun JsonReader.nonnegativeLong() = optional {
+        unsigned().toLong().takeIf { it >= 0 } ?: invalid()
+    }
+
+    private fun JsonReader.statusText(): String {
+        val value = text()
+        if (value.isBlank() || value.codePointCount(0, value.length) > 256 || controls.containsMatchIn(value)) invalid()
+        return value
+    }
+
+    private fun JsonReader.percent() = optional {
+        number().toDouble().takeIf { it in 0.0..100.0 } ?: invalid()
+    }
+
+    private fun JsonReader.count(minimum: Int = 0) = optional {
+        integer().takeIf { it >= minimum } ?: invalid()
+    }
+
+    private fun JsonReader.cpuStatus(): CpuStatus {
+        var model: String? = null
+        var physical: Int? = null
+        var logical: Int? = null
+        var usage: Double? = null
+        fields {
+            when (it) {
+                "model" -> model = optional { statusText() }
+                "physical_cores" -> physical = count(1)
+                "logical_cores" -> logical = count(1)
+                "usage_percent" -> usage = percent()
+                else -> skipValue()
+            }
         }
-        return unsigned().toLong().takeIf { it >= 0 } ?: invalid()
+        return CpuStatus(model, physical, logical, usage)
+    }
+
+    private inline fun <T> JsonReader.storage(
+        extra: (String) -> Unit,
+        build: (Long?, Long?) -> T,
+    ): T {
+        var used: Long? = null
+        var total: Long? = null
+        fields {
+            when (it) {
+                "used_bytes" -> used = nonnegativeLong()
+                "total_bytes" -> total = nonnegativeLong()
+                else -> extra(it)
+            }
+        }
+        val capacity = total
+        if (capacity != null && (used ?: 0L) > capacity) invalid()
+        return build(used, capacity)
+    }
+
+    private fun JsonReader.gpuStatus(): GpuStatus {
+        var name: String? = null
+        var usage: Double? = null
+        return storage({
+            when (it) {
+                "name" -> name = statusText()
+                "usage_percent" -> usage = percent()
+                else -> skipValue()
+            }
+        }) { used, total -> GpuStatus(name ?: invalid(), usage, used, total) }
+    }
+
+    private fun JsonReader.managerStatus(): ManagerStatus {
+        var namespace: String? = null
+        var version: String? = null
+        var pid: Long? = null
+        var uptime: Long? = null
+        var sessions: Int? = null
+        var attached: Int? = null
+        var detached: Int? = null
+        fields {
+            when (it) {
+                "namespace" -> namespace = identifier()
+                "version" -> version = text().takeIf(softwareVersion::matches) ?: invalid()
+                "pid" -> pid = readPid()
+                "uptime_seconds" -> uptime = nonnegativeLong()
+                "sessions" -> sessions = count()
+                "attached" -> attached = count()
+                "detached" -> detached = count()
+                else -> skipValue()
+            }
+        }
+        if (sessions == null) {
+            if (attached != null || detached != null) invalid()
+        } else if (sessions?.toLong() != (attached ?: invalid()).toLong() + (detached ?: invalid())) invalid()
+        return ManagerStatus(namespace ?: invalid(), version ?: invalid(), pid ?: invalid(),
+            uptime ?: invalid(), sessions, attached, detached)
+    }
+
+    fun status(bytes: ByteArray): HostStatus = decode(bytes) {
+        var event = false
+        var sampled: Long? = null
+        var hostname: String? = null
+        var os: String? = null
+        var arch: String? = null
+        var uptime: Long? = null
+        var cpu: CpuStatus? = null
+        var memory: MemoryStatus? = null
+        var gpus: List<GpuStatus>? = null
+        var manager: ManagerStatus? = null
+        fields {
+            when (it) {
+                "event" -> event = text() == "status"
+                "sampled_at_ms" -> sampled = nonnegativeLong()
+                "hostname" -> hostname = optional { statusText() }
+                "os" -> os = optional { statusText() }
+                "arch" -> arch = optional { statusText() }
+                "uptime_seconds" -> uptime = nonnegativeLong()
+                "cpu" -> cpu = cpuStatus()
+                "memory" -> memory = storage({ skipValue() }, ::MemoryStatus)
+                "gpus" -> gpus = array(64) { gpuStatus() }
+                "manager" -> manager = managerStatus()
+                "error", "ok" -> invalid()
+                else -> skipValue()
+            }
+        }
+        if (!event) invalid()
+        HostStatus(sampled ?: invalid(), hostname, os, arch, uptime, cpu ?: invalid(),
+            memory ?: invalid(), gpus ?: invalid(), manager ?: invalid())
     }
 
     fun view(bytes: ByteArray): ViewCapabilities = reply(bytes) {
@@ -514,7 +636,7 @@ internal object ReConsoleJson {
                         directory = path.display(4096)
                     }
                     "history" -> unsigned()
-                    "last_used_ms" -> lastUsed = timestamp()
+                    "last_used_ms" -> lastUsed = nonnegativeLong()
                     else -> skipValue()
                 }
             }
@@ -663,7 +785,7 @@ internal object ReConsoleJson {
                 "host" -> fields { key ->
                     when (key) {
                         "pid" -> pid = readPid()
-                        "started_at_ms" -> startedAtMs = timestamp()
+                        "started_at_ms" -> startedAtMs = nonnegativeLong()
                         "title" -> if (peek() == JsonToken.NULL) nextNull() else title = windowTitle(text())
                         "cwd" -> directory = hint(4096)
                         "profile" -> profile = hint(128)

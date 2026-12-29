@@ -27,7 +27,7 @@ internal fun ByteBuffer.readObject(): JsonObject {
 
 internal fun ByteBuffer.expectHello(name: String, app: String = "terraterm", platform: String = "android") {
     val expected = """{"op":"hello","client":{"name":"$name","app":"$app","platform":"$platform"},
-        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key"]}"""
+        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key","status"]}"""
     assertEquals(JsonParser.parseString(expected), readObject())
 }
 
@@ -214,17 +214,64 @@ class ReConsoleTest {
         fun peer(platform: String, features: String) = ReConsoleJson.hello(
             serverHello(minor = 7, version = "4.8.2", platform = platform, features = features).encodeToByteArray()
         )
-        val common = """["scrollback","recent","install_key"]"""
+        val common = """["scrollback","recent","install_key","status"]"""
         val linux = peer("linux", common)
         assertFalse(linux.limited)
         assertFalse(linux.missing(Feature.Observe))
-        assertTrue(peer("linux", """["recent","install_key"]""").limited)
-        assertTrue(peer("linux", """["scrollback","recent"]""").limited)
+        assertTrue(peer("linux", """["recent","install_key","status"]""").limited)
+        assertTrue(peer("linux", """["scrollback","recent","status"]""").limited)
+        assertTrue(peer("linux", """["scrollback","recent","install_key"]""").missing(Feature.Status))
         assertTrue(peer("linux", """["scrollback","install_key"]""").missing(Feature.Recent))
         val windows = peer("windows", common)
         assertTrue(windows.limited)
         assertTrue(windows.missing(Feature.Observe))
-        assertFalse(peer("windows", """["scrollback","observe","recent","install_key"]""").limited)
+        assertFalse(peer("windows", """["scrollback","observe","recent","install_key","status"]""").limited)
+    }
+
+    private val statusHello = serverHello(features = """["status"]""")
+    private val sample = """{"event":"status","sampled_at_ms":1800000000123,"hostname":"test-host",
+        "os":"Linux","arch":"x86_64","uptime_seconds":3600,
+        "cpu":{"model":"CPU","physical_cores":2,"logical_cores":4,"usage_percent":null},
+        "memory":{"used_bytes":4294967296,"total_bytes":8589934592},
+        "gpus":[{"name":"GPU","usage_percent":0.0},{"name":"GPU","used_bytes":12,"total_bytes":64}],
+        "manager":{"namespace":"lab","version":"0.2.0","pid":7,"uptime_seconds":14,
+                   "sessions":3,"attached":1,"detached":2}}"""
+
+    @Test fun statusIsAnIndependentStreamWithNullableMetricsAndNoImplicitRefreshRequests() {
+        val old = Channel()
+        fails(Failure.Missing(Feature.Status)) { service.watchStatus(old) { error("Unavailable") } }
+        old.helloOnly()
+        val next = sample.replace("null", "23.5").replace("\"gpus\":[", "\"gpus\":[],\"other\":[")
+        val channel = Channel(ack, sample, next, hello = statusHello)
+        val frames = mutableListOf<HostStatus>()
+        assertThrows(EOFException::class.java) { service.watchStatus(channel) { frames.add(it) } }
+        assertEquals(setOf("op"), channel.request("status.watch").keySet())
+        assertEquals(listOf(null, 23.5), frames.map { it.cpu.usagePercent })
+        val first = frames.first()
+        assertEquals(1800000000123L, first.sampledAtMs)
+        assertEquals(4294967296L, first.memory.usedBytes)
+        assertEquals(listOf(0.0, null), first.gpus.map { it.usagePercent })
+        assertEquals(listOf(null, 64L), first.gpus.map { it.totalBytes })
+        assertEquals(ManagerStatus("lab", "0.2.0", 7, 14, 3, 1, 2), first.manager)
+        assertTrue(frames.last().gpus.isEmpty())
+    }
+
+    @Test fun statusRejectsInvalidFramesWithoutPublishingOrRetrying() {
+        for (bad in listOf("", ack, sample.replace("status", "change"), sample.replace("\"lab\"", "\"bad name\""),
+            sample.replace("test-host", "a\\u202eb"), sample.replace("null", "101"),
+            sample.replace("0.0", "-0.01"), sample.replace("\"pid\":7", "\"pid\":7,\"pid\":8"),
+            sample.replace("4294967296", "9223372036854775808"), sample.replace(":12,", ":65,"),
+            sample.replace("\"sessions\":3", "\"sessions\":4"), sample.replace("null", "\"2.0\""),
+            sample.replace("\"attached\":1,", ""), sample.replace("\"logical_cores\":4", "\"logical_cores\":0"),
+            sample.replace("\"gpus\":[", "\"gpus\":[" + """{"name":"G"},""".repeat(63)))) {
+            val channel = Channel(ack, bad, hello = statusHello)
+            fails(Failure.Protocol) { service.watchStatus(channel) { error("Published invalid sample") } }
+            channel.request("status.watch")
+        }
+        val oversized = Channel(ack, tail = length(65537), hello = statusHello)
+        fails(Failure.Protocol) { service.watchStatus(oversized) { error("Oversized") } }
+        val denied = Channel("""{"error":"sensitive internal detail"}""", hello = statusHello)
+        fails(Failure.Service) { service.watchStatus(denied) { error("Rejected") } }
     }
 
     @Test fun staleProfilesNeverRetryWithADifferentSnapshotOrExposeServerText() {
@@ -412,6 +459,7 @@ class ReConsoleTest {
             service.labels(Channel("""{"ok":[{"name":"session","auto_remove":"false","host":{"pid":1}}]}"""))
         }
     }
+
     private fun watchWithoutUpdates(channel: Channel) = service.watch(channel,
         { _, _, _ -> error("Published invalid rows") }, { error("Counted invalid frame as a pulse") })
 

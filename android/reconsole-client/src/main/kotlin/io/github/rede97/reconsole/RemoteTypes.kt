@@ -16,7 +16,7 @@ data class ProtocolVersion(val major: Int, val minor: Int) {
 }
 
 enum class Feature(val wire: String) {
-    Scrollback("scrollback"), Observe("observe"), Recent("recent"), InstallKey("install_key");
+    Scrollback("scrollback"), Observe("observe"), Recent("recent"), InstallKey("install_key"), Status("status");
 
     internal fun appliesTo(platform: String) = this != Observe || platform == "windows"
 }

@@ -103,6 +103,7 @@ internal val Feature.unavailable: Int get() = when (this) {
     Feature.InstallKey -> R.string.no_key_install
     Feature.Observe -> R.string.no_observe
     Feature.Recent -> R.string.no_recent_support
+    Feature.Status -> R.string.no_status_support
 }
 
 @Composable
