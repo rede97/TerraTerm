@@ -219,14 +219,20 @@ impl Pane {
                 matches!(peer, crate::shared::Connection::Remote(c) if c.ready && !c.read_only)
             });
         let screen = &mut self.terminal.screen;
+        screen.prepare_rows();
         // Do not install an animation timer for inactive or plain-text tabs.
         let blink = self.focused
             && (0..screen.visible_rows()).any(|row| {
-                screen
-                    .line(row)
-                    .runs
-                    .iter()
-                    .any(|run| run.style.attrs.has(Attrs::BLINK))
+                screen.prepared(row).map_or_else(
+                    || {
+                        screen
+                            .line(row)
+                            .runs
+                            .iter()
+                            .any(|run| run.style.attrs.has(Attrs::BLINK))
+                    },
+                    |slot| slot.layout.blink,
+                )
             });
         let hidden = if blink {
             let ms = ui.elapsed().as_millis() as u64;
@@ -296,10 +302,12 @@ impl Pane {
 
     pub fn paint(&self, frame: &mut Frame<'_>, rect: Rect) {
         let screen = &self.terminal.screen;
+        #[cfg(terra_perf)]
+        let start = std::time::Instant::now();
         render::background(frame, rect, screen);
         if let Some(layout) = self.layout {
             #[cfg(terra_perf)]
-            let start = std::time::Instant::now();
+            let content = std::time::Instant::now();
             let _painted = layout.paint_content(
                 frame,
                 rect,
@@ -309,7 +317,12 @@ impl Pane {
                 &self.controls,
             );
             #[cfg(terra_perf)]
-            crate::perf::paint(_painted, screen.visible_rows(), start.elapsed());
+            crate::perf::paint(
+                _painted,
+                screen.visible_rows(),
+                content.duration_since(start),
+                content.elapsed(),
+            );
         }
     }
 }

@@ -68,6 +68,7 @@ struct Sample {
     frame_us: Vec<u64>,
     write: Timing,
     update: Timing,
+    pane_background: Duration,
     paint_region: Timing,
     frame: Timing,
     layout: Timing,
@@ -149,6 +150,14 @@ impl Log {
         s.write.log(out, "write")?;
         s.update.log(out, "update")?;
         s.paint_region.log(out, "paint_region")?;
+        // Multiple damage regions can call the same pane in one frame.
+        // Report totals over the sample as well as the per-call distribution.
+        write!(
+            out,
+            " pane_bg_total_us={} pane_content_total_us={}",
+            s.pane_background.as_micros(),
+            s.paint_region.total.as_micros()
+        )?;
         s.frame.log(out, "frame")?;
         s.layout.log(out, "layout")?;
         s.paint.log(out, "paint")?;
@@ -238,8 +247,9 @@ pub fn publish(changed_rows: usize) {
     });
 }
 
-pub fn paint(rows: usize, visible_rows: usize, elapsed: Duration) {
+pub fn paint(rows: usize, visible_rows: usize, background: Duration, elapsed: Duration) {
     COUNTERS.with_borrow_mut(|c| {
+        c.sample.pane_background += background;
         c.sample.painted_rows += rows as u64;
         c.sample.visible_rows += visible_rows as u64;
         c.sample.paint_region.add(elapsed);

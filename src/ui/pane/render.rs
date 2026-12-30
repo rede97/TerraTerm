@@ -7,7 +7,7 @@ use super::controls::{Bar, Controls};
 use crate::{
     pages::OVERLINE,
     settings::{Alignment, DEFAULT_FONT, ImeMode, Settings, TerminalLayout},
-    terminal::Screen,
+    terminal::{LineLayout, Screen},
     text::{self, Point},
     ui::theme::WEIGHT_UI,
 };
@@ -16,9 +16,7 @@ use cpui::{
     Rect, Ui,
 };
 use std::path::Path;
-use winc_pty::protocol::{
-    Attrs, Color as Ansi, CursorShape, Line, Modes, Size, Style, Theme, Underline,
-};
+use winc_pty::protocol::{Attrs, Color as Ansi, CursorShape, Modes, Size, Style, Theme, Underline};
 use winc_pty::width::cells;
 
 /// TTerm `--tt-mono`: the chrome's monospaced face (tabs, palette rows, the
@@ -113,49 +111,6 @@ fn columns(text: &str) -> usize {
     }
 }
 
-// Runs use column offsets, not character or UTF-8 byte offsets. A combining
-// mark at a style boundary stays with the preceding cell.
-struct Span<'a> {
-    start: usize,
-    end: usize,
-    text: &'a str,
-    style: Style,
-}
-
-fn spans(line: &Line) -> impl Iterator<Item = Span<'_>> {
-    // The VT parser consumes controls before creating cells. For a plain
-    // ASCII row the run offsets already are the UTF-8 slice boundaries.
-    let ascii = line.text.is_ascii();
-    let mut iter = cells(&line.text).peekable();
-    let (mut col, mut byte) = (0, 0);
-    (0..line.runs.len().max(1)).map(move |i| {
-        let (start, from) = (col, byte);
-        let until = line
-            .runs
-            .get(i + 1)
-            .map_or(usize::MAX, |run| run.start as usize);
-        if ascii {
-            col = until.min(line.text.len());
-            byte = col;
-        } else {
-            while let Some(&(ch, n)) = iter.peek() {
-                if n > 0 && col >= until {
-                    break;
-                }
-                col += n;
-                byte += ch.len_utf8();
-                iter.next();
-            }
-        }
-        Span {
-            start,
-            end: col,
-            text: &line.text[from..byte],
-            style: line.runs.get(i).map_or(Style::default(), |r| r.style),
-        }
-    })
-}
-
 // Some TUIs hide the hardware cursor and draw an inverse-video cell instead.
 // Merge adjacent inverse runs across style changes. Prefer a unique short
 // run (including a CJK caret); otherwise choose the nearest inverse cell in
@@ -178,9 +133,14 @@ fn inverse_caret(screen: &Screen, rows: u16) -> Option<(usize, usize)> {
                 .next_if(|r| r.style.attrs.has(Attrs::INVERSE))
                 .is_some()
             {}
-            let end = runs
-                .peek()
-                .map_or_else(|| columns(&line.text), |next| usize::from(next.start));
+            let end = runs.peek().map_or_else(
+                || {
+                    screen
+                        .prepared(row + screen.leading)
+                        .map_or_else(|| columns(&line.text), |slot| slot.layout.columns)
+                },
+                |next| usize::from(next.start),
+            );
             if end <= start {
                 continue;
             }
@@ -214,6 +174,53 @@ pub struct Layout {
     height: f32,
     baseline: f32,
     strike: f32,
+}
+
+// CPUI calls paint once per rectangular damage region. Its bounds aren't
+// exposed, but intersections with successive grid bands are contiguous.
+// Probe halves rather than walking all rows for each small repair. Probe
+// the actual edge bands too: CPUI rounds fractional edges out to pixels.
+fn damaged_bands(
+    frame: &Frame<'_>,
+    clip: Rect,
+    count: usize,
+    band: impl Fn(usize, usize) -> Rect,
+) -> std::ops::Range<usize> {
+    if count == 0 || !frame.damaged(clip) {
+        return 0..0;
+    }
+    let hits = |i| frame.damaged(band(i, 1).intersect(clip));
+    let mut first = 0;
+    let mut end = count;
+    if !hits(0) {
+        let mut hi = count;
+        while first < hi {
+            let mid = (first + hi) / 2;
+            if frame.damaged(band(0, mid + 1).intersect(clip)) {
+                hi = mid;
+            } else {
+                first = mid + 1;
+            }
+        }
+        if first > 0 && hits(first - 1) {
+            first -= 1;
+        }
+        if first < count && !hits(first) {
+            first += 1;
+        }
+    }
+    if !hits(count - 1) {
+        let mut lo = first;
+        while lo < end {
+            let mid = (lo + end) / 2;
+            if frame.damaged(band(mid, count - mid).intersect(clip)) {
+                lo = mid + 1;
+            } else {
+                end = mid;
+            }
+        }
+    }
+    first..end
 }
 
 // Both edges have already been padded. Borrow at most 10% of a row from
@@ -310,9 +317,14 @@ impl Layout {
     /// A hardware cursor can sit beyond the text. Allow one extra cell for
     /// glyph overhang; the pane clips both the painting and the damage.
     pub(super) fn row_extent(&self, screen: &Screen, row: usize) -> f32 {
-        let line = screen.line(row + screen.leading);
-        let mut end = columns(&line.text);
-        if screen.cursor.visible && row == usize::from(screen.cursor.row) {
+        let index = row + screen.leading;
+        let cursor = screen.cursor.visible && row == usize::from(screen.cursor.row);
+        let mut end = match screen.prepared(index) {
+            Some(slot) if cursor => slot.right.max(slot.layout.columns),
+            Some(slot) => slot.right,
+            None => columns(&screen.line(index).text),
+        };
+        if cursor {
             end = end.max(usize::from(screen.cursor.col) + 1);
         }
         (self.grid.x + (end + 1) as f32 * self.width).min(self.viewport.w)
@@ -444,14 +456,37 @@ impl Layout {
         at.x += rect.x;
         at.y += rect.y;
         let top = rect.y + self.row_origin(screen);
-        let mut painted = 0;
-        for row in 0..screen.visible_rows() {
+        let rows = damaged_bands(frame, clip, screen.visible_rows(), |row, count| {
+            Rect::new(
+                grid.x,
+                top + row as f32 * self.height,
+                grid.w,
+                count as f32 * self.height,
+            )
+        });
+        let columns = damaged_bands(frame, clip, usize::from(self.size.cols), |col, count| {
+            Rect::new(
+                grid.x + col as f32 * self.width,
+                clip.y,
+                count as f32 * self.width,
+                clip.h,
+            )
+        });
+        // Include neighbours for italic overhangs and spare cells used by
+        // private-use symbols. Never cut a shaped cluster at a damage edge.
+        let columns = columns.start.saturating_sub(2)..columns.end + 2;
+        let painted = rows.len();
+        let mut scratch = LineLayout::default();
+        for row in rows {
             let y = top + row as f32 * self.height;
-            if !frame.damaged(Rect::new(grid.x, y, grid.w, self.height).intersect(clip)) {
-                continue;
-            }
-            painted += 1;
             let line = screen.line(row);
+            let measured = match screen.prepared(row) {
+                Some(slot) => slot.painted(),
+                None => {
+                    scratch.measure(line);
+                    &scratch
+                }
+            };
             let pan = screen.pan_at(row);
             let origin = grid.x - pan as f32 * self.width;
             // Paint paper before glyph overhangs. Run starts are already in
@@ -463,19 +498,21 @@ impl Layout {
                 let width = (to - from) as f32 * self.width;
                 frame.rect_clipped(Rect::new(x, y, width, self.height), 0., color, clip);
             };
-            for run in &line.runs {
-                let next = paper_color(theme, run.style, fg, bg);
-                if paper != next {
-                    let end = usize::from(run.start);
-                    if paper != bg {
-                        fill(start, end, paper);
+            if measured.paper {
+                for run in &line.runs {
+                    let next = paper_color(theme, run.style, fg, bg);
+                    if paper != next {
+                        let end = usize::from(run.start).min(measured.columns);
+                        if paper != bg {
+                            fill(start, end, paper);
+                        }
+                        paper = next;
+                        start = end;
                     }
-                    paper = next;
-                    start = end;
                 }
-            }
-            if paper != bg {
-                fill(start, columns(&line.text), paper);
+                if paper != bg {
+                    fill(start, measured.columns, paper);
+                }
             }
             let absolute = screen.first_visible() + row as u64;
             let mut mark = |span: text::Span, color: Color| {
@@ -511,7 +548,15 @@ impl Layout {
             if block {
                 frame.rect_clipped(at, 0., caret, clip);
             }
-            for part in spans(line) {
+            let left = pan + columns.start;
+            let right = pan + columns.end;
+            for part in measured.spans(line) {
+                if part.start >= right {
+                    break;
+                }
+                if part.end <= left {
+                    continue;
+                }
                 let attrs = part.style.attrs;
                 if part.text.is_empty()
                     || attrs.has(Attrs::HIDDEN)
@@ -544,15 +589,34 @@ impl Layout {
                 let invert = block
                     .then_some(at)
                     .filter(|r| r.x >= span.x && r.x < span.right());
-                self.draw_text(
-                    frame,
-                    font,
-                    span,
-                    part.text,
-                    text,
-                    clip,
-                    invert.map(|r| (r.x, cursor_text)),
-                );
+                if part.single && invert.is_none() {
+                    // cell_ascii_run also dispatches non-ASCII scalars to
+                    // cell_char. Only ASCII permits slicing at byte offsets.
+                    let (skip, run) = if part.text.len() == part.end - part.start {
+                        let skip = left.saturating_sub(part.start);
+                        (skip, &part.text[skip..part.end.min(right) - part.start])
+                    } else {
+                        (0, part.text)
+                    };
+                    frame.cell_ascii_run(
+                        font,
+                        (span.x + skip as f32 * self.width, span.y + self.baseline),
+                        self.width,
+                        run,
+                        text,
+                        clip,
+                    );
+                } else {
+                    self.draw_text(
+                        frame,
+                        font,
+                        span,
+                        part.text,
+                        text,
+                        clip,
+                        invert.map(|r| (r.x, cursor_text)),
+                    );
+                }
                 if attrs.underline() != Underline::None {
                     let underline = resolve(theme, part.style.underline_color, text);
                     shapes::draw_underline(
@@ -755,6 +819,37 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_damage_includes_every_touched_band() {
+        let bounds = Rect::new(0., 0., 400., 720.);
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut renderer =
+                cpui_render::Renderer::offscreen(bounds.w, bounds.h, scale, Color::hex(0)).unwrap();
+            renderer.draw(|frame| {
+                let step = (18.0_f32 * scale).round() / scale;
+                let top = 8. / scale - 0.65 * step;
+                let count = 38;
+                let band = |i: usize, n: usize| {
+                    Rect::new(0., top + i as f32 * step, bounds.w, n as f32 * step)
+                };
+                let clip = Rect::new(0., 8. / scale, bounds.w, 37. * step);
+                for i in 0..=count {
+                    for fraction in [-0.1, 0., 0.8, 9.] {
+                        let y = top + i as f32 * step + fraction / scale;
+                        for h in [1. / scale, step, 7. * step] {
+                            frame.within(Rect::new(0., y, bounds.w, h), |part| {
+                                let expected = (0..count)
+                                    .filter(|&row| part.damaged(band(row, 1).intersect(clip)));
+                                let range = damaged_bands(part, clip, count, band);
+                                assert!(range.eq(expected), "scale={scale} y={y} h={h}");
+                            });
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     #[test]
     fn missing_primary_falls_back_to_embedded_mono_and_invalidates_same_size_panes() {
         let stack = [
@@ -983,6 +1078,54 @@ mod tests {
     }
 
     #[test]
+    fn batched_box_and_latin_runs_match_the_cluster_path() {
+        let fonts = fonts(&[DEFAULT_FONT.into()]);
+        let bounds = Rect::new(0., 0., 560., 60.);
+        let mut renderer =
+            cpui_render::Renderer::offscreen_with(bounds.w, bounds.h, 1.5, Color::hex(0), &fonts)
+                .unwrap();
+        let layout = Layout::with_fonts(
+            renderer.font_system(),
+            1.5,
+            Font::mono(14.),
+            bounds,
+            TerminalLayout::default(),
+        );
+        let text = "╭── Térra ──┬─│";
+        let screen = Screen::preview(
+            layout.size,
+            Default::default(),
+            &format!("\x1b[?25l\x1b[1;3m{text}\x1b[m中e\u{301}█"),
+        );
+        renderer
+            .draw(|frame| layout.paint(frame, bounds, &screen, true, false, &Controls::default()));
+        let actual = renderer.snapshot().unwrap().pixels.clone();
+        renderer.draw(|frame| {
+            background(frame, bounds, &screen);
+            let fg = ink(screen.theme.fg);
+            let mut span = layout.grid;
+            let clip = layout.view().intersect(bounds);
+            layout.draw_text(
+                frame,
+                layout.font.bold().italic(),
+                span,
+                text,
+                fg,
+                clip,
+                None,
+            );
+            span.x += columns(text) as f32 * layout.width;
+            layout.draw_text(frame, layout.font, span, "中e\u{301}█", fg, clip, None);
+        });
+        let expected = renderer.snapshot().unwrap();
+        let diff = actual
+            .iter()
+            .zip(&expected.pixels)
+            .position(|(a, b)| a != b);
+        assert_eq!(diff, None);
+    }
+
+    #[test]
     fn colored_blanks_and_inverse_video_keep_their_column_boundaries() {
         let fonts = fonts(&[DEFAULT_FONT.into()]);
         let bounds = Rect::new(0., 0., 300., 60.);
@@ -1027,7 +1170,10 @@ mod tests {
         let mut vt = winc_pty::Terminal::new(40, 2, 0);
         vt.feed("中e\u{301}\x1b[31mX\x1b[0m尾".as_bytes());
         let row = vt.line(0);
-        let spans: Vec<_> = spans(&row)
+        let mut measured = LineLayout::default();
+        measured.measure(&row);
+        let spans: Vec<_> = measured
+            .spans(&row)
             .map(|s| (s.start, s.end, s.text, s.style.fg))
             .collect();
         assert_eq!(

@@ -19,6 +19,7 @@ impl App for Client {
                 .revision(self.screen.revision)
                 .response();
         } else {
+            self.screen.prepare_rows();
             surface(ui, 2, self.layout, &self.screen, false);
         }
     }
@@ -174,6 +175,54 @@ fn short_rows_damage_only_their_ink_and_erase_old_tails_on_every_buffer() {
             assert_eq!(diff, None, "scale={scale}, step={step}");
         }
     }
+}
+
+#[test]
+fn cached_edits_match_fresh_layout_across_multiple_commits_and_scrolls() {
+    let (mut live, surface, mut ctx) = fixture(1.5);
+    let (mut reference, mut expected, mut reference_ctx) = fixture(1.5);
+    let mut surface = surface.with_buffers(3);
+    reference.full = true; // uncached geometry, entire frame repainted
+    let initial = "\x1b[?25l\x1b[3;1H001 reported: \x1b[44m中文 e\u{301} and some padding          \x1b[m\
+                   \x1b[10;1Hunchanged row; right edge\x1b[53G\x1b[31m最后\x1b[m\
+                   \x1b[19;1H001 \x1b[7mterminal status                           \x1b[m";
+    for c in [&mut live, &mut reference] {
+        c.screen = Screen::preview(c.layout.size, Default::default(), initial);
+    }
+    let mut compare = |edits: &[&str]| {
+        for text in edits {
+            live.screen.feed_frame(text.as_bytes());
+            reference.screen.feed_frame(text.as_bytes());
+        }
+        let result = ctx.frame(&mut surface, &mut live);
+        expected.invalidate();
+        reference_ctx.frame(&mut expected, &mut reference);
+        let diff = surface
+            .snapshot()
+            .pixels
+            .iter()
+            .zip(&expected.snapshot().pixels)
+            .position(|(a, b)| a != b);
+        assert_eq!(diff, None, "edits: {edits:?}");
+        result.damaged
+    };
+    compare(&[]);
+    compare(&["\x1b[3;1H002\x1b[19;1H002"]);
+    let small = compare(&["\x1b[3;1H003\x1b[19;1H003"]);
+    assert!(
+        small > 0. && small < 400. * 20.,
+        "counter updates repainted the suffix: {small}"
+    );
+    compare(&["\x1b[3;10HX", "\x1b[3;1H004"]);
+    compare(&["\x1b[3;1H005\x1b[19;1H004"]);
+    compare(&["\x1b[3;1H\x1b[2Kx\x1b[?25h"]);
+    compare(&["\x1b[19;1H\x1b[2K\x1b[48;2;211;33;20m\x1b[8m隐藏\x1b[m"]);
+    compare(&["\x1b[?25l\x1b[3;1H\x1b[2KAB\x1b[31m中e\u{301}\x1b[0m"]);
+    compare(&["\x1b[3;1HZB\x1b[31m尾e\u{301}\x1b[0m"]);
+    compare(&["\x1b[999;1H\r\nnew row\r\n\x1b[7mnext\x1b[m"]);
+    compare(&["\x1b[?1049h\x1b[H\x1b[33mALT\x1b[m"]);
+    compare(&["\x1b[?1049l\x1b[?5h"]);
+    compare(&["\x1b[?5l"]);
 }
 
 #[test]

@@ -329,6 +329,8 @@ Windows、Linux、macOS 均可用 `bun tools/terminal/check.js --portable` 检�
 
 耗时指标记录平均与最大值，单位为微秒。`frame`、`layout`、`paint`、`update` 分别表示整帧、布局、绘制和输出处理，`frame_p95_us` 与 `frame_p99_us` 表示采样窗口内帧耗时的第 95 和 99 百分位。`write` 表示 UI 线程将输入成功入队的耗时，`ipc_queue` 与 `ipc_write` 分别表示本地写入的排队和实际通信耗时，包含尺寸变更和 VT 回复。`tab_turn` 是单轮调度耗时，`tab_visits` 是处理的标签次数，`tab_yields` 是因预算耗尽而推迟处理后台标签的轮数。
 
+一帧可能分多次绘制不相邻的区域。`paint_region_avg_us` 是每次绘制回调的平均耗时，不是每帧耗时。比较同一采样窗口内的 `pane_bg_total_us`（终端底色填充）和 `pane_content_total_us`（带样式的行及叠加内容）；`frame_n` 非零时可用总耗时除以它估算每帧成本。整窗 `paint` 还包含标题栏等界面绘制和画面提交。
+
 ## 致谢与许可
 
 TerraTerm 延续 [TTerm](https://github.com/rede97/tterm) 的界面设计，基于 [ConView](https://github.com/rede97/conview) 的终端视图，并借鉴 [WinC](https://github.com/DEEIX-AI/Winc) 的渲染和标签交互。

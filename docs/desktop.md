@@ -330,6 +330,8 @@ Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_
 
 Timings report average and peak microseconds. `frame`, `layout`, `paint` and `update` cover the frame, layout, painting and output processing. `frame_p95_us` and `frame_p99_us` describe the slow end of the sampled frame times. `write` measures enqueueing accepted input on the UI thread. `ipc_queue` and `ipc_write` separate the local writer's wait and IPC time, including resizes and VT replies. `tab_turn` measures one scheduling pass; `tab_visits` counts tabs processed and `tab_yields` counts passes that postponed background tabs.
 
+A single frame may repaint several separate regions. `paint_region_avg_us` is per callback, not per frame. Compare `pane_bg_total_us` (solid pane background) and `pane_content_total_us` (styled rows and overlays) over the same sample interval. For a per-frame estimate divide these totals by `frame_n` when nonzero. The overall `paint` timing also includes window chrome and presentation.
+
 ## Credits and license
 
 TerraTerm carries forward [TTerm](https://github.com/rede97/tterm)'s interface design. Its terminal view builds on [ConView](https://github.com/rede97/conview), and its rendering and tab interactions draw on [WinC](https://github.com/DEEIX-AI/Winc).

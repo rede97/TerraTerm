@@ -1,5 +1,8 @@
 mod hosted;
 mod outbound;
+mod rows;
+
+pub(crate) use rows::LineLayout;
 
 use hosted::Hosted;
 pub(crate) use hosted::WriterPool;
@@ -46,6 +49,7 @@ pub struct Screen {
     pub selection: [u8; 3],
     size: Size,
     lines: Vec<Line>,
+    grid_rows: rows::Rows,
     history: (u64, u64),
     // Unlike selection coordinates, cached history text also expires when a
     // taller grid pulls rows back into the editable screen.
@@ -116,6 +120,7 @@ impl Screen {
             selection: colors.selection,
             size,
             lines: Vec::new(),
+            grid_rows: Default::default(),
             history: (0, 0),
             history_generation: 0,
             scrolled: Vec::new(),
@@ -220,6 +225,19 @@ impl Screen {
 
     pub fn first_visible(&self) -> u64 {
         self.top() - self.leading as u64
+    }
+
+    /// Defer measurement until the grid is actually needed by a view. In
+    /// particular a hidden tab can consume many VT commits between paints.
+    pub(crate) fn prepare_rows(&mut self) {
+        if self.offset == 0 {
+            self.grid_rows.prepare(&self.lines);
+        }
+    }
+
+    pub(crate) fn prepared(&self, row: usize) -> Option<&rows::Slot> {
+        let live = row.checked_sub(self.offset + self.leading)?;
+        self.grid_rows.get(live)
     }
 
     pub fn line(&self, row: usize) -> &Line {
@@ -531,12 +549,14 @@ impl Screen {
         self.lines.resize_with(frame.rows.into(), Line::default);
         self.row_revisions.resize(self.lines.len(), 0);
         self.lines.rotate_left(frame.scroll.into());
+        self.grid_rows.rotate(self.lines.len(), frame.scroll.into());
         let mut changed = 0;
         for (row, line) in frame.lines {
             let row = usize::from(row);
             if !full && self.lines[row] == line {
                 continue;
             }
+            self.grid_rows.replace(row, &self.lines[row], &line);
             self.lines[row] = line;
             changed += 1;
             let visible = row + self.offset;
