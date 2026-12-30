@@ -30,8 +30,10 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn new(path: std::path::PathBuf) -> Self {
+    pub fn new(path: std::path::PathBuf, pinned: bool) -> Self {
         Self {
+            open: pinned,
+            pinned,
             hosts: hosts::Board::new(path),
             ..Self::default()
         }
@@ -140,8 +142,7 @@ impl Dashboard {
                         )
                         .clicked()
                         {
-                            self.pinned = !self.pinned;
-                            ui.request_repaint();
+                            action = Some(Action::Sidebar(Sidebar::TogglePin));
                         }
                     });
                 ui.row().w_fill().px(12.).pb(12.).children(|ui| {

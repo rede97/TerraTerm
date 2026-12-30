@@ -71,7 +71,9 @@ Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**
 
 Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Tab` or `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name or pressing `Enter` launches normally. **Open folder…** (`Ctrl+Shift+O`) lets you choose the directory first. The arrow beside it opens launch history instead.
 
-Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Drag the right edge** to adjust its width in either mode. Release to save, press `Esc` to cancel, or double-click the edge to restore the default width. Terminal windows have a minimum size of 720 × 480 logical pixels.
+On first launch, the terminal window opens centered at two thirds of the work area's width and height, with a minimum of 720 × 480 logical pixels. Each window remembers its position, normal size and maximized state even when tab restoration is off. If you reopen a maximized window, **Restore** returns it to its previous normal size.
+
+Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space and reopen it with the window, or click the sidebar button again to collapse it. **Drag the right edge** to adjust its width in either mode. Release to save, press `Esc` to cancel, or double-click the edge to restore the default width.
 
 The refresh button beside the sidebar pin and **Refresh sidebar** in the command palette act on the current view. **Local** refreshes local sessions. **Remote** reloads pinned hosts and SSH profiles and updates session details on connected hosts without connecting offline hosts or changing which hosts are expanded.
 

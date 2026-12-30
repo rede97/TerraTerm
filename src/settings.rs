@@ -238,8 +238,23 @@ pub struct SavedGroup {
     pub share: f32,
 }
 
+/// Outer position and content size, in CPUI logical pixels. The rectangle
+/// always belongs to the unmaximized window.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WindowPlacement {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Layout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowPlacement>,
+    #[serde(default)]
+    pub sidebar_pinned: bool,
     pub tabs: Vec<Bookmark>,
     pub active: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -262,12 +277,13 @@ impl Layout {
         Self {
             tabs,
             active,
-            groups: Vec::new(),
+            ..Self::default()
         }
     }
 }
 
 pub struct Store {
+    pub startup: Layout,
     dir: PathBuf,
     layout: PathBuf,
     _lease: File,
@@ -319,10 +335,13 @@ impl Store {
                 Ok(()) => {
                     // A one-off command or --new must not replace a closed
                     // window's layout just because its lease is now free.
-                    if !restore && !load::<Layout>(&layout)?.tabs.is_empty() {
+                    let startup = load::<Layout>(&layout)
+                        .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
+                    if !restore && !startup.tabs.is_empty() {
                         continue;
                     }
                     return Ok(Self {
+                        startup,
                         dir,
                         layout,
                         _lease: file,
@@ -350,9 +369,6 @@ impl Store {
         save(&self.dir.join("settings.json"), settings)
     }
 
-    pub fn layout(&self) -> io::Result<Layout> {
-        load(&self.layout)
-    }
     pub fn remember(&self, layout: &Layout) -> io::Result<()> {
         save(&self.layout, layout)
     }
@@ -451,6 +467,44 @@ mod tests {
     }
 
     #[test]
+    fn window_slots_keep_their_placement_and_pin_without_restoring_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("tabs-demo-0.json"),
+            r#"{"tabs":[],"active":null}"#,
+        )
+        .unwrap();
+        let open = || Store::in_dir(dir.path().to_owned(), "demo", false).unwrap();
+        let store = open();
+        assert!(store.startup.window.is_none() && !store.startup.sidebar_pinned);
+        let normal = WindowPlacement {
+            x: -1150.,
+            y: 110.,
+            width: 970.,
+            height: 610.,
+            maximized: true,
+        };
+        store
+            .remember(&Layout {
+                window: Some(normal),
+                sidebar_pinned: true,
+                ..Layout::default()
+            })
+            .unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.restore = false;
+        settings.sidebar_width = Some(355);
+        store.configure(&settings).unwrap();
+        let second = open();
+        assert!(second.startup.window.is_none() && !second.startup.sidebar_pinned);
+        drop(store);
+        let again = open();
+        assert_eq!(again.startup.window, Some(normal));
+        assert!(again.startup.sidebar_pinned);
+        assert_eq!(again.settings().unwrap().sidebar_width, Some(355));
+    }
+
+    #[test]
     fn another_window_cannot_erase_the_first_windows_tabs() {
         let dir = env::temp_dir().join(format!("terraterm-layout-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -470,13 +524,12 @@ mod tests {
         temporary.remember(&Layout::default()).unwrap();
         drop(temporary);
         let c = Store::in_dir(dir.clone(), "default", true).unwrap();
-        assert_eq!(c.layout().unwrap().tabs, layout.tabs);
-        assert!(b.layout().unwrap().tabs.is_empty());
+        assert_eq!(c.startup.tabs, layout.tabs);
+        assert!(load::<Layout>(&b.layout).unwrap().tabs.is_empty());
         assert!(
             Store::in_dir(dir.clone(), "dev", true)
                 .unwrap()
-                .layout()
-                .unwrap()
+                .startup
                 .tabs
                 .is_empty()
         );

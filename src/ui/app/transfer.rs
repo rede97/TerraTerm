@@ -57,6 +57,7 @@ enum Request {
 pub(super) struct Opening {
     window: Window,
     source: Window,
+    store: Store,
     tabs: Option<Block>,
     point: Option<POINT>,
 }
@@ -132,8 +133,12 @@ impl Workspace {
             && !self.palette.open()
     }
 
-    fn open_workspace(&mut self, ui: &Ui<'_>, tabs: Option<Block>) -> io::Result<Self> {
-        let store = Store::open(&self.instance, false)?;
+    fn open_workspace(
+        &mut self,
+        ui: &Ui<'_>,
+        store: Store,
+        tabs: Option<Block>,
+    ) -> io::Result<Self> {
         let mut next = Self::empty(
             ui.window(),
             self.instance.clone(),
@@ -228,7 +233,7 @@ impl TerraTerm {
             ui.close_window();
             return false;
         };
-        match source.open_workspace(ui, opening.tabs) {
+        match source.open_workspace(ui, opening.store, opening.tabs) {
             Ok(next) => {
                 if let Some(point) = opening.point {
                     place_window(ui, point);
@@ -377,16 +382,26 @@ impl TerraTerm {
                 source.transfer.next_window += 1;
                 let window =
                     Window::named(("terminal", source.window, source.transfer.next_window));
-                let mut options = source.window_options();
+                let mut store = Store::open(&source.instance, false)?;
                 if point.is_some() {
-                    // place_window uses the destination monitor's physical origin.
-                    options.centered = false;
-                } else if let Some((x, y)) = ui.window_position() {
-                    options = options.position(x + 32., y + 32.);
+                    // An explicit tear-off takes precedence over a saved position.
+                    store.startup.window = None;
+                }
+                let mut options = source.window_options(store.startup.window);
+                if store.startup.window.is_none() {
+                    if let Some(monitor) = ui.window_monitor() {
+                        options.size = super::placement::default_size(monitor.work_area);
+                    }
+                    if point.is_some() {
+                        options.centered = false;
+                    } else if let Some((x, y)) = ui.window_position() {
+                        options = options.position(x + 32., y + 32.);
+                    }
                 }
                 self.opening = Some(Opening {
                     window,
                     source: source.window,
+                    store,
                     tabs,
                     point,
                 });

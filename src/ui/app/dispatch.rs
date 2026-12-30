@@ -198,7 +198,10 @@ impl Workspace {
                 return Ok(());
             }
             Sidebar::Refresh => self.dashboard.next_sample = None,
-            Sidebar::TogglePin => self.dashboard.pinned = !self.dashboard.pinned,
+            Sidebar::TogglePin => {
+                self.dashboard.pinned = !self.dashboard.pinned;
+                self.dirty = true;
+            }
             Sidebar::Wider | Sidebar::Narrower | Sidebar::Reset => {
                 let mut preferred = self.settings.sidebar_width;
                 self.dashboard.adjust(ui, command, &mut preferred);

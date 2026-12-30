@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod access;
 mod dispatch;
+mod placement;
 mod transfer;
 
 use super::{
@@ -23,7 +24,7 @@ use crate::{
     i18n::{self, tr},
     profiles::{self, Profile},
     recent::{self, Change, History},
-    settings::{Bookmark, Layout, SavedGroup, Settings, Store},
+    settings::{Bookmark, Layout, SavedGroup, Settings, Store, WindowPlacement},
     ssh,
     terminal::Terminal,
     workspace::{Event, Job, Launch, LaunchHistory, Options, StopTarget, Worker},
@@ -78,6 +79,7 @@ struct Workspace {
     primary_selection: String,
     mode: Mode,
     maximized: bool,
+    placement: placement::Placement,
     palette: Palette,
     flyout: Flyout,
     page: Option<SettingsPage>,
@@ -139,7 +141,8 @@ impl TerraTerm {
     }
 
     pub fn window_options(&self) -> cpui::Options {
-        self.windows[0].window_options()
+        let main = &self.windows[0];
+        main.window_options(main.placement.normal)
     }
 }
 
@@ -158,11 +161,13 @@ impl Workspace {
             remote: super::ssh::Remote::new(pool),
             dashboard: super::dashboard::Dashboard::new(
                 store.directory().join(format!("remote-{instance}.json")),
+                store.startup.sidebar_pinned,
             ),
             locate: None,
             runtime,
             instance,
             ssh_path: store.directory().join("ssh.json"),
+            placement: placement::Placement::new(store.startup.window),
             store,
             page: None,
             settings_target: None,
@@ -191,17 +196,22 @@ impl Workspace {
         }
     }
 
-    fn window_options(&self) -> cpui::Options {
-        cpui::Options::new("TerraTerm · ReConsole")
+    fn window_options(&self, saved: Option<WindowPlacement>) -> cpui::Options {
+        let options = cpui::Options::new("TerraTerm · ReConsole")
             .app_id(recent::app_id(&self.instance))
-            .size(980, 600)
-            .min_size(720, 480)
-            .centered()
+            .min_size(placement::MIN_WIDTH, placement::MIN_HEIGHT)
             .decorations(false)
             .theme(self.settings.skin.ui())
             .text_scale(self.settings.ui_text_scale())
             .locale(i18n::locale())
-            .fonts(pane::render::fonts(&self.settings.font_list()))
+            .fonts(pane::render::fonts(&self.settings.font_list()));
+        match saved {
+            Some(normal) => options
+                .size(normal.width, normal.height)
+                .position(normal.x, normal.y)
+                .maximized(normal.maximized),
+            None => options.centered(),
+        }
     }
 
     fn send(&mut self, job: Job) -> io::Result<()> {
@@ -268,6 +278,7 @@ impl Workspace {
         };
         self.catalog.local = profiles::local(&self.settings.profiles).into();
         self.connect(ui)?;
+        let layout = std::mem::take(&mut self.store.startup);
         match launch {
             Launch::Recent(id) => self.send(Job::Replay(id, size)),
             Launch::Attach(name) => self.send(Job::Join(name, None, size)),
@@ -282,20 +293,17 @@ impl Workspace {
             }
             Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, LaunchHistory::Skip, size),
             Launch::Restore | Launch::New | Launch::Profile(_) => {
-                if matches!(launch, Launch::Restore) && self.settings.restore {
-                    let layout = self
-                        .store
-                        .layout()
-                        .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
-                    if !layout.tabs.is_empty() {
-                        crate::diagnostics::event("layout.restore.begin");
-                        self.restoring = Some((layout.active, layout.groups, size));
-                        self.dirty = true;
-                        for mark in layout.tabs {
-                            self.send(Job::Join(mark.name.clone(), Some(mark), size))?;
-                        }
-                        return Ok(());
+                if matches!(launch, Launch::Restore)
+                    && self.settings.restore
+                    && !layout.tabs.is_empty()
+                {
+                    crate::diagnostics::event("layout.restore.begin");
+                    self.restoring = Some((layout.active, layout.groups, size));
+                    self.dirty = true;
+                    for mark in layout.tabs {
+                        self.send(Job::Join(mark.name.clone(), Some(mark), size))?;
                     }
+                    return Ok(());
                 }
                 let requested = match &launch {
                     Launch::Restore if !self.settings.open_default_on_startup => return Ok(()),
@@ -366,7 +374,7 @@ impl Workspace {
         if !self.dirty || self.restoring.is_some() || self.chrome.captured() {
             return Ok(());
         }
-        let layout = if self.settings.restore {
+        let mut layout = if self.settings.restore {
             let mut layout = Layout::capture(
                 self.tabs.iter().map(|tab| (&tab.mark, tab.resident)),
                 &self.recent,
@@ -379,7 +387,10 @@ impl Workspace {
         } else {
             Layout::default()
         };
+        layout.window = self.placement.normal;
+        layout.sidebar_pinned = self.dashboard.pinned;
         self.store.remember(&layout)?;
+        self.placement.pending = None;
         self.dirty = false;
         Ok(())
     }
@@ -798,6 +809,9 @@ impl Workspace {
         #[cfg(terra_perf)]
         crate::perf::frame(ui);
         self.taskbar.bind(ui);
+        if !self.place(ui) {
+            return Ok(());
+        }
         let mut sidebar_width = self.settings.sidebar_width;
         let visible = self.dashboard.animate(ui, sidebar_width);
         let rect = self.viewport(ui);
@@ -1207,6 +1221,14 @@ impl App for TerraTerm {
         }
         if workspace.picker.is_some() {
             return false;
+        }
+        // A close can arrive during the resize debounce, including while
+        // minimized when a final repaint is not guaranteed.
+        if workspace.placement.pending.is_some() {
+            workspace.dirty = true;
+            if let Err(e) = workspace.persist() {
+                workspace.message = Some(e.to_string());
+            }
         }
         if !workspace.dirty
             && workspace.worker.as_ref().is_none_or(|w| w.pending == 0)
