@@ -106,7 +106,7 @@ impl Page {
         match self {
             Self::Commands => tr("Type a command…"),
             Self::Tabs => tr("Jump to a tab — its number or name"),
-            Self::Sessions => tr("Search running sessions and history…"),
+            Self::Sessions => tr("Search running sessions…"),
             Self::Recent | Self::RemoteHistory => tr("Search launch history…"),
             Self::RemoteHosts => tr("Search remote hosts…"),
             Self::HostActions => tr("Search host actions…"),
@@ -117,10 +117,6 @@ impl Page {
             _ => tr("Search names or commands…"),
         }
     }
-
-    pub(super) fn has_history(self) -> bool {
-        matches!(self, Self::Sessions | Self::Recent)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -129,19 +125,30 @@ enum SessionRow {
     Embedded(u32),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Title(&'static str),
+    History(usize),
+}
+
+enum LaunchRow {
+    Local(usize, RecentKind),
+    Remote(String, RecentKind),
+}
+
 struct Item {
     label: String,
     meta: String,
     icon: Option<Icon>,
     badge: Option<String>,
     kbd: Option<String>,
-    group: Option<&'static str>,
+    group: Option<Group>,
     mono: bool,
     search: String,
     host_pid: Option<u32>,
     session: Option<SessionRow>,
     action: Option<Action>,
-    remote_launch: Option<(String, RecentKind)>,
+    launch: Option<LaunchRow>,
 }
 
 impl Item {
@@ -166,25 +173,25 @@ impl Item {
             host_pid: None,
             session: None,
             action,
-            remote_launch: None,
+            launch: None,
         }
     }
 
     fn selectable(&self) -> bool {
-        self.action.is_some() || self.remote_launch.is_some()
+        self.action.is_some() || self.launch.is_some()
     }
 
-    fn history_kind(&self, local: Option<&Entry>) -> Option<RecentKind> {
-        if let Some((_, kind)) = &self.remote_launch {
-            return Some(*kind);
+    fn local_entry<'a>(&self, entries: &'a [Entry]) -> Option<&'a Entry> {
+        match self.launch {
+            Some(LaunchRow::Local(index, _)) => entries.get(index),
+            _ => None,
         }
-        local.map(|entry| {
-            if entry.serial.is_some() {
-                RecentKind::Serial
-            } else {
-                RecentKind::Shell
-            }
-        })
+    }
+
+    fn history_kind(&self) -> Option<RecentKind> {
+        match self.launch.as_ref()? {
+            LaunchRow::Local(_, kind) | LaunchRow::Remote(_, kind) => Some(*kind),
+        }
     }
 
     fn shell(&self) -> bool {
@@ -195,7 +202,7 @@ impl Item {
     }
 
     fn group(mut self, group: &'static str) -> Self {
-        self.group = Some(group);
+        self.group = Some(Group::Title(group));
         self
     }
 
@@ -209,26 +216,33 @@ impl Item {
         self
     }
 
-    fn launch(entry: &Entry) -> Self {
-        if let Some(link) = &entry.serial {
-            return Self::new(
-                &link.port,
-                &entry.profile,
-                Some(Icon::Usb),
-                Some(Action::Replay(entry.id.clone())),
-            )
-            .group(tr("Launch history"));
-        }
-        let mut item = Self::new(
-            format!("{} - {}", folder_name(&entry.directory), entry.profile),
-            entry.directory.to_string_lossy(),
-            Some(Icon::History),
-            Some(Action::Replay(entry.id.clone())),
-        )
-        .group(tr("Launch history"));
+    fn launch((index, entry): (usize, &Entry)) -> Self {
+        let (location, kind) = match &entry.serial {
+            Some(link) => (link.port.as_str().into(), RecentKind::Serial),
+            None => (entry.directory.to_string_lossy(), RecentKind::Shell),
+        };
+        let mut item = Self::new(&entry.profile, location, None, None);
+        item.launch = Some(LaunchRow::Local(index, kind));
         item.search.push(' ');
         item.search.push_str(&entry.command.to_lowercase());
         item
+    }
+
+    // Both snapshots are newest first. Rank each location by its first launch,
+    // keeping ties stable and retaining the original index or opaque remote ID.
+    fn append_history(items: &mut Vec<Self>, rows: impl Iterator<Item = Self>) {
+        items.extend(rows);
+        let mut first = std::collections::HashMap::new();
+        for (index, item) in items.iter_mut().enumerate() {
+            let key = (
+                item.history_kind() == Some(RecentKind::Serial),
+                item.meta.as_str(),
+            );
+            item.group = Some(Group::History(*first.entry(key).or_insert(index)));
+        }
+        if first.len() < items.len() {
+            items.sort_by_key(|item| item.group);
+        }
     }
 
     fn mono(mut self) -> Self {
@@ -244,16 +258,50 @@ enum Pick {
 }
 
 impl Item {
+    fn history_heading(&self, ui: &mut Ui<'_>, t: &Tokens, kind: RecentKind) {
+        let icon = if kind == RecentKind::Serial {
+            Icon::Usb
+        } else {
+            Icon::Folder
+        };
+        let height = Palette::row_height(ui);
+        let location = if self.meta.is_empty() {
+            tr("Not reported")
+        } else {
+            &self.meta
+        };
+        let (_, heading) = ui
+            .row()
+            .w_fill()
+            .h(height)
+            .px(14.)
+            .gap(8.)
+            .items_center()
+            .children_with_response(|ui| {
+                ui.icon(icon).size(16.).text_color(t.muted);
+                ui.text(location)
+                    .w_fill()
+                    .truncate()
+                    .text_size(FS_BODY)
+                    .font_weight(WEIGHT_TITLE)
+                    .text_color(t.text);
+            });
+        ui.tooltip(&heading, location);
+    }
+
     fn history_row(
         &self,
         ui: &mut Ui<'_>,
         t: &Tokens,
         alternative: Option<&str>,
         selected: bool,
-    ) -> (Response, Option<Pick>) {
+    ) -> Option<Pick> {
         use kit::IconButton;
+        let height = Palette::row_height(ui);
         ui.row()
             .w_fill()
+            .ml(30.)
+            .mr(6.)
             .gap(3.)
             .px(2.)
             .items_center()
@@ -268,27 +316,17 @@ impl Item {
                             .items_center()
                             .pl(6.)
                             .gap(8.)
-                            .py(7.)
+                            .h(height)
                             .children(|ui| {
-                                ui.icon(self.icon.unwrap_or(Icon::History))
-                                    .size(15.)
-                                    .text_color(t.muted);
-                                ui.column().w_fill().gap(2.).children(|ui| {
-                                    ui.text(&self.label)
-                                        .w_fill()
-                                        .truncate()
-                                        .text_size(FS_BODY)
-                                        .font_weight(WEIGHT_UI)
-                                        .text_color(t.text);
-                                    ui.text(&self.meta)
-                                        .w_fill()
-                                        .truncate()
-                                        .text_size(FS_CAPTION)
-                                        .text_color(t.muted);
-                                });
+                                ui.icon(Icon::History).size(15.).text_color(t.muted);
+                                ui.text(&self.label)
+                                    .w_fill()
+                                    .truncate()
+                                    .text_size(FS_BODY)
+                                    .text_color(t.text);
                             });
                     });
-                ui.tooltip(&body, &self.meta);
+                ui.tooltip(&body, format_args!("{}\n{}", self.label, self.meta));
                 let choose = alternative.is_some_and(|tip| {
                     kit::icon_button(
                         ui,
@@ -309,14 +347,13 @@ impl Item {
                     false,
                 )
                 .clicked();
-                let pick = if remove {
+                if remove {
                     Some(Pick::Remove)
                 } else if choose {
                     Some(Pick::Choose)
                 } else {
                     body.clicked().then_some(Pick::Replay)
-                };
-                (body, pick)
+                }
             })
     }
 }
@@ -428,11 +465,8 @@ impl Palette {
         settings: &Settings,
         catalog: &Catalog,
     ) {
-        let parent = self
-            .surface
-            .page()
-            .is_some_and(Page::has_history)
-            .then(|| Box::new(std::mem::take(self)));
+        let parent =
+            (self.surface.page() == Some(Page::Recent)).then(|| Box::new(std::mem::take(self)));
         self.begin(Surface::Page(Page::Local));
         self.parent = parent;
         self.folder = Some(folder);
@@ -708,16 +742,9 @@ impl Palette {
         first
     }
 
-    fn delete_selected(&mut self, tabs: &[Tab], history_only: bool) -> Option<Action> {
+    fn delete_selected(&mut self, tabs: &[Tab]) -> Option<Action> {
         let item = &self.items[*self.visible.get(self.selected)?];
         let action = item.action.as_ref()?;
-        if let Action::Replay(id) = action {
-            self.focus_search = true;
-            return Some(Action::ForgetRecent(id.clone()));
-        }
-        if history_only {
-            return None;
-        }
         let pid = item.host_pid?;
         let target = match action {
             Action::Access(open) => open.detached_target()?,
@@ -745,9 +772,9 @@ impl Palette {
         tabs: &[Tab],
         catalog: Option<&Catalog>,
     ) -> Option<Action> {
-        let entries = catalog
-            .filter(|_| page.has_history())
-            .map_or(&[][..], |c| c.entries.as_ref());
+        let sessions = page == Page::Sessions;
+        let history_page = matches!(page, Page::Recent | Page::RemoteHistory);
+        let refreshable = sessions || history_page;
         let details = matches!(page, Page::Sessions | Page::Tabs | Page::SessionActions)
             && ui.input().preedit.is_empty()
             && ui.take_key(Key::F2);
@@ -795,16 +822,10 @@ impl Palette {
         let mut action = None;
         let down = !composing && ui.take_key(Key::Down);
         let up = !composing && ui.take_key(Key::Up);
-        let remote_history = matches!(self.surface, Surface::RemoteHistory(_));
-        let has_history = page.has_history() || remote_history;
-        let has_entries = if remote_history {
-            !self.items.is_empty()
-        } else {
-            page.has_history() && !entries.is_empty()
-        };
-        let history_keys = has_history && !composing && ui.window_focused();
+        let has_entries = history_page && !self.items.is_empty();
+        let keyboard = !composing && ui.window_focused();
         let plain_delete = ui.input().shortcuts.contains(&Shortcut::new(Key::Delete));
-        let delete = history_keys && self.delete_pressed(ui);
+        let delete = refreshable && keyboard && self.delete_pressed(ui);
         let remote = match &self.surface {
             Surface::Remote(launcher) => Some(launcher.as_ref()),
             _ => None,
@@ -813,15 +834,16 @@ impl Palette {
         let saved = remote.map_or(0, Launcher::editable_count);
         let edit = saved != 0 && !composing && ui.take_key(Key::F2);
         let can_pick_folder = page == Page::Local && self.folder.is_none() && !browsing;
-        let tab = (history_keys || can_pick_folder && !composing && ui.window_focused())
+        let tab = (history_page || can_pick_folder)
+            && keyboard
             && !ctrl
             && !shift
             && ui.take_key(Key::Tab);
-        let mut clear = delete && ctrl && shift;
-        if up || down || !history_keys || ui.input().pressed || clear {
+        let mut clear = has_entries && delete && ctrl && shift;
+        if up || down || !keyboard || ui.input().pressed || delete && !plain_delete {
             self.confirm_stop = None;
         }
-        let mut refresh = !composing && has_history && ui.take_key(Key::F5);
+        let mut refresh = !composing && refreshable && ui.take_key(Key::F5);
         let mut scroll = down || up || self.focus_search;
         if let Some(folder) = &self.folder {
             ui.column().w_fill().px(12.).py(8.).children(|ui| {
@@ -841,32 +863,23 @@ impl Palette {
         let groups = self.filter(jump.is_some());
         self.navigate(up, down);
         let mut history_pick = None;
-        if delete && !clear && (plain_delete || ctrl) && !up && !down {
-            if remote_history {
-                history_pick = self.visible.get(self.selected).map(|&i| (i, Pick::Remove));
-            } else {
-                action = self.delete_selected(tabs, !plain_delete);
-            }
-        }
         let count = self.visible.len();
-        let history_start = self.items.len() - entries.len();
-        let session_count = if page == Page::Sessions {
+        let content = if sessions {
+            if delete && plain_delete && !ctrl && !shift && !up && !down {
+                action = self.delete_selected(tabs);
+            }
             let header = ui
                 .column()
                 .w_fill()
                 .px(8.)
-                .children(|ui| dashboard::session_header(ui, t, history_start, None));
+                .children(|ui| dashboard::session_header(ui, t, self.items.len(), None));
             action = action.or(header);
-            self.visible.partition_point(|&i| i < history_start)
+            dashboard::timeline_height(ui, count)
+        } else if history_page {
+            (count + groups) as f32 * Self::row_height(ui)
         } else {
-            0
-        };
-        let rows = if has_history {
-            dashboard::timeline_height(ui, session_count) + (count - session_count) as f32 * 48.
-        } else {
-            count as f32 * Self::row_height(ui)
-        };
-        let content = rows + groups as f32 * 30. + 10.;
+            count as f32 * Self::row_height(ui) + groups as f32 * 30.
+        } + 10.;
         let height = (ui.window_size().1 * 0.58).min(420.).min(content.max(52.));
         ui.scroll().w_fill().h(height).py(4.).children(|ui| {
             if let Some(path) = jump {
@@ -883,51 +896,56 @@ impl Palette {
             }
             if count == 0 {
                 ui.column().w_fill().py(16.).center().children(|ui| {
-                    ui.text(if page == Page::Recent && entries.is_empty() {
-                        tr("No recent local launches")
-                    } else if remote_history && !has_entries {
-                        tr("No recent launches")
-                    } else {
-                        tr("No matches")
+                    ui.text(match page {
+                        Page::Sessions if self.items.is_empty() => tr("No running sessions"),
+                        Page::Recent if !has_entries => tr("No recent local launches"),
+                        Page::RemoteHistory if !has_entries => tr("No recent launches"),
+                        _ => tr("No matches"),
                     })
                     .text_size(FS_LABEL)
                     .text_color(t.muted);
                 });
                 return;
             }
-            let mut group: Option<&str> = None;
+            let mut group = None;
             for (row, &index) in self.visible.iter().enumerate() {
                 let item = &self.items[index];
-                if item.group.is_some() && item.group != group {
-                    group = item.group;
+                let heading = item.group.is_some() && item.group != group;
+                group = item.group;
+                if heading && let Some(Group::Title(title)) = group {
                     ui.column().px(12.).pt(8.).pb(4.).children(|ui| {
-                        kit::group_title(ui, group.unwrap_or_default(), t.faint);
+                        kit::group_title(ui, title, t.faint);
                     });
                 }
                 let picked = self.selected == row && item.selectable();
-                let local = index
-                    .checked_sub(history_start)
-                    .and_then(|i| entries.get(i));
-                let id = item
-                    .remote_launch
-                    .as_ref()
-                    .map(|(id, _)| id)
-                    .or_else(|| local.map(|e| &e.id));
+                let local = catalog.and_then(|c| item.local_entry(&c.entries));
+                let id = match &item.launch {
+                    Some(LaunchRow::Remote(id, _)) => Some(id),
+                    _ => local.map(|e| &e.id),
+                };
                 ui.key((index, id, item.host_pid), |ui| {
                     let armed = picked && self.confirm_stop.is_some();
                     let alternate = picked && (tab || ctrl && enter);
-                    if let Some(kind) = item.history_kind(local) {
+                    if let Some(kind) = item.history_kind() {
                         let tip = match kind {
                             RecentKind::Serial if local.is_some() => Some(tr("Configure port…")),
                             RecentKind::ReplayOnly => None,
                             _ => Some(tr("Open with profile…")),
                         };
-                        let (hit, click) = item.history_row(ui, t, tip, picked);
+                        // Reveal the path with its first matching child, including
+                        // when filtering hides the group's most recent launch.
+                        let (click, hit) = ui.column().w_fill().children_with_response(|ui| {
+                            if heading {
+                                item.history_heading(ui, t, kind);
+                            }
+                            item.history_row(ui, t, tip, picked)
+                        });
                         if picked && scroll {
                             ui.scroll_into_view(&hit);
                         }
                         let pick = if delete {
-                            None
+                            (picked && !clear && (plain_delete || ctrl) && !up && !down)
+                                .then_some(Pick::Remove)
                         } else if alternate {
                             tip.map(|_| Pick::Choose)
                         } else if picked && enter {
@@ -978,7 +996,7 @@ impl Palette {
                                     catalog,
                                     picked,
                                     row == 0,
-                                    row + 1 == session_count,
+                                    row + 1 == count,
                                     key,
                                 )
                             }
@@ -992,7 +1010,7 @@ impl Palette {
                                     tab,
                                     picked,
                                     row == 0,
-                                    row + 1 == session_count,
+                                    row + 1 == count,
                                     key,
                                 )
                             }
@@ -1075,10 +1093,7 @@ impl Palette {
             .children(|ui| {
                 let index = self.visible.get(self.selected).copied();
                 let selected = index.map(|i| &self.items[i]);
-                let history = index.and_then(|i| {
-                    let local = i.checked_sub(history_start).and_then(|i| entries.get(i));
-                    self.items[i].history_kind(local)
-                });
+                let history = selected.and_then(Item::history_kind);
                 let hint = |ui: &mut Ui<'_>, key: &str, icon, label: &str| {
                     kit::divider(ui, t);
                     choice::hint(ui, t, key, icon, label);
@@ -1141,7 +1156,7 @@ impl Palette {
                     .text_size(FS_LABEL)
                     .text_color(if shift { t.accent } else { t.muted });
                 }
-                if has_history {
+                if refreshable {
                     refresh |= kit::chrome_button(ui, t, Icon::Refresh, tr("Refresh"), "F5");
                     if has_entries {
                         clear |= kit::chrome_button(
@@ -1396,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_requires_the_same_host_twice_but_history_is_removed_immediately() {
+    fn delete_requires_the_same_host_twice() {
         let mut palette = Palette::default();
         let session = |pid| {
             let open = Identity::local("run-a", pid).open("cmd", false);
@@ -1405,23 +1420,13 @@ mod tests {
             item
         };
         palette.items.push(session(10));
-        palette.items.push(Item::new(
-            "cmd",
-            "",
-            None,
-            Some(Action::Replay("launch".into())),
-        ));
-        palette.visible.extend([0, 1]);
-        assert!(palette.delete_selected(&[], false).is_none());
+        palette.visible.push(0);
+        assert!(palette.delete_selected(&[]).is_none());
         palette.items[0] = session(20);
-        assert!(palette.delete_selected(&[], false).is_none());
-        assert!(matches!(palette.delete_selected(&[], false),
+        assert!(palette.delete_selected(&[]).is_none());
+        assert!(matches!(palette.delete_selected(&[]),
             Some(Action::Stop(StopTarget::Session { name, pid: 20, attached:false })) if name == "run-a"));
         assert!(palette.confirm_stop.is_none());
-        palette.selected = 1;
-        assert!(
-            matches!(palette.delete_selected(&[], false), Some(Action::ForgetRecent(id)) if id == "launch")
-        );
     }
 
     #[test]
@@ -1610,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn only_running_hosts_and_replayable_history_are_listed() {
+    fn sessions_and_history_search_separate_catalogs() {
         let settings = Settings::default();
         let mut palette = Palette::default();
         let mut catalog = Catalog::default();
@@ -1646,7 +1651,7 @@ mod tests {
             command: "cmd /d".into(),
         }]);
         palette.show(Page::Sessions, &[], &settings, &catalog);
-        assert_eq!(palette.items.len(), 4);
+        assert_eq!(palette.items.len(), 3);
         assert_eq!(palette.items[0].label, "busy");
         assert!(palette.items[0].action.is_none());
         let Some(Action::Access(open)) = &palette.items[1].action else {
@@ -1656,17 +1661,22 @@ mod tests {
             matches!(&open.launch,crate::remote::Launch::Attach{name,pid:123} if name == "free")
         );
         assert!(palette.items[2].action.is_none());
-        assert!(matches!(&palette.items[3].action, Some(Action::Replay(id)) if id == "saved"));
-        palette.visible.extend(0..4);
+        palette.filter(false);
         palette.navigate(false, false);
         assert_eq!(palette.selected, 1);
         palette.navigate(true, false);
-        assert_eq!(palette.selected, 3);
-        palette.navigate(false, true);
         assert_eq!(palette.selected, 1);
+        palette.query = "cmd /d".into();
+        palette.filter(false);
+        assert!(palette.visible.is_empty());
         palette.show(Page::Recent, &[], &settings, &catalog);
-        assert_eq!(palette.items.len(), 1);
-        assert!(matches!(&palette.items[0].action, Some(Action::Replay(id)) if id == "saved"));
-        assert!(palette.items[0].search.contains("cmd /d"));
+        palette.query = "free".into();
+        palette.filter(false);
+        assert!(palette.visible.is_empty());
+        palette.query = "cmd /d".into();
+        palette.filter(false);
+        assert_eq!(palette.visible.len(), 1);
+        let history = &palette.items[palette.visible[0]];
+        assert_eq!(history.local_entry(&catalog.entries).unwrap().id, "saved");
     }
 }

@@ -33,10 +33,7 @@ impl Workspace {
             Page::Commands => self
                 .palette
                 .target(self.current().map(|i| self.tabs[i].pane.id())),
-            Page::Sessions => {
-                self.send(Job::Sessions)?;
-                self.send(Job::History(Change::Refresh))?;
-            }
+            Page::Sessions => self.send(Job::Sessions)?,
             Page::Recent => self.send(Job::History(Change::Refresh))?,
             Page::RemoteHosts => {
                 self.load_hosts()?;

@@ -292,10 +292,11 @@ impl Palette {
                     self.items.push(item);
                 }
             }
+            Page::Recent => Item::append_history(
+                &mut self.items,
+                catalog.entries.iter().enumerate().map(Item::launch),
+            ),
             _ => {}
-        }
-        if page.has_history() {
-            self.items.extend(catalog.entries.iter().map(Item::launch));
         }
     }
 }

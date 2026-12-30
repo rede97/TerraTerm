@@ -77,7 +77,9 @@ The refresh button beside the sidebar pin and **Refresh sidebar** in the command
 
 The sidebar shows live sessions only. **Session** is a fixed heading: its history button opens the launch history palette for that host and service, and **+** opens its terminal picker. Both actions are available even when no sessions are running, subject to the remote service’s capabilities.
 
-`Ctrl+Shift+R` searches local sessions and history together; `Ctrl+Shift+H` searches history alone. In the palette, hover over a history row for the full path. Click the row to repeat the launch, the arrow to choose a different terminal in that folder or on that serial device, or **×** to remove just that entry. The trash button clears only the selected service's history after confirmation, never its sessions.
+`Ctrl+Shift+R` lists and searches running sessions only. Press `Ctrl+Shift+H` or click the history button beside **Session** to open launch history separately.
+
+Local and remote history group terminals by working directory, most recently used first. Serial launches are grouped by port. Hover for the full path. Arrow keys move between the indented launches, skipping headings. Click a launch to repeat it, the arrow to choose a different terminal in that folder or on that serial device, or **×** to remove just that entry. The trash button clears only the selected service's history after confirmation, never its sessions.
 
 Right-click a tab or a running session, or click the **Info** icon beside a session, to open the same searchable **Session actions** palette. The heading identifies the selected session, not necessarily the active tab. **Session details** shows its profile, executable, directory, host PID, grid, uptime and available scrollback and connection information. Remote arguments are not displayed. Profile names reflect current templates. `F5` refreshes details; `Esc` returns to the previous picker.
 
@@ -246,7 +248,7 @@ Hold `Ctrl` over a link to preview its destination, then click to open it. HTTP(
 | `Ctrl+Shift+O` | Open a folder with a profile |
 | `Ctrl+P` / `Ctrl+Tab` | Find a tab by name or number / return to the previous tab |
 | `Ctrl+Shift+B` | Toggle sidebar |
-| `Ctrl+Shift+R` | Running sessions and launch history |
+| `Ctrl+Shift+R` | Running sessions |
 | `Ctrl+Shift+H` | Recent launches |
 | `Ctrl+Shift+F` | Find text in the terminal |
 | `Ctrl+Shift+L` | Port forwarding for the current russh connection |

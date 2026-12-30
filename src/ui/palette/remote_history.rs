@@ -2,8 +2,8 @@
 //! The surface owns one service snapshot and its outstanding RPC. Only a picked
 //! row becomes a launch action; remote IDs never become local replay actions.
 use super::{
-    Action, Catalog, Icon, Item, Key, Page, Palette, RecentKind, Settings, Surface, Tokens, Ui,
-    kit, tr,
+    Action, Catalog, Icon, Item, Key, LaunchRow, Page, Palette, RecentKind, Settings, Surface,
+    Tokens, Ui, kit, tr,
 };
 use crate::{
     remote::{
@@ -34,13 +34,11 @@ use super::Pick;
 
 impl Item {
     fn remote_launch(entry: Recent) -> Self {
-        let icon = match entry.kind {
-            RecentKind::Serial => Icon::Usb,
-            _ => Icon::History,
+        let mut item = match entry.kind {
+            RecentKind::Serial => Self::new(entry.detail, entry.label, None, None),
+            _ => Self::new(entry.label, entry.detail, None, None),
         };
-        let mut item =
-            Self::new(entry.label, entry.detail, Some(icon), None).group(tr("Launch history"));
-        item.remote_launch = Some((entry.id, entry.kind));
+        item.launch = Some(LaunchRow::Remote(entry.id, entry.kind));
         item
     }
 }
@@ -84,7 +82,7 @@ impl History {
             }
             State::Loading(request) => {
                 if let Some(reply) = request.poll() {
-                    items.extend(reply?.into_iter().map(Item::remote_launch));
+                    Item::append_history(items, reply?.into_iter().map(Item::remote_launch));
                     self.state = State::Ready;
                 }
             }
@@ -100,13 +98,23 @@ impl History {
         pick: Pick,
     ) -> Option<Action> {
         let item = &items[index];
-        let (id, kind) = item.remote_launch.as_ref()?;
+        let LaunchRow::Remote(id, kind) = item.launch.as_ref()? else {
+            return None;
+        };
         match pick {
             Pick::Replay => Some(
                 Open {
                     target: Some(self.target.clone()),
                     launch: Launch::Replay(id.clone()),
-                    label: format!("{} · {}", self.target.host.alias, item.label),
+                    label: format!(
+                        "{} · {}",
+                        self.target.host.alias,
+                        if *kind == RecentKind::Serial {
+                            &item.meta
+                        } else {
+                            &item.label
+                        }
+                    ),
                     focus_only: false,
                 }
                 .action(),
@@ -114,7 +122,7 @@ impl History {
             Pick::Choose => {
                 let location = match kind {
                     RecentKind::Shell => Location::Shell(item.meta.clone()),
-                    RecentKind::Serial => Location::Serial(item.label.clone()),
+                    RecentKind::Serial => Location::Serial(item.meta.clone()),
                     RecentKind::ReplayOnly => return None,
                 };
                 Some(Action::NewRemote(
@@ -265,12 +273,15 @@ mod tests {
                 unreachable!()
             };
             history.state = State::Ready;
-            self.palette.items.extend(
+            Item::append_history(
+                &mut self.palette.items,
                 [
                     ("same", "bash", "/srv/项目 A", RecentKind::Shell),
                     ("device", "COM9", "9600", RecentKind::Serial),
                     ("unsafe", "sh", "relative", RecentKind::ReplayOnly),
+                    ("older", "zsh", "/srv/项目 A", RecentKind::Shell),
                 ]
+                .into_iter()
                 .map(|(id, label, detail, kind)| {
                     Item::remote_launch(Recent {
                         id: id.into(),
@@ -282,6 +293,81 @@ mod tests {
             );
             target
         }
+    }
+
+    #[test]
+    fn grouped_launches_keep_their_ids_and_directories_after_navigation_and_filtering() {
+        let mut picker = Picker::default();
+        let mut ctx = Context::new(picker.settings.skin.ui());
+        ctx.set_window_focused(true);
+        let mut surface = Offscreen::new(800., 480., 1.).unwrap();
+        let target = picker.open("lab");
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(matches!(picker.action.take(), Some(Action::Access(open))
+            if open.target.as_ref() == Some(&target) && matches!(&open.launch, Launch::Replay(id) if id == "older")));
+
+        let entry = |id: &str, path: &str, profile: &str| crate::recent::Entry {
+            id: id.into(),
+            directory: path.into(),
+            profile: profile.into(),
+            command: format!("{profile}.exe"),
+            serial: None,
+        };
+        picker.catalog.entries = [
+            entry("new", r"D:\src\app", "PowerShell"),
+            entry("other", r"C:\src\app", "cmd"),
+            entry("older", r"D:\src\app", "cmd"),
+        ]
+        .into();
+        picker
+            .palette
+            .show(Page::Sessions, &[], &picker.settings, &picker.catalog);
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.command = true;
+        ctx.input.shift = true;
+        ctx.input
+            .push_shortcut(cpui::Shortcut::new(Key::Delete).ctrl().shift());
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.command = false;
+        ctx.input.shift = false;
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(picker.action.is_none());
+        ctx.input.push_key(Key::F5);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(matches!(
+            picker.action.take(),
+            Some(Action::Show(Page::Sessions))
+        ));
+
+        picker
+            .palette
+            .show(Page::Recent, &[], &picker.settings, &picker.catalog);
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_key(Key::Tab);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(
+            matches!(picker.action.take(), Some(Action::OpenWith(p)) if p == std::path::Path::new(r"D:\src\app"))
+        );
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(matches!(picker.action.take(), Some(Action::Replay(id)) if id == "older"));
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut picker);
+        assert!(matches!(picker.action.take(), Some(Action::Replay(id)) if id == "other"));
+        ctx.input.text.push_str(r"D:\src cmd.exe");
+        ctx.frame(&mut surface, &mut picker);
+        ctx.input.push_shortcut(cpui::Shortcut::new(Key::Delete));
+        ctx.frame(&mut surface, &mut picker);
+        assert!(matches!(picker.action.take(), Some(Action::ForgetRecent(id)) if id == "older"));
     }
 
     #[test]

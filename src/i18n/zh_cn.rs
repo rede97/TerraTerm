@@ -352,7 +352,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Recent launches" => "最近启动",
         "Running sessions" => "运行中",
         "Launch history" => "启动历史",
-        "Search running sessions and history…" => "搜索运行中的会话和启动历史…",
+        "Search running sessions…" => "搜索运行中的会话…",
         "Search launch history…" => "搜索启动历史…",
         "No recent local launches" => "暂无本地启动历史",
         "Choose a folder for this shell" => "选择工作目录并启动此终端",
