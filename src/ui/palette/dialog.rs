@@ -12,10 +12,11 @@ impl Palette {
         settings: &Settings,
         catalog: &Catalog,
     ) -> io::Result<Option<Action>> {
-        let current = self.current(tabs);
+        let index = self.current_index(tabs);
+        let current = index.map(|i| &tabs[i]);
         let has_embedded = page == Page::CloseWindow && tabs.iter().any(Tab::embedded);
         let mut action = None;
-        let (mut primary, mut secondary, mut danger, mut cancel) = (false, false, false, false);
+        let (mut primary, mut danger, mut cancel) = (false, false, false);
         ui.column()
             .w_fill()
             .px(20.)
@@ -34,55 +35,30 @@ impl Palette {
                     });
                 }
                 Surface::Serial(editor) => editor.ui(ui,t,&settings.serials,&catalog.ports),
-                Surface::Page(Page::Details | Page::Terminate) => {
-                    let Some(tab) = current else {
+                Surface::Page(Page::Terminate) => {
+                    let Some(i) = index else {
                         ui.text(tr("The session was disconnected")).text_color(t.muted);
                         return;
                     };
-                    let mark = &tab.mark;
-                    ui.text(tab.label())
-                        .font(TAB_FONT)
-                        .text_size(FS_BODY)
-                        .font_weight(WEIGHT_TITLE)
-                        .truncate()
-                        .text_color(t.text);
-                    if let Some(peer)=tab.pane.shared(){
-                        ui.text(peer.status()).text_size(FS_LABEL).text_color(t.warn);
-                        if let Some((target,name,pid))=peer.session(){
-                            if let Some(target)=target{ui.text(format_args!("{} · {}",target.host.endpoint(),target.service)).w_fill().truncate().text_color(t.muted);}
-                            ui.text(format_args!("{name} · PID {pid}")).w_fill().truncate().mono().text_size(FS_LABEL).text_color(t.muted);
-                        }
-                        ui.text(tr("Closing this view never stops the host. Input is exclusive; ask the active client to detach first.")).w_fill().text_size(FS_LABEL).text_color(t.muted);
-                        return;
-                    }
-                    if let Some(client) = tab.pane.ssh() {
-                        ui.text(&client.endpoint).w_fill().truncate().mono().text_color(t.muted);
+                    let tab = &tabs[i];
+                    ui.column().w_fill().gap(5.).children(|ui| {
+                        kit::tab_summary(ui, t, i + 1, tab, true);
+                    });
+                    if tab.embedded() {
                         ui.text(tr("Built-in SSH is temporary and cannot detach.")).w_fill().text_size(FS_LABEL).text_color(t.warn);
-                        if page==Page::Details && kit::button(ui,t,tr("Port forwarding"),ButtonKind::Link,0.,Some(Icon::ArrowLeftRight),false){
-                            action=Some(Action::Forwards(mark.name.clone()));
-                        }
-                        if page==Page::Terminate {ui.text(tr("Disconnecting closes all forwards.")).text_color(t.muted);}
+                        ui.text(tr("Disconnecting closes all forwards.")).text_color(t.muted);
                         return;
                     }
-                    ui.text(format_args!("{}   /   PID {}", mark.name, mark.pid))
-                        .font(CHROME_MONO)
-                        .text_size(FS_LABEL)
-                        .text_color(t.muted);
-                    ui.text(if tab.resident { tr("Persistent session") } else { tr("Unmarked session") })
-                        .text_size(FS_LABEL)
-                        .text_color(t.muted);
-                    if page == Page::Terminate {
-                        ui.text(tr("Detach keeps the process running. Reconnect from Sessions."))
-                            .w_fill()
-                            .text_size(FS_BODY)
-                            .line_height(20.)
-                            .text_color(t.text);
-                        ui.text(tr("Ending the process discards unsaved work."))
-                            .w_fill()
-                            .text_size(FS_BODY)
-                            .line_height(20.)
-                            .text_color(t.text);
-                    }
+                    ui.text(tr("Detach keeps the process running. Reconnect from Sessions."))
+                        .w_fill()
+                        .text_size(FS_BODY)
+                        .line_height(20.)
+                        .text_color(t.text);
+                    ui.text(tr("Ending the process discards unsaved work."))
+                        .w_fill()
+                        .text_size(FS_BODY)
+                        .line_height(20.)
+                        .text_color(t.text);
                 }
                 Surface::Page(Page::CloseWindow) => {
                     if has_embedded {
@@ -125,46 +101,8 @@ impl Palette {
                     false,
                 );
             }
-            Page::Details | Page::Terminate if current.is_none() => {
+            Page::Terminate if current.is_none() => {
                 cancel = kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 88., None, false);
-            }
-            Page::Details | Page::Terminate if current.is_some_and(Tab::shared) => {
-                if let Some(tab) = current
-                    && tab.kind() == Kind::Viewer
-                    && kit::button(
-                        ui,
-                        t,
-                        tr("Connect when free"),
-                        ButtonKind::Link,
-                        0.,
-                        Some(Icon::Keyboard),
-                        false,
-                    )
-                {
-                    action = Some(Action::Claim(tab.mark.name.clone()));
-                }
-                cancel = kit::button(ui, t, tr("Done"), ButtonKind::Ghost, 0., None, false);
-                primary = kit::button(
-                    ui,
-                    t,
-                    tr("Close connection"),
-                    ButtonKind::Primary,
-                    0.,
-                    None,
-                    false,
-                );
-            }
-            Page::Details if current.is_some_and(Tab::embedded) => {
-                secondary = kit::button(
-                    ui,
-                    t,
-                    tr("Disconnect…"),
-                    ButtonKind::Danger,
-                    0.,
-                    None,
-                    false,
-                );
-                cancel = kit::button(ui, t, tr("Done"), ButtonKind::Primary, 80., None, false);
             }
             Page::Terminate if current.is_some_and(Tab::embedded) => {
                 (cancel, danger) = kit::confirm_actions(
@@ -176,23 +114,6 @@ impl Palette {
                     88.,
                     false,
                 );
-            }
-            Page::Details => {
-                if kit::button(
-                    ui,
-                    t,
-                    tr("Copy name"),
-                    ButtonKind::Ghost,
-                    0.,
-                    Some(Icon::Copy),
-                    false,
-                ) && let Some(tab) = current
-                {
-                    ui.copy_text(&tab.mark.name);
-                }
-                ui.spacer();
-                secondary = kit::button(ui, t, tr("Close…"), ButtonKind::Danger, 0., None, false);
-                primary = kit::button(ui, t, tr("Detach"), ButtonKind::Primary, 88., None, false);
             }
             Page::Terminate | Page::CloseWindow => {
                 let window = page == Page::CloseWindow;
@@ -252,10 +173,7 @@ impl Palette {
                     Box::new(std::mem::take(&mut editor.draft)),
                 ));
             }
-            Surface::Page(Page::Details) if secondary => {
-                action = Some(Action::Show(Page::Terminate))
-            }
-            Surface::Page(Page::Details | Page::Terminate) if primary => {
+            Surface::Page(Page::Terminate) if primary => {
                 action = current.map(|tab| Action::Detach(tab.mark.name.clone()));
             }
             Surface::Page(Page::Terminate) if danger => {

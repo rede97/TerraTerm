@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::ui::kit::ButtonKind;
 use remote::catalog::{InstalledKey, Request};
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 use std::{
@@ -177,7 +176,13 @@ impl Form {
                 if let Some(key) = &self.preview {
                     ui.row().w_fill().gap(6.).items_center().children(|ui| {
                         ui.text(&key.fingerprint).w_fill().mono().text_size(FS_LABEL).text_color(t.text);
-                        if kit::square_button(ui, t, Icon::Copy, 24., tr("Copy fingerprint"), false) {
+                        if ui.button(tr("Copy fingerprint"))
+                            .icon(Icon::Copy)
+                            .icon_only()
+                            .small()
+                            .tooltip(tr("Copy fingerprint"))
+                            .clicked()
+                        {
                             ui.copy_text(&key.fingerprint);
                         }
                     });
@@ -197,17 +202,20 @@ impl Form {
             ui.row().w_fill().gap(6.).pt(12.).children(|ui| {
                 ui.spacer();
                 if matches!(self.state, State::Done(_)) {
-                    if kit::button(ui, t, tr("Done"), ButtonKind::Primary, 80., None, false) {
+                    if ui.button(tr("Done")).primary().clicked() {
                         ui.close_dialog(DIALOG);
                     }
                     return;
                 }
-                if kit::button(ui, t, tr("Cancel"), ButtonKind::Ghost, 80., None, false) {
+                if ui.button(tr("Cancel")).ghost().clicked() {
                     ui.close_dialog(DIALOG);
                     return;
                 }
                 if matches!(self.state, State::Edit)
-                    && kit::button(ui, t, tr("Install"), ButtonKind::Primary, 80., None, changed || self.preview.is_none())
+                    && ui.button(tr("Install"))
+                        .primary()
+                        .disabled(changed || self.preview.is_none())
+                        .clicked()
                     && let Some(key) = &self.preview
                 {
                     self.error = None;

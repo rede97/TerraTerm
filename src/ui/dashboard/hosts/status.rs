@@ -141,11 +141,11 @@ impl Form {
                         ui.text(tr("Last 60 seconds · 0–100%")).text_size(FS_CAPTION).text_color(t.muted);
                     }
                     ui.spacer();
-                    if self.error.is_some() && kit::button(ui,t,tr("Retry"),kit::ButtonKind::Ghost,72.,None,false) {
+                    if self.error.is_some() && ui.button(tr("Retry")).ghost().clicked() {
                         self.error=None;
                         ui.request_repaint();
                     }
-                    if kit::button(ui,t,tr("Done"),kit::ButtonKind::Primary,76.,None,false) {
+                    if ui.button(tr("Done")).primary().clicked() {
                         ui.close_dialog(DIALOG);
                     }
                 });

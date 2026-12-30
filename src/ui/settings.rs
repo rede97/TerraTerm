@@ -94,6 +94,7 @@ enum Setting {
     Language,
     DeviceName,
     Restore,
+    OpenDefault,
     InlineTabConfirm,
     History,
     Ime,
@@ -106,6 +107,7 @@ enum Setting {
     Alignment,
     PartialHistory,
     DefaultProfile,
+    ShowSerial,
     SerialMode,
     SerialProfile,
 }
@@ -172,6 +174,16 @@ impl SettingRow {
             label: "Reconnect tabs on startup",
             description: Some(
                 "Reconnect persistent tabs left open at window close. Click a tab number to toggle persistence. Manually detached tabs stay in Sessions.",
+            ),
+        },
+        Self {
+            setting: Setting::OpenDefault,
+            panel: Panel::General,
+            group: "Session",
+            key: "open-default-on-startup",
+            label: "Open default terminal on startup",
+            description: Some(
+                "Applies only to normal startup with no restored tabs. Turn off to show shortcuts instead. Explicit launches are unaffected.",
             ),
         },
         Self {
@@ -281,6 +293,16 @@ impl SettingRow {
             description: Some("Used by the + button and the command palette."),
         },
         Self {
+            setting: Setting::ShowSerial,
+            panel: Panel::Serial,
+            group: "Quick connect",
+            key: "show-serial",
+            label: "Show serial ports",
+            description: Some(
+                "Show serial options in launchers and scan for COM ports when opening the new tab menu.",
+            ),
+        },
+        Self {
             setting: Setting::SerialMode,
             panel: Panel::Serial,
             group: "Quick connect",
@@ -314,6 +336,7 @@ impl SettingRow {
 pub(super) enum SettingsTarget {
     Manage,
     Service,
+    Ssh,
     NewShell,
     NewSsh,
 }
@@ -372,6 +395,7 @@ impl Page {
             self.panel = match target {
                 SettingsTarget::Manage => Panel::Profile,
                 SettingsTarget::Service => Panel::Service,
+                SettingsTarget::Ssh => Panel::Ssh,
                 SettingsTarget::NewShell => {
                     self.profiles.new_profile(ui);
                     Panel::Profile
@@ -399,6 +423,7 @@ impl Page {
             Setting::Language => d.language != s.language,
             Setting::DeviceName => !d.device_name.is_empty(),
             Setting::Restore => d.restore != s.restore,
+            Setting::OpenDefault => d.open_default_on_startup != s.open_default_on_startup,
             Setting::InlineTabConfirm => d.inline_tab_confirm != s.inline_tab_confirm,
             Setting::History => d.scrollback_rows != s.scrollback_rows,
             Setting::Ime => d.ime != s.ime,
@@ -413,6 +438,7 @@ impl Page {
                 d.terminal_layout.partial_history != s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile != s.default_profile,
+            Setting::ShowSerial => d.show_serial != s.show_serial,
             Setting::SerialMode => d.serial_profile.mode != s.serial_profile.mode,
             Setting::SerialProfile => d.serial_profile.raw != s.serial_profile.raw,
         }
@@ -425,6 +451,7 @@ impl Page {
             Setting::Language => d.language = s.language,
             Setting::DeviceName => d.device_name.clear(),
             Setting::Restore => d.restore = s.restore,
+            Setting::OpenDefault => d.open_default_on_startup = s.open_default_on_startup,
             Setting::InlineTabConfirm => d.inline_tab_confirm = s.inline_tab_confirm,
             Setting::History => d.scrollback_rows = s.scrollback_rows,
             Setting::Ime => d.ime = s.ime,
@@ -439,6 +466,7 @@ impl Page {
                 d.terminal_layout.partial_history = s.terminal_layout.partial_history
             }
             Setting::DefaultProfile => d.default_profile.clone_from(&s.default_profile),
+            Setting::ShowSerial => d.show_serial = s.show_serial,
             Setting::SerialMode => d.serial_profile.mode = Kind::Term,
             Setting::SerialProfile => d.serial_profile.raw = Default::default(),
         }
@@ -644,6 +672,7 @@ impl Page {
                 kit::switch(ui, t, &mut d.terminal_layout.partial_history, key)
             }
             Setting::Restore => kit::switch(ui, t, &mut d.restore, key),
+            Setting::OpenDefault => kit::switch(ui, t, &mut d.open_default_on_startup, key),
             Setting::InlineTabConfirm => kit::switch(ui, t, &mut d.inline_tab_confirm, key),
             Setting::TerminalSource => kit::switch(ui, t, &mut d.show_terminal_source, key),
             Setting::History => history::rows(ui, &mut d.scrollback_rows),
@@ -725,6 +754,7 @@ impl Page {
                 }
                 changed
             }
+            Setting::ShowSerial => kit::switch(ui, t, &mut d.show_serial, key),
             Setting::SerialMode => segments(
                 ui,
                 t,

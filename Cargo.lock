@@ -3526,6 +3526,8 @@ dependencies = [
  "bytes",
  "cpui",
  "cpui-render",
+ "memchr",
+ "percent-encoding",
  "quick-xml",
  "reconsole",
  "reconsole-platform-windows",

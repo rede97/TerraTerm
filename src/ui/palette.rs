@@ -4,11 +4,16 @@
 mod dialog;
 pub(super) mod flyout;
 mod forwards;
+mod hosts;
 mod inspect;
 mod items;
 mod launcher;
 mod profile;
+mod remote_history;
+mod sessions;
+use super::dashboard::{self, hosts::Board};
 use launcher::Launcher;
+use remote_history::History;
 
 use super::{
     Catalog, SPLIT_PANES, Tab,
@@ -25,13 +30,14 @@ use crate::{
     keymap::Command,
     profiles,
     recent::{Entry, folder_name, profile_name},
+    remote::RecentKind,
     serial,
     settings::{Bookmark, Settings},
     workspace::StopTarget,
 };
 use cpui::{IconName as Icon, Key, Place, Response, Shortcut, Sizing, Style, Ui};
 use reconsole::Status;
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, rc::Rc};
 
 pub(super) fn icon(command: &[String]) -> Icon {
     if serial::from_command(command).is_some() {
@@ -49,14 +55,18 @@ pub enum Page {
     Commands,
     Tabs,
     Sessions,
+    SessionActions,
     Inspect,
     Recent,
+    RemoteHosts,
+    HostActions,
+    HostSessions,
+    RemoteHistory,
     Local,
     Ssh,
     QuickSsh,
     Forwards,
     Serial,
-    Details,
     Terminate,
     CloseWindow,
 }
@@ -67,14 +77,18 @@ impl Page {
             Self::Commands => tr("Command palette"),
             Self::Tabs => tr("Switch tab"),
             Self::Sessions => tr("ReConsole sessions"),
+            Self::SessionActions => tr("Session actions"),
             Self::Inspect => tr("Session details"),
             Self::Recent => tr("Recent launches"),
+            Self::RemoteHosts => tr("Remote hosts"),
+            Self::HostActions => tr("Remote host actions"),
+            Self::HostSessions => tr("Remote sessions"),
+            Self::RemoteHistory => tr("Launch history"),
             Self::Local => tr("New local terminal"),
             Self::Ssh => tr("Local OpenSSH"),
             Self::QuickSsh => tr("Connect with local OpenSSH"),
             Self::Forwards => tr("Port forwarding"),
             Self::Serial => tr("New local serial terminal"),
-            Self::Details => tr("Session details"),
             Self::Terminate => tr("Close tab?"),
             Self::CloseWindow => tr("Close window?"),
         }
@@ -84,7 +98,7 @@ impl Page {
     fn dialog(self) -> bool {
         matches!(
             self,
-            Self::QuickSsh | Self::Serial | Self::Details | Self::Terminate | Self::CloseWindow
+            Self::QuickSsh | Self::Serial | Self::Terminate | Self::CloseWindow
         )
     }
 
@@ -93,7 +107,11 @@ impl Page {
             Self::Commands => tr("Type a command…"),
             Self::Tabs => tr("Jump to a tab — its number or name"),
             Self::Sessions => tr("Search running sessions and history…"),
-            Self::Recent => tr("Search launch history…"),
+            Self::Recent | Self::RemoteHistory => tr("Search launch history…"),
+            Self::RemoteHosts => tr("Search remote hosts…"),
+            Self::HostActions => tr("Search host actions…"),
+            Self::SessionActions => tr("Search session actions…"),
+            Self::HostSessions => tr("Search remote sessions…"),
             Self::Local => tr("Search terminals…"),
             Self::Ssh => tr("Search hosts…"),
             _ => tr("Search names or commands…"),
@@ -103,6 +121,12 @@ impl Page {
     pub(super) fn has_history(self) -> bool {
         matches!(self, Self::Sessions | Self::Recent)
     }
+}
+
+#[derive(Clone, Copy)]
+enum SessionRow {
+    Local(usize),
+    Embedded(u32),
 }
 
 struct Item {
@@ -115,7 +139,9 @@ struct Item {
     mono: bool,
     search: String,
     host_pid: Option<u32>,
+    session: Option<SessionRow>,
     action: Option<Action>,
+    remote_launch: Option<(String, RecentKind)>,
 }
 
 impl Item {
@@ -138,8 +164,27 @@ impl Item {
             mono: false,
             search,
             host_pid: None,
+            session: None,
             action,
+            remote_launch: None,
         }
+    }
+
+    fn selectable(&self) -> bool {
+        self.action.is_some() || self.remote_launch.is_some()
+    }
+
+    fn history_kind(&self, local: Option<&Entry>) -> Option<RecentKind> {
+        if let Some((_, kind)) = &self.remote_launch {
+            return Some(*kind);
+        }
+        local.map(|entry| {
+            if entry.serial.is_some() {
+                RecentKind::Serial
+            } else {
+                RecentKind::Shell
+            }
+        })
     }
 
     fn shell(&self) -> bool {
@@ -192,9 +237,88 @@ impl Item {
     }
 }
 
-enum Clear {
-    List,
-    Sidebar(Option<Box<crate::remote::Target>>),
+enum Pick {
+    Replay,
+    Choose,
+    Remove,
+}
+
+impl Item {
+    fn history_row(
+        &self,
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        alternative: Option<&str>,
+        selected: bool,
+    ) -> (Response, Option<Pick>) {
+        use kit::IconButton;
+        ui.row()
+            .w_fill()
+            .gap(3.)
+            .px(2.)
+            .items_center()
+            .rounded(t.radius_ctrl)
+            .bg(choice::background(t, false, selected, false))
+            .hover(|s| s.bg(choice::background(t, false, selected, true)))
+            .children(|ui| {
+                let (_, body) =
+                    kit::interactive_keyed(ui, "history", Style::row().w_fill(), |ui, _| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .pl(6.)
+                            .gap(8.)
+                            .py(7.)
+                            .children(|ui| {
+                                ui.icon(self.icon.unwrap_or(Icon::History))
+                                    .size(15.)
+                                    .text_color(t.muted);
+                                ui.column().w_fill().gap(2.).children(|ui| {
+                                    ui.text(&self.label)
+                                        .w_fill()
+                                        .truncate()
+                                        .text_size(FS_BODY)
+                                        .font_weight(WEIGHT_UI)
+                                        .text_color(t.text);
+                                    ui.text(&self.meta)
+                                        .w_fill()
+                                        .truncate()
+                                        .text_size(FS_CAPTION)
+                                        .text_color(t.muted);
+                                });
+                            });
+                    });
+                ui.tooltip(&body, &self.meta);
+                let choose = alternative.is_some_and(|tip| {
+                    kit::icon_button(
+                        ui,
+                        t,
+                        Icon::ChevronRight,
+                        IconButton::Tool(false),
+                        tip,
+                        false,
+                    )
+                    .clicked()
+                });
+                let remove = kit::icon_button(
+                    ui,
+                    t,
+                    Icon::Close,
+                    IconButton::Remove,
+                    tr("Remove from history"),
+                    false,
+                )
+                .clicked();
+                let pick = if remove {
+                    Some(Pick::Remove)
+                } else if choose {
+                    Some(Pick::Choose)
+                } else {
+                    body.clicked().then_some(Pick::Replay)
+                };
+                (body, pick)
+            })
+    }
 }
 
 #[derive(Default)]
@@ -203,6 +327,8 @@ enum Surface {
     Closed,
     Page(Page),
     Remote(Box<Launcher>),
+    RemoteHistory(Box<History>),
+    SessionActions(sessions::Menu),
     Inspect(inspect::Inspector),
     Forwards(forwards::State),
     Serial(Box<serial_editor::Editor>),
@@ -215,6 +341,8 @@ impl Surface {
             Self::Closed => return None,
             Self::Page(page) => *page,
             Self::Remote(_) => Page::Local,
+            Self::RemoteHistory(_) => Page::RemoteHistory,
+            Self::SessionActions(_) => Page::SessionActions,
             Self::Inspect(_) => Page::Inspect,
             Self::Forwards(_) => Page::Forwards,
             Self::Serial(_) => Page::Serial,
@@ -231,11 +359,12 @@ pub struct Palette {
     selected: usize,
     visible: Vec<usize>,
     focus_search: bool,
-    confirm_clear: Option<Clear>,
+    confirm_clear: bool,
     confirm_stop: Option<StopTarget>,
     delete_held: bool,
-    parent: Option<(Page, String, usize)>,
+    parent: Option<Box<Palette>>,
     folder: Option<PathBuf>,
+    host_label: Option<Box<crate::remote::pins::Pin>>,
     target: Option<u32>,
     error: String,
 }
@@ -253,7 +382,8 @@ impl Palette {
         self.confirm_stop = None;
         self.parent = None;
         self.folder = None;
-        self.confirm_clear = None;
+        self.host_label = None;
+        self.confirm_clear = false;
         self.query.clear();
         self.error.clear();
         self.selected = 0;
@@ -301,52 +431,84 @@ impl Palette {
         let parent = self
             .surface
             .page()
-            .filter(|p| p.has_history())
-            .map(|page| (page, std::mem::take(&mut self.query), self.selected));
+            .is_some_and(Page::has_history)
+            .then(|| Box::new(std::mem::take(self)));
         self.begin(Surface::Page(Page::Local));
         self.parent = parent;
         self.folder = Some(folder);
         self.populate(tabs, settings, catalog);
     }
 
+    // Keep only drill-downs, not a stack of unrelated shortcut switches.
+    // Moving the picker preserves its identity, search and selection without
+    // copying rows or starting a second monitor for the same host.
+    pub(in crate::ui) fn take_parent(&mut self, action: &Action) -> Option<Box<Self>> {
+        use super::action::HostCommand::*;
+        let page = self.surface.page()?;
+        if page == Page::Inspect && matches!(action, Action::Inspect(..)) {
+            return self.parent.take();
+        }
+        let child = match action {
+            Action::Host(_, Configure | History | Sessions | NewSession) => {
+                matches!(page, Page::RemoteHosts)
+                    || page == Page::HostActions && !matches!(action, Action::Host(_, Configure))
+                    || page == Page::HostSessions
+                        && matches!(action, Action::Host(_, NewSession | History))
+            }
+            Action::NewRemote(_, Some(_)) => page == Page::RemoteHistory,
+            Action::SessionActions(_) => {
+                matches!(page, Page::Tabs | Page::Sessions | Page::HostSessions)
+            }
+            Action::Inspect(..) => matches!(
+                page,
+                Page::Sessions | Page::HostSessions | Page::SessionActions
+            ),
+            Action::Forwards(_) => page == Page::SessionActions,
+            _ => false,
+        };
+        child.then(|| Box::new(std::mem::take(self)))
+    }
+
+    pub(in crate::ui) fn return_to(&mut self, parent: Box<Self>) {
+        self.parent = Some(parent);
+    }
+
     pub fn can_switch(&self) -> bool {
-        self.confirm_clear.is_none()
+        !self.confirm_clear
             && !matches!(self.surface, Surface::Inspect(_))
             && self.surface.page().is_none_or(|page| !page.dialog())
     }
 
-    pub fn inspect(
+    pub(in crate::ui) fn inspect(
         &mut self,
+        ui: &Ui<'_>,
+        runtime: &reconsole::Runtime,
         client: &crate::remote::Client,
-        session: Box<Session>,
+        instance: &str,
+        tabs: &[Tab],
+        session: Rc<Session>,
         confirm: bool,
-    ) -> io::Result<()> {
-        let panel = inspect::Inspector::new(client, session, confirm)?;
-        self.begin(Surface::Inspect(panel));
-        Ok(())
-    }
-
-    pub fn confirm_history(&mut self, target: Option<Box<crate::remote::Target>>) {
-        self.begin(Surface::Page(Page::Recent));
-        self.confirm_clear = Some(Clear::Sidebar(target));
+    ) {
+        let tab = session
+            .pane
+            .and_then(|id| tabs.iter().find(|tab| tab.pane.id() == id));
+        let menu = sessions::Menu::new(session, instance, tab);
+        self.begin(Surface::Inspect(inspect::Inspector::new(
+            ui, runtime, client, menu, confirm,
+        )));
     }
 
     fn finish_clear(&mut self, confirmed: bool) -> Option<Action> {
-        let scope = self.confirm_clear.take()?;
-        if matches!(scope, Clear::List) {
-            self.focus_search = true;
-        } else {
-            self.close();
-        }
+        self.confirm_clear = false;
+        self.focus_search = true;
         if !confirmed {
             return None;
         }
-        Some(match scope {
-            Clear::Sidebar(Some(host)) => {
-                Action::EditRemote(host, crate::remote::catalog::Edit::Clear)
-            }
-            _ => Action::ClearRecent,
-        })
+        if let Surface::RemoteHistory(history) = &mut self.surface {
+            history.edit(crate::remote::catalog::Edit::Clear, &mut self.items);
+            return None;
+        }
+        Some(Action::ClearRecent)
     }
 
     pub fn showing_sessions(&self) -> bool {
@@ -357,14 +519,26 @@ impl Palette {
         self.begin(Surface::Closed);
     }
 
-    fn current<'a>(&self, tabs: &'a [Tab]) -> Option<&'a Tab> {
+    fn current_index(&self, tabs: &[Tab]) -> Option<usize> {
         let id = self.target?;
-        tabs.iter().find(|tab| tab.pane.id() == id)
+        tabs.iter().position(|tab| tab.pane.id() == id)
+    }
+
+    fn current<'a>(&self, tabs: &'a [Tab]) -> Option<&'a Tab> {
+        self.current_index(tabs).map(|i| &tabs[i])
+    }
+
+    // The viewport and the actual row must agree at every text scale. Even a
+    // few pixels of overflow make arrow navigation scroll an otherwise full list.
+    fn row_height(ui: &Ui<'_>) -> f32 {
+        ui.theme().row_height + 4.
     }
 
     /// `.pal-row`: icon, index badge, label, key chip and the right-hand meta.
     fn row(ui: &mut Ui<'_>, t: &Tokens, item: &Item, picked: bool, armed: bool) -> Response {
-        let live = item.action.is_some();
+        let live = item.selectable();
+        let danger = matches!(item.action, Some(Action::Inspect(_, true)));
+        let height = Self::row_height(ui);
         let (_, hit) =
             kit::interactive_keyed(ui, &item.label, Style::row().w_fill().mx(4.), |ui, over| {
                 let background = choice::background(t, armed, picked, over);
@@ -379,10 +553,12 @@ impl Palette {
                     .items_center()
                     .gap(10.)
                     .px(12.)
-                    .py(7.)
+                    .h(height)
                     .children(|ui| {
                         if let Some(icon) = item.icon {
-                            ui.icon(icon).size(15.).text_color(if picked && live {
+                            ui.icon(icon).size(15.).text_color(if danger {
+                                t.bad
+                            } else if picked && live {
                                 t.text
                             } else {
                                 t.muted
@@ -409,6 +585,8 @@ impl Palette {
                         };
                         label.text_color(if armed {
                             white(1.)
+                        } else if danger {
+                            t.bad
                         } else if live {
                             t.text
                         } else {
@@ -437,6 +615,70 @@ impl Palette {
         hit
     }
 
+    fn search(&mut self, ui: &mut Ui<'_>, t: &Tokens, page: Page, browsing: bool) -> bool {
+        let mut scroll = std::mem::take(&mut self.focus_search);
+        ui.row()
+            .w_fill()
+            .items_center()
+            .px(12.)
+            .py(7.)
+            .children(|ui| {
+                if page == Page::Commands {
+                    ui.text(">")
+                        .font(CHROME_MONO)
+                        .text_size(FS_BODY)
+                        .font_weight(WEIGHT_TITLE)
+                        .mr(8.)
+                        .text_color(t.accent);
+                }
+                kit::editors_on(ui, t.well, |ui| {
+                    let search = ui
+                        .text_input(&mut self.query)
+                        .placeholder(if browsing {
+                            tr("Search folders or enter a path…")
+                        } else {
+                            page.placeholder()
+                        })
+                        .autofocus()
+                        .w_fill()
+                        .response();
+                    if scroll {
+                        ui.focus(&search);
+                    }
+                    if search.changed() {
+                        self.selected = 0;
+                        self.confirm_stop = None;
+                        scroll = true;
+                    }
+                });
+            });
+        kit::hairline(ui, t);
+        scroll
+    }
+
+    fn filter(&mut self, jumping: bool) -> usize {
+        self.visible.clear();
+        if jumping {
+            return 0;
+        }
+        let query = self.query.trim().to_lowercase();
+        let mut group = None;
+        let mut groups = 0;
+        for (index, item) in self.items.iter().enumerate() {
+            if query
+                .split_whitespace()
+                .all(|term| item.search.contains(term))
+            {
+                self.visible.push(index);
+                if item.group.is_some() && item.group != group {
+                    group = item.group;
+                    groups += 1;
+                }
+            }
+        }
+        groups
+    }
+
     fn navigate(&mut self, up: bool, down: bool) {
         let count = self.visible.len();
         choice::advance(&mut self.selected, count, up, down);
@@ -444,7 +686,7 @@ impl Palette {
             if step != 0 {
                 choice::advance(&mut self.selected, count, up, !up);
             }
-            if self.items[self.visible[self.selected]].action.is_some() {
+            if self.items[self.visible[self.selected]].selectable() {
                 break;
             }
         }
@@ -501,28 +743,27 @@ impl Palette {
         t: &Tokens,
         page: Page,
         tabs: &[Tab],
-        entries: &[Entry],
+        catalog: Option<&Catalog>,
     ) -> Option<Action> {
+        let entries = catalog
+            .filter(|_| page.has_history())
+            .map_or(&[][..], |c| c.entries.as_ref());
+        let details = matches!(page, Page::Sessions | Page::Tabs | Page::SessionActions)
+            && ui.input().preedit.is_empty()
+            && ui.take_key(Key::F2);
+        if details && let Surface::SessionActions(menu) = &self.surface {
+            return Some(Action::Inspect(menu.session.clone(), false));
+        }
         let composing = !ui.input().preedit.is_empty();
         let ctrl = ui.input().command;
         let shift = ui.input().shift;
         let enter = !composing && ui.take_key(Key::Enter);
-        if let Some(scope) = &self.confirm_clear {
+        if self.confirm_clear {
             let mut clear = enter;
             let mut cancel = false;
             kit::dialog_header(ui, t, tr("Clear history"), None);
             ui.column().w_fill().px(16.).py(8.).gap(5.).children(|ui| {
-                if let Clear::Sidebar(Some(host)) = scope {
-                    ui.text(format_args!(
-                        "{} · {} / {}",
-                        host.host.alias,
-                        host.host.endpoint(),
-                        host.service
-                    ))
-                    .w_fill()
-                    .text_size(FS_BODY)
-                    .text_color(t.text);
-                } else {
+                if !matches!(self.surface, Surface::RemoteHistory(_)) {
                     ui.text("Local").text_size(FS_BODY).text_color(t.text);
                 }
                 ui.text(tr(
@@ -554,7 +795,14 @@ impl Palette {
         let mut action = None;
         let down = !composing && ui.take_key(Key::Down);
         let up = !composing && ui.take_key(Key::Up);
-        let history_keys = page.has_history() && !composing && ui.window_focused();
+        let remote_history = matches!(self.surface, Surface::RemoteHistory(_));
+        let has_history = page.has_history() || remote_history;
+        let has_entries = if remote_history {
+            !self.items.is_empty()
+        } else {
+            page.has_history() && !entries.is_empty()
+        };
+        let history_keys = has_history && !composing && ui.window_focused();
         let plain_delete = ui.input().shortcuts.contains(&Shortcut::new(Key::Delete));
         let delete = history_keys && self.delete_pressed(ui);
         let remote = match &self.surface {
@@ -573,7 +821,7 @@ impl Palette {
         if up || down || !history_keys || ui.input().pressed || clear {
             self.confirm_stop = None;
         }
-        let mut refresh = !composing && page.has_history() && ui.take_key(Key::F5);
+        let mut refresh = !composing && has_history && ui.take_key(Key::F5);
         let mut scroll = down || up || self.focus_search;
         if let Some(folder) = &self.folder {
             ui.column().w_fill().px(12.).py(8.).children(|ui| {
@@ -585,78 +833,41 @@ impl Palette {
                     .text_color(t.muted);
             });
         }
-        // `.pal-input-wrap`: an inset row closed by a hairline; the ">" prefix
-        // belongs to the command root only.
-        ui.row()
-            .w_fill()
-            .items_center()
-            .bg(t.inset)
-            .px(12.)
-            .py(7.)
-            .rounded_t(t.radius_sm)
-            .children(|ui| {
-                if page == Page::Commands {
-                    ui.text(">")
-                        .font(CHROME_MONO)
-                        .text_size(FS_BODY)
-                        .font_weight(WEIGHT_TITLE)
-                        .mr(8.)
-                        .text_color(t.accent);
-                }
-                kit::editors(ui, |ui| {
-                    let search = ui
-                        .text_input(&mut self.query)
-                        .placeholder(if browsing {
-                            tr("Search folders or enter a path…")
-                        } else {
-                            page.placeholder()
-                        })
-                        .autofocus()
-                        .w_fill()
-                        .response();
-                    if std::mem::take(&mut self.focus_search) {
-                        ui.focus(&search);
-                    }
-                    if search.changed() {
-                        self.selected = 0;
-                        self.confirm_stop = None;
-                        scroll = true;
-                    }
-                });
-            });
-        kit::hairline(ui, t);
-        let jump = remote.and_then(|launcher| launcher.jump(&self.query));
-        let query = self.query.trim().to_lowercase();
-        self.visible.clear();
-        let mut group = None;
-        let mut groups = 0;
-        for (index, item) in self.items.iter().enumerate() {
-            if jump.is_some() {
-                break;
-            }
-            if query
-                .split_whitespace()
-                .all(|term| item.search.contains(term))
-            {
-                self.visible.push(index);
-                if item.group.is_some() && item.group != group {
-                    group = item.group;
-                    groups += 1;
-                }
-            }
-        }
+        scroll |= self.search(ui, t, page, browsing);
+        let jump = match &self.surface {
+            Surface::Remote(launcher) => launcher.jump(&self.query),
+            _ => None,
+        };
+        let groups = self.filter(jump.is_some());
         self.navigate(up, down);
+        let mut history_pick = None;
         if delete && !clear && (plain_delete || ctrl) && !up && !down {
-            action = self.delete_selected(tabs, !plain_delete);
+            if remote_history {
+                history_pick = self.visible.get(self.selected).map(|&i| (i, Pick::Remove));
+            } else {
+                action = self.delete_selected(tabs, !plain_delete);
+            }
         }
         let count = self.visible.len();
-        let content = count as f32 * (ui.theme().row_height + 3.) + groups as f32 * 30. + 10.;
-        let height = (ui.window_size().1 * 0.58).min(420.).min(content.max(52.));
-        let history_start = if page.has_history() {
-            self.items.len() - entries.len()
+        let history_start = self.items.len() - entries.len();
+        let session_count = if page == Page::Sessions {
+            let header = ui
+                .column()
+                .w_fill()
+                .px(8.)
+                .children(|ui| dashboard::session_header(ui, t, history_start, None));
+            action = action.or(header);
+            self.visible.partition_point(|&i| i < history_start)
         } else {
-            self.items.len()
+            0
         };
+        let rows = if has_history {
+            dashboard::timeline_height(ui, session_count) + (count - session_count) as f32 * 48.
+        } else {
+            count as f32 * Self::row_height(ui)
+        };
+        let content = rows + groups as f32 * 30. + 10.;
+        let height = (ui.window_size().1 * 0.58).min(420.).min(content.max(52.));
         ui.scroll().w_fill().h(height).py(4.).children(|ui| {
             if let Some(path) = jump {
                 let item = Item::new(
@@ -674,6 +885,8 @@ impl Palette {
                 ui.column().w_fill().py(16.).center().children(|ui| {
                     ui.text(if page == Page::Recent && entries.is_empty() {
                         tr("No recent local launches")
+                    } else if remote_history && !has_entries {
+                        tr("No recent launches")
                     } else {
                         tr("No matches")
                     })
@@ -691,10 +904,108 @@ impl Palette {
                         kit::group_title(ui, group.unwrap_or_default(), t.faint);
                     });
                 }
-                let picked = self.selected == row && item.action.is_some();
-                ui.key(index, |ui| {
+                let picked = self.selected == row && item.selectable();
+                let local = index
+                    .checked_sub(history_start)
+                    .and_then(|i| entries.get(i));
+                let id = item
+                    .remote_launch
+                    .as_ref()
+                    .map(|(id, _)| id)
+                    .or_else(|| local.map(|e| &e.id));
+                ui.key((index, id, item.host_pid), |ui| {
+                    let armed = picked && self.confirm_stop.is_some();
+                    let alternate = picked && (tab || ctrl && enter);
+                    if let Some(kind) = item.history_kind(local) {
+                        let tip = match kind {
+                            RecentKind::Serial if local.is_some() => Some(tr("Configure port…")),
+                            RecentKind::ReplayOnly => None,
+                            _ => Some(tr("Open with profile…")),
+                        };
+                        let (hit, click) = item.history_row(ui, t, tip, picked);
+                        if picked && scroll {
+                            ui.scroll_into_view(&hit);
+                        }
+                        let pick = if delete {
+                            None
+                        } else if alternate {
+                            tip.map(|_| Pick::Choose)
+                        } else if picked && enter {
+                            Some(Pick::Replay)
+                        } else {
+                            click
+                        };
+                        if let Some(pick) = pick {
+                            if let Some(entry) = local {
+                                action = Some(match pick {
+                                    Pick::Replay => Action::Replay(entry.id.clone()),
+                                    Pick::Choose => Action::choose_recent(entry),
+                                    Pick::Remove => {
+                                        self.focus_search = true;
+                                        Action::ForgetRecent(entry.id.clone())
+                                    }
+                                });
+                            } else {
+                                history_pick = Some((index, pick));
+                            }
+                        }
+                        return;
+                    }
+                    if !armed && let (Some(source), Some(catalog)) = (item.session, catalog) {
+                        let key = if picked && !delete {
+                            if details {
+                                Some(dashboard::Pick::Info)
+                            } else if enter {
+                                Some(dashboard::Pick::Open)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let (hit, choice) = match source {
+                            SessionRow::Local(n) => {
+                                let Some(session) =
+                                    catalog.sessions.get(n).filter(|s| s.host.is_some())
+                                else {
+                                    return;
+                                };
+                                dashboard::local_row(
+                                    ui,
+                                    t,
+                                    session,
+                                    tabs,
+                                    catalog,
+                                    picked,
+                                    row == 0,
+                                    row + 1 == session_count,
+                                    key,
+                                )
+                            }
+                            SessionRow::Embedded(id) => {
+                                let Some(tab) = tabs.iter().find(|tab| tab.pane.id() == id) else {
+                                    return;
+                                };
+                                dashboard::embedded_row(
+                                    ui,
+                                    t,
+                                    tab,
+                                    picked,
+                                    row == 0,
+                                    row + 1 == session_count,
+                                    key,
+                                )
+                            }
+                        };
+                        if picked && scroll {
+                            ui.scroll_into_view(&hit);
+                        }
+                        if !delete && choice.is_some() {
+                            action = choice;
+                        }
+                        return;
+                    }
                     ui.row().w_fill().pr(4.).items_center().children(|ui| {
-                        let armed = picked && self.confirm_stop.is_some();
                         let hit = Self::row(ui, t, item, picked, armed);
                         if page == Page::Ssh && !item.meta.is_empty() {
                             ui.tooltip(&hit, format_args!("{}\n{}", item.label, item.meta));
@@ -702,7 +1013,13 @@ impl Palette {
                         if picked && scroll {
                             ui.scroll_into_view(&hit);
                         }
-                        if !armed && !delete && (hit.clicked() || (picked && enter)) {
+                        if page == Page::Tabs
+                            && (hit.secondary_clicked() || picked && details)
+                            && let Some(Action::Select(name)) = &item.action
+                            && let Some(tab) = tabs.iter().find(|tab| tab.mark.name == *name)
+                        {
+                            action = Some(Session::tab(tab).actions());
+                        } else if !armed && !delete && (hit.clicked() || (picked && enter)) {
                             action = item.action.clone();
                         }
                         if let Some(Action::RemoteChoice(RemoteChoice::Shell(i))) = &item.action
@@ -712,35 +1029,7 @@ impl Palette {
                         {
                             action = Some(Action::RemoteChoice(RemoteChoice::Edit(Some(*i))));
                         }
-                        if index >= history_start {
-                            let entry = &entries[index - history_start];
-                            ui.tooltip(&hit, format_args!("{}\n{}", item.meta, entry.command));
-                            if kit::chrome_button(
-                                ui,
-                                t,
-                                Icon::ChevronRight,
-                                if entry.serial.is_some() {
-                                    tr("Configure port…")
-                                } else {
-                                    tr("Open with profile…")
-                                },
-                                "Tab",
-                            ) || (picked && (tab || ctrl && enter))
-                            {
-                                action = Some(Action::choose_recent(entry));
-                            }
-                            if kit::chrome_button(
-                                ui,
-                                t,
-                                Icon::Close,
-                                tr("Remove from history"),
-                                "Del",
-                            ) {
-                                action = Some(Action::ForgetRecent(entry.id.clone()));
-                                self.focus_search = true;
-                            }
-                        } else if can_pick_folder
-                            && matches!(item.action, Some(Action::OpenFolder(None)))
+                        if can_pick_folder && matches!(item.action, Some(Action::OpenFolder(None)))
                         {
                             if kit::chrome_button(
                                 ui,
@@ -784,9 +1073,12 @@ impl Palette {
             .px(12.)
             .py(6.)
             .children(|ui| {
-                let selected = self.visible.get(self.selected).map(|&i| &self.items[i]);
-                let history =
-                    selected.is_some_and(|item| matches!(item.action, Some(Action::Replay(_))));
+                let index = self.visible.get(self.selected).copied();
+                let selected = index.map(|i| &self.items[i]);
+                let history = index.and_then(|i| {
+                    let local = i.checked_sub(history_start).and_then(|i| entries.get(i));
+                    self.items[i].history_kind(local)
+                });
                 let hint = |ui: &mut Ui<'_>, key: &str, icon, label: &str| {
                     kit::divider(ui, t);
                     choice::hint(ui, t, key, icon, label);
@@ -803,14 +1095,14 @@ impl Palette {
                         .text_size(FS_LABEL)
                         .text_color(t.muted);
                     hint(ui, "Enter", Some(Icon::ReturnKey), tr("Open"));
-                    if history {
-                        let serial = self
-                            .visible
-                            .get(self.selected)
-                            .and_then(|&i| i.checked_sub(history_start))
-                            .and_then(|i| entries.get(i))
-                            .is_some_and(|entry| entry.serial.is_some());
-                        hint(ui, "Tab", None, if serial { tr("Serial") } else { "Shell" });
+                    if page == Page::Tabs {
+                        hint(ui, "F2", Some(Icon::Info), tr("Session actions"));
+                    } else if let Some(kind) = history {
+                        match kind {
+                            RecentKind::Serial => hint(ui, "Tab", None, tr("Serial")),
+                            RecentKind::Shell => hint(ui, "Tab", None, "Shell"),
+                            RecentKind::ReplayOnly => {}
+                        }
                         hint(ui, "Del", None, tr("Remove"));
                     } else if can_pick_folder && selected.is_some_and(Item::shell) {
                         hint(ui, "Tab", Some(Icon::FolderOpen), tr("Choose folder"));
@@ -820,13 +1112,17 @@ impl Palette {
                         })
                     {
                         hint(ui, "Tab", Some(Icon::History), tr("Launch history"));
-                    } else if selected
-                        .is_some_and(|item| item.host_pid.is_some() && item.action.is_some())
-                    {
-                        hint(ui, "Del", None, tr("Abort"));
+                    } else if let Some(item) = selected.filter(|item| item.session.is_some()) {
+                        hint(ui, "F2", None, tr("Session details"));
+                        if item.host_pid.is_some() {
+                            hint(ui, "Del", None, tr("Abort"));
+                        }
                     }
                 }
-                if !history {
+                if history.is_none()
+                    && (self.confirm_stop.is_some()
+                        || !selected.is_some_and(|i| i.session.is_some()))
+                {
                     hint(
                         ui,
                         "Esc",
@@ -845,9 +1141,9 @@ impl Palette {
                     .text_size(FS_LABEL)
                     .text_color(if shift { t.accent } else { t.muted });
                 }
-                if page.has_history() {
+                if has_history {
                     refresh |= kit::chrome_button(ui, t, Icon::Refresh, tr("Refresh"), "F5");
-                    if !entries.is_empty() {
+                    if has_entries {
                         clear |= kit::chrome_button(
                             ui,
                             t,
@@ -858,10 +1154,22 @@ impl Palette {
                     }
                 }
             });
-        if clear && !entries.is_empty() {
-            self.confirm_clear = Some(Clear::List);
+        if clear && has_entries {
+            self.confirm_clear = true;
             ui.request_repaint();
             return None;
+        }
+        if let Surface::RemoteHistory(history) = &mut self.surface {
+            let changed = history_pick.is_some();
+            if refresh {
+                history.refresh(&mut self.items);
+            } else if let Some((index, pick)) = history_pick {
+                action = history.pick(&mut self.items, index, pick);
+            }
+            if refresh || changed {
+                ui.request_repaint();
+            }
+            return action;
         }
         if refresh {
             return Some(Action::Show(page));
@@ -884,17 +1192,16 @@ impl Palette {
         tabs: &[Tab],
         settings: &Settings,
         catalog: &Catalog,
+        hosts: &Board,
         flyout: &flyout::Flyout,
         top: f32,
     ) -> Option<Action> {
         let page = self.surface.page()?;
         if page == Page::Tabs
-            && (tabs.len() != self.items.len()
-                || self
-                    .items
-                    .iter()
-                    .zip(tabs)
-                    .any(|(item, tab)| item.label != tab.label()))
+            && (tabs.len() != self.items.len() || self.items.iter().zip(tabs).any(|(item, tab)| {
+                item.label != tab.label()
+                    || !matches!(&item.action, Some(Action::Select(name)) if *name == tab.mark.name)
+            }))
         {
             self.populate(tabs, settings, catalog);
         }
@@ -920,14 +1227,7 @@ impl Palette {
         } else if dismiss && self.confirm_stop.take().is_some() {
             dismiss = false;
             self.focus_search = true;
-        } else if dismiss && let Some((parent, query, selected)) = self.parent.take() {
-            self.begin(Surface::Page(parent));
-            self.query = query;
-            self.selected = selected;
-            self.populate(tabs, settings, catalog);
-            ui.request_repaint();
-            return None;
-        } else if dismiss && self.confirm_clear.is_some() {
+        } else if dismiss && self.confirm_clear {
             self.finish_clear(false);
             ui.request_repaint();
             return None;
@@ -977,10 +1277,38 @@ impl Palette {
                             ui.request_repaint();
                         }
                     }
-            } else if let Surface::Inspect(panel) = &mut self.surface {
-                    action = ui.key(page, |ui| panel.ui(ui, &t, &mut dismiss));
+                } else if let Surface::SessionActions(menu) = &self.surface {
+                    if menu.alive(tabs) {
+                        menu.header(ui, &t);
+                        if !dismiss {
+                            let detach = ui.input().preedit.is_empty()
+                                && settings.keybindings.pressed(ui.input()) == Some(Command::Detach);
+                            let pick = ui.key(page, |ui| self.list(ui, &t, page, tabs, None));
+                            action = if detach {
+                                self.items.iter().find_map(|item| match &item.action {
+                                    Some(a @ Action::Detach(_)) => Some(a.clone()),
+                                    _ => None,
+                                })
+                            } else {
+                                pick
+                            };
+                        }
+                    } else {
+                        dismiss = true;
+                    }
+                } else if let Surface::Inspect(panel) = &mut self.surface {
+                    action = ui.key(page, |ui| panel.ui(ui, &t, catalog, tabs, &mut dismiss));
             } else if matches!(self.surface, Surface::Remote(_)) {
                     action = ui.key("host-launcher", |ui| self.remote_list(ui, &t, tabs));
+                } else if matches!(page, Page::RemoteHosts | Page::HostSessions) {
+                    if !dismiss {
+                        action = ui.key(page, |ui| self.host_list(ui, &t, page, hosts, tabs));
+                    }
+                } else if matches!(self.surface, Surface::RemoteHistory(_)) {
+                    if !dismiss {
+                        self.host_header(ui, &t);
+                        action = ui.key(page, |ui| self.history_list(ui, &t, settings, catalog));
+                    }
                 } else if page == Page::Forwards {
                 if let Some(tab) = self.current(tabs) && let Some(client) = tab.pane.ssh() {
                     action = ui.key(page, |ui| self.forward_list(ui, &t, &tab.mark.name, client));
@@ -988,10 +1316,22 @@ impl Palette {
                         dismiss = true;
                     }
                 } else {
-                action = ui.key(page, |ui| self.list(ui, &t, page, tabs, &catalog.entries));
+                    if page == Page::HostActions {
+                        self.host_header(ui, &t);
+                    }
+                    action = ui.key(page, |ui| self.list(ui, &t, page, tabs, Some(catalog)));
                 }
             });
         if dismiss {
+            if !scrim.clicked()
+                && let Some(parent) = self.parent.take()
+            {
+                *self = *parent;
+                self.focus_search = true;
+                self.populate(tabs, settings, catalog);
+                ui.request_repaint();
+                return None;
+            }
             let switch = scrim.clicked() && self.can_switch();
             self.close();
             if switch {
@@ -1008,6 +1348,52 @@ mod tests {
     use super::*;
     use reconsole::{HostInfo, SessionInfo};
     use std::sync::Arc;
+
+    #[test]
+    fn arrow_keys_move_only_the_highlight_in_a_two_tab_picker() {
+        struct Picker(Palette);
+        impl cpui::App for Picker {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let mut t = Settings::default().skin.tokens();
+                t.selected = cpui::Color::hex(0x2384ad);
+                self.0.list(ui, &t, Page::Tabs, &[], None);
+            }
+        }
+        // Read the highlighted row's vertical span away from the label and badge.
+        fn highlight(screen: &cpui::Offscreen) -> std::ops::Range<usize> {
+            let image = screen.snapshot();
+            let w = image.width as usize;
+            let mut rows = image
+                .pixels
+                .chunks_exact(w)
+                .enumerate()
+                .filter_map(|(y, line)| (line[w / 2] & 0xffffff == 0x2384ad).then_some(y));
+            rows.next().unwrap()..rows.next_back().unwrap() + 1
+        }
+        let mut picker = Picker(Palette::default());
+        picker.0.begin(Surface::Page(Page::Tabs));
+        for (badge, name) in [("1", "one"), ("2", "two")] {
+            picker.0.items.push(
+                Item::new(name, "", None, Some(Action::Select(name.into())))
+                    .mono()
+                    .badge(badge.into()),
+            );
+        }
+        let mut ctx = cpui::Context::new(Settings::default().skin.ui());
+        ctx.set_text_scale(cpui::TextScale::Fixed(16. / FS_BODY));
+        ctx.set_window_focused(true);
+        let fonts = crate::ui::pane::render::fonts(&Settings::default().font_list());
+        let mut screen = cpui::Offscreen::with_fonts(560., 480., 1., &fonts).unwrap();
+        ctx.frame(&mut screen, &mut picker);
+        let first = highlight(&screen);
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut screen, &mut picker);
+        let second = highlight(&screen);
+        assert_eq!(first.end, second.start, "first row scrolled out of place");
+        ctx.input.push_key(Key::Up);
+        ctx.frame(&mut screen, &mut picker);
+        assert_eq!(highlight(&screen), first);
+    }
 
     #[test]
     fn delete_requires_the_same_host_twice_but_history_is_removed_immediately() {
@@ -1039,6 +1425,30 @@ mod tests {
     }
 
     #[test]
+    fn serial_launchers_are_opt_in_without_disabling_direct_access() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        let mut palette = Palette::default();
+        let catalog = Catalog::default();
+        let has_serial = |p: &Palette| {
+            p.items
+                .iter()
+                .any(|item| matches!(item.action, Some(Action::Show(Page::Serial))))
+        };
+        palette.show(Page::Local, &[], &settings, &catalog);
+        assert!(!has_serial(&palette));
+        settings.show_serial = true;
+        let mut loaded =
+            serde_json::from_slice::<Settings>(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        palette.populate(&[], &loaded, &catalog);
+        assert!(has_serial(&palette));
+        loaded.show_serial = false;
+        palette.populate(&[], &loaded, &catalog);
+        assert!(!has_serial(&palette));
+        palette.show(Page::Serial, &[], &loaded, &catalog);
+        assert!(matches!(palette.surface, Surface::Serial(_)));
+    }
+
+    #[test]
     fn tab_on_a_filtered_shell_picks_its_directory_instead_of_launching_it() {
         struct Launcher {
             palette: Palette,
@@ -1053,6 +1463,7 @@ mod tests {
                     &[],
                     &self.settings,
                     &self.catalog,
+                    &Board::default(),
                     &flyout::Flyout::default(),
                     32.,
                 ) {

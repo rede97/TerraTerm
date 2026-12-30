@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A dashboard selection is bound to a host lifetime, never a row number.
-use super::{
-    Action, ButtonKind, CHROME_MONO, FS_BODY, FS_LABEL, Icon, Tokens, Ui, WEIGHT_TITLE, kit, tr,
-};
-use crate::{remote::catalog, ui::session::Session};
+//! A detail request lives only as long as its selected session. Never query on hover.
+use super::{sessions::Menu, *};
+use crate::{remote::catalog, service};
 use std::time::Duration;
 
+enum Pending {
+    Local(service::Task<reconsole::SessionInfo>),
+    Remote(catalog::Request<catalog::Inspection>),
+}
+
 pub(super) struct Inspector {
-    session: Box<Session>,
+    menu: Menu,
     confirm: bool,
-    request: Option<catalog::Request<catalog::Inspection>>,
+    request: Option<Pending>,
     error: Option<String>,
 }
 
 fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, value: &str, copy: bool) {
     ui.row().w_fill().min_h(28.).items_center().children(|ui| {
-        kit::field(ui, t, label, 110., FS_LABEL, |ui| {
+        kit::field(ui, t, label, 118., FS_LABEL, |ui| {
             let text = if value.is_empty() {
                 tr("Not reported")
             } else {
@@ -41,72 +44,194 @@ fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, value: &str, copy: bool) {
 
 impl Inspector {
     pub(super) fn new(
+        ui: &Ui<'_>,
+        runtime: &reconsole::Runtime,
         client: &crate::remote::Client,
-        session: Box<Session>,
+        menu: Menu,
         confirm: bool,
-    ) -> std::io::Result<Self> {
-        let request = session
-            .target()
-            .map(|target| catalog::inspect(target, &session.name, client))
-            .transpose()?;
-        Ok(Self {
-            session,
+    ) -> Self {
+        let session = &menu.session;
+        let confirm = confirm && session.can_end();
+        let result = if session.is_ssh() {
+            Ok(None)
+        } else if session.pid == 0 {
+            Err(tr("Connecting…").to_owned())
+        } else if let Some(target) = session.target() {
+            catalog::inspect(target, &session.name, session.pid, client)
+                .map(|r| Some(Pending::Remote(r)))
+                .map_err(|e| e.to_string())
+        } else {
+            service::inspect(runtime, &session.name, ui.waker())
+                .map(|r| Some(Pending::Local(r)))
+                .map_err(str::to_owned)
+        };
+        let (request, error) = match result {
+            Ok(request) => (request, None),
+            Err(e) => (None, Some(e)),
+        };
+        Self {
+            menu,
             confirm,
             request,
-            error: None,
-        })
-    }
-    pub(super) fn ui(&mut self, ui: &mut Ui<'_>, t: &Tokens, dismiss: &mut bool) -> Option<Action> {
-        let session = &mut self.session;
-        if let Some(req) = &mut self.request
-            && let Some(reply) = req.poll()
-        {
-            self.request = None;
-            self.error = reply
-                .map_err(|e| e.to_string())
-                .and_then(|data| session.update(data))
-                .err();
+            error,
         }
-        let ssh = session.is_ssh();
+    }
+
+    fn poll(&mut self, catalog: &Catalog) {
+        let session = &mut self.menu.session;
+        let result = match &mut self.request {
+            Some(Pending::Remote(req)) => req.poll().map(|reply| {
+                reply
+                    .map_err(|e| e.to_string())
+                    .and_then(|info| Rc::make_mut(session).update(info))
+            }),
+            Some(Pending::Local(req)) => req.poll().map(|reply| {
+                reply
+                    .map_err(str::to_owned)
+                    .and_then(|info| Rc::make_mut(session).update_local(&info, &catalog.local))
+            }),
+            None => return,
+        };
+        if let Some(result) = result {
+            self.request = None;
+            self.error = result.err();
+        }
+    }
+
+    pub(super) fn ui(
+        &mut self,
+        ui: &mut Ui<'_>,
+        t: &Tokens,
+        catalog: &Catalog,
+        tabs: &[Tab],
+        dismiss: &mut bool,
+    ) -> Option<Action> {
+        if !self.menu.alive(tabs) {
+            *dismiss = true;
+            return None;
+        }
+        self.poll(catalog);
+        let s = &self.menu.session;
+        let ssh = s.is_ssh();
+        let ready = self.request.is_none() && self.error.is_none();
+        let enabled = ready && !*dismiss && s.can_end();
+        let keys = ui.window_focused() && ui.input().preedit.is_empty() && !*dismiss;
+        let confirm =
+            enabled && keys && self.confirm && ui.input().command && ui.take_key(Key::Enter);
+        if enabled && keys && !self.confirm && ui.take_key(Key::Delete) {
+            self.confirm = true;
+        }
         let abort = if ssh { tr("Disconnect") } else { tr("Abort") };
-        kit::dialog_header(
-            ui,
-            t,
-            if self.confirm {
-                abort
-            } else {
-                tr("Session details")
-            },
-            Some(session.status),
-        );
-        ui.column().w_fill().px(18.).py(10.).gap(3.).children(|ui|{
-            let title=ui.text(&session.title).text_size(FS_BODY).font_weight(WEIGHT_TITLE).text_color(t.text).w_fill().truncate().response();
-            ui.tooltip(&title,&session.title);
-            if let Some(target)=session.target() {
-                ui.text(format_args!("{} · {} / {}",target.host.alias,target.host.endpoint(),target.service)).text_size(FS_LABEL).w_fill().truncate().text_color(t.muted);
-            }
-            field(ui,t,tr("Session"),session.display_name(),false);
-            if let Some(error)=&self.error{ui.text(error).text_size(FS_LABEL).text_color(t.bad).w_fill();}
-            else if self.request.is_some(){ui.text(tr("Loading…")).text_size(FS_LABEL).text_color(t.muted);}
-            else{
-                field(ui,t,tr("Profile"),&session.profile,false);
-                field(ui,t,tr("Command"),&session.command,true);
-                field(ui,t,tr("Working directory"),&session.directory,true);
-                if !ssh{field(ui,t,"PID",&session.pid.to_string(),false);}
-                let uptime=session.running.map(|(elapsed,when)|{
-                    ui.request_repaint_after(Duration::from_secs(1));
-                    let secs=(elapsed+when.elapsed()).as_secs();
-                    format!("{:02}:{:02}:{:02}",secs/3600,secs/60%60,secs%60)
-                });
-                field(ui,t,tr("Uptime"),uptime.as_deref().unwrap_or_default(),false);
-                if self.confirm {
-                    let warning=if ssh{tr("Disconnecting closes all forwards.")}else if session.attached{tr("This session is attached. Aborting ends the process for every client and discards unsaved work.")}else{tr("Ending the process discards unsaved work.")};
-                    ui.text(warning).text_size(FS_LABEL).text_color(t.warn).w_fill();
+        self.menu.header(ui, t);
+        let mut refresh =
+            keys && !ssh && self.request.is_none() && !self.confirm && ui.take_key(Key::F5);
+        ui.row()
+            .w_fill()
+            .items_center()
+            .px(16.)
+            .py(5.)
+            .children(|ui| {
+                ui.text(if self.confirm {
+                    abort
+                } else {
+                    tr("Session details")
+                })
+                .font_weight(WEIGHT_TITLE)
+                .text_color(t.text)
+                .text_size(FS_BODY);
+                ui.spacer();
+                if !self.confirm && !ssh && self.request.is_none() {
+                    refresh |= kit::chrome_button(ui, t, Icon::Refresh, tr("Refresh"), "F5");
                 }
+            });
+        if let Some(err) = &self.error {
+            ui.column()
+                .w_fill()
+                .px(16.)
+                .pb(12.)
+                .children(|ui| kit::notice(ui, err, t.bad));
+        } else if !ready {
+            ui.column()
+                .w_fill()
+                .px(16.)
+                .pb(12.)
+                .children(|ui| kit::notice(ui, tr("Loading…"), t.muted));
+        } else {
+            let fields = if ssh {
+                5
+            } else {
+                6 + usize::from(s.occupant.is_some())
+                    + usize::from(s.observers.is_some())
+                    + usize::from(s.history.is_some())
+            };
+            let available = (ui.window_size().1 - if self.confirm { 284. } else { 222. }).max(84.);
+            let height = (fields as f32 * 28. + 6.).min(available);
+            ui.scroll().w_fill().px(16.).h(height).children(|ui| {
+                field(
+                    ui,
+                    t,
+                    tr("Session"),
+                    s.display_name(),
+                    s.display_name() == s.name,
+                );
+                field(ui, t, tr("Profile"), &s.profile, false);
+                field(ui, t, tr("Command"), &s.command, true);
+                field(ui, t, tr("Working directory"), &s.directory, true);
+                if let Some((cols, rows)) = s.grid {
+                    field(
+                        ui,
+                        t,
+                        tr("Terminal size"),
+                        &format!("{cols} × {rows}"),
+                        false,
+                    );
+                }
+                let uptime = s.running.map(|(elapsed, when)| {
+                    ui.request_repaint_after(Duration::from_secs(1));
+                    let secs = (elapsed + when.elapsed()).as_secs();
+                    format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+                });
+                field(
+                    ui,
+                    t,
+                    tr("Uptime"),
+                    uptime.as_deref().unwrap_or_default(),
+                    false,
+                );
+                if let Some(owner) = &s.occupant {
+                    field(ui, t, tr("Controller"), owner, false);
+                }
+                if let Some(count) = s.observers {
+                    field(ui, t, tr("Observers"), &count.to_string(), false);
+                }
+                if let Some(rows) = &s.history {
+                    field(ui, t, tr("Scrollback rows"), rows, false);
+                }
+            });
+            if self.confirm || s.viewer {
+                let warning = if s.viewer {
+                    tr(
+                        "Closing this view never stops the host. Input is exclusive; ask the active client to detach first.",
+                    )
+                } else if ssh {
+                    tr("Disconnecting closes all forwards.")
+                } else if s.attached {
+                    tr(
+                        "This session is attached. Aborting ends the process for every client and discards unsaved work.",
+                    )
+                } else {
+                    tr("Ending the process discards unsaved work.")
+                };
+                ui.column().w_fill().px(16.).py(7.).children(|ui| {
+                    kit::notice(ui, warning, if self.confirm { t.warn } else { t.muted })
+                });
             }
-        });
+        }
         let mut action = None;
         kit::dialog_footer(ui, t, |ui| {
+            if enabled && self.confirm {
+                kit::kbd(ui, t, "Ctrl+Enter", None, false);
+            }
             if kit::button(
                 ui,
                 t,
@@ -122,33 +247,39 @@ impl Inspector {
             ) {
                 *dismiss = true;
             }
-            if kit::button(
-                ui,
-                t,
+            if s.can_end()
+                && (kit::button(
+                    ui,
+                    t,
+                    if self.confirm {
+                        abort
+                    } else if ssh {
+                        tr("Disconnect…")
+                    } else {
+                        tr("Abort…")
+                    },
+                    if self.confirm {
+                        ButtonKind::DangerFill
+                    } else {
+                        ButtonKind::Danger
+                    },
+                    88.,
+                    None,
+                    !enabled,
+                ) || confirm)
+                && enabled
+            {
                 if self.confirm {
-                    abort
-                } else if ssh {
-                    tr("Disconnect…")
-                } else {
-                    tr("Abort…")
-                },
-                if self.confirm {
-                    ButtonKind::DangerFill
-                } else {
-                    ButtonKind::Danger
-                },
-                88.,
-                None,
-                self.request.is_some() || self.error.is_some(),
-            ) {
-                if self.confirm {
-                    action = Some(session.abort());
+                    action = Some(s.abort());
                 } else {
                     self.confirm = true;
                     ui.request_repaint();
                 }
             }
         });
+        if refresh {
+            return Some(Action::Inspect(s.clone(), false));
+        }
         action
     }
 }

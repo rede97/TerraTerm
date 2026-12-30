@@ -46,10 +46,62 @@ pub fn collect(ui: &mut Ui<'_>, response: &Response, mode: Modes, keyboard: u8, 
     }
 }
 
+/// Explorer supplies local paths, not shell commands. Prepare one paste so a
+/// rejected path never leaves a partial argument list or an open bracket.
+pub(super) fn paste_files(
+    files: &[std::path::PathBuf],
+    bracketed: bool,
+    out: &mut Vec<u8>,
+) -> bool {
+    if files.is_empty() {
+        return false;
+    }
+    let start = out.len();
+    if bracketed {
+        out.extend_from_slice(PASTE_START);
+    }
+    for (i, path) in files.iter().enumerate() {
+        let Some(arg) = path.to_str().filter(|s| {
+            path.is_absolute() && !s.contains('"') && !s.contains(crate::remote::control)
+        }) else {
+            out.truncate(start);
+            return false;
+        };
+        if i != 0 {
+            out.push(b' ');
+        }
+        if arg.contains(['$', '`']) {
+            // PowerShell expands these inside double quotes. In a literal
+            // argument, represent an embedded apostrophe by two apostrophes.
+            out.push(b'\'');
+            for b in arg.bytes() {
+                if b == b'\'' {
+                    out.push(b);
+                }
+                out.push(b);
+            }
+            out.push(b'\'');
+        } else if arg.contains(|c: char| c.is_whitespace() || "&()[]{};'^!%,#".contains(c)) {
+            out.push(b'"');
+            out.extend_from_slice(arg.as_bytes());
+            out.push(b'"');
+        } else {
+            out.extend_from_slice(arg.as_bytes());
+        }
+    }
+    if bracketed {
+        out.extend_from_slice(PASTE_END);
+    }
+    true
+}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 // Winc's paste uses CR even inside brackets and leaves other controls intact.
 pub(super) fn paste(text: &str, bracketed: bool, out: &mut Vec<u8>) {
     if bracketed {
-        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(PASTE_START);
     }
     // Strip control codes (including ESC, ETX and C1 CSI) so clipboard data
     // cannot end the bracket early. Keep tabs and normalize CRLF as one line.
@@ -66,7 +118,7 @@ pub(super) fn paste(text: &str, bracketed: bool, out: &mut Vec<u8>) {
     }
     out.extend_from_slice(&text.as_bytes()[start..]);
     if bracketed {
-        out.extend_from_slice(b"\x1b[201~");
+        out.extend_from_slice(PASTE_END);
     }
 }
 
@@ -170,6 +222,43 @@ fn named(key: Key, mut mods: Mods, mode: Modes, keyboard: u8, out: &mut Vec<u8>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_paths_are_one_literal_paste_without_a_submission() {
+        let files = [
+            r"C:\code\main.rs".into(),
+            r"D:\工作 目录\文档.txt".into(),
+            r"\\share\docs\A&B".into(),
+            r"C:\test\$env'data".into(),
+        ];
+        let mut bytes = Vec::new();
+        assert!(paste_files(&files, true, &mut bytes));
+        let args =
+            r#"C:\code\main.rs "D:\工作 目录\文档.txt" "\\share\docs\A&B" 'C:\test\$env''data'"#;
+        assert_eq!(bytes, format!("\x1b[200~{args}\x1b[201~").as_bytes());
+        bytes.clear();
+        assert!(paste_files(&files, false, &mut bytes));
+        assert_eq!(bytes, args.as_bytes());
+    }
+
+    #[test]
+    fn malformed_drop_does_not_inject_a_key_or_leave_a_partial_paste() {
+        for invalid in [
+            "relative",
+            "C:\\a\r\nb",
+            "C:\\a\x1b[201~",
+            "C:\\a\tb",
+            "C:\\a\"b",
+        ] {
+            let mut output = b"prefix".to_vec();
+            assert!(!paste_files(
+                &[r"D:\ok".into(), invalid.into()],
+                true,
+                &mut output
+            ));
+            assert_eq!(output, b"prefix");
+        }
+    }
 
     #[test]
     fn clipboard_cannot_end_a_bracket_or_inject_controls() {

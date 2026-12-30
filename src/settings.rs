@@ -99,6 +99,9 @@ pub struct Settings {
     pub scrollback_rows: u32,
     pub ime: ImeMode,
     pub restore: bool,
+    pub open_default_on_startup: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
     pub inline_tab_confirm: bool,
     pub show_terminal_source: bool,
     // Read legacy custom shells once. The live snapshot belongs to ReConsole.
@@ -106,6 +109,7 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub default_profile: String,
     pub disabled: Disabled,
+    pub show_serial: bool,
     pub serial_profile: serial::Defaults,
     #[serde(skip)]
     pub serials: serial::Catalog,
@@ -129,11 +133,14 @@ impl Default for Settings {
             scrollback_rows: 10_000,
             ime: ImeMode::Auto,
             restore: true,
+            open_default_on_startup: true,
+            sidebar_width: None,
             inline_tab_confirm: false,
             show_terminal_source: false,
             profiles: Vec::new(),
             default_profile: String::new(),
             disabled: Default::default(),
+            show_serial: false,
             serial_profile: Default::default(),
             serials: serial::Catalog::new(&[]),
             legacy_serial: None,
@@ -410,6 +417,20 @@ mod tests {
         assert!(winc_pty::protocol::Theme::from(saved.colors()).is_dark());
         saved.color_scheme.clear();
         assert!(!winc_pty::protocol::Theme::from(saved.colors()).is_dark());
+    }
+
+    #[test]
+    fn startup_terminal_preference_is_independent_of_tab_restore() {
+        let mut settings: Settings = serde_json::from_str(r#"{"restore":false}"#).unwrap();
+        assert!(!settings.restore);
+        assert!(settings.open_default_on_startup);
+
+        settings.restore = true;
+        settings.open_default_on_startup = false;
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(saved.restore);
+        assert!(!saved.open_default_on_startup);
     }
 
     #[test]

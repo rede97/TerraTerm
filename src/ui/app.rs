@@ -87,7 +87,7 @@ struct Workspace {
     close_pending: bool,
     taskbar: Taskbar,
     dirty: bool,
-    restoring: Option<(Option<String>, Vec<SavedGroup>)>,
+    restoring: Option<(Option<String>, Vec<SavedGroup>, Size)>,
     message: Option<String>,
 }
 
@@ -289,7 +289,7 @@ impl Workspace {
                         .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
                     if !layout.tabs.is_empty() {
                         crate::diagnostics::event("layout.restore.begin");
-                        self.restoring = Some((layout.active, layout.groups));
+                        self.restoring = Some((layout.active, layout.groups, size));
                         self.dirty = true;
                         for mark in layout.tabs {
                             self.send(Job::Join(mark.name.clone(), Some(mark), size))?;
@@ -298,6 +298,7 @@ impl Workspace {
                     }
                 }
                 let requested = match &launch {
+                    Launch::Restore if !self.settings.open_default_on_startup => return Ok(()),
                     Launch::Profile(name) => Some(name.as_str()),
                     _ => None,
                 };
@@ -457,12 +458,13 @@ impl Workspace {
                     resident,
                     serial,
                     openssh,
+                    file_root,
                     refresh_recent,
                 }) => {
-                    let pane = Pane::new(
-                        Terminal::open(view, size, ui.waker(), self.settings.scrollback_rows)?,
-                        size,
-                    );
+                    let mut terminal =
+                        Terminal::open(view, size, ui.waker(), self.settings.scrollback_rows)?;
+                    terminal.screen.file_root = file_root.map(crate::text::links::Folder::new);
+                    let pane = Pane::new(terminal, size);
                     if resident
                         && let Some(i) = self
                             .tabs
@@ -506,10 +508,9 @@ impl Workspace {
                 }
                 Ok(Event::Dashboard(result)) => {
                     match result {
-                        Ok((rows, entries)) => {
+                        Ok(rows) => {
                             self.dashboard.error = None;
                             self.catalog.sessions = rows;
-                            self.catalog.entries = entries;
                         }
                         Err(e) => self.dashboard.error = Some(e.to_string()),
                     }
@@ -546,9 +547,14 @@ impl Workspace {
                 .populate(&self.tabs, &self.settings, &self.catalog);
         }
         if self.worker.as_ref().is_some_and(|w| w.pending == 0)
-            && let Some((active, saved)) = self.restoring.take()
+            && let Some((active, saved, size)) = self.restoring.take()
         {
             crate::diagnostics::event("layout.restore.end");
+            if self.tabs.is_empty() && self.settings.open_default_on_startup && !self.close_pending
+            {
+                // All saved seats were stale or busy. Never replay those commands.
+                return self.start_shell(ui, None, None, size);
+            }
             if SPLIT_PANES && !saved.is_empty() {
                 let names: Vec<_> = self.tabs.iter().map(|t| t.mark.name.as_str()).collect();
                 self.groups.restore(&names, &saved);
@@ -572,7 +578,19 @@ impl Workspace {
             match t.pane.update() {
                 Err(e) => {
                     crate::diagnostics::error("terminal.update", e.kind());
-                    self.message = Some(format!("{} · {e}", t.label()));
+                    self.message = Some(
+                        if t.hosted() && e.kind() == io::ErrorKind::UnexpectedEof {
+                            format!(
+                                "{} · {}",
+                                t.label(),
+                                tr(
+                                    "Terminal output was interrupted (EOF). The program may still be running. Reconnect from the session list."
+                                )
+                            )
+                        } else {
+                            format!("{} · {e}", t.label())
+                        },
+                    );
                     self.remove(index);
                     continue;
                 }
@@ -666,7 +684,11 @@ impl Workspace {
         if settings.language != self.settings.language
             || settings.keybindings != self.settings.keybindings
             || settings.disabled != self.settings.disabled
+            || settings.show_serial != self.settings.show_serial
         {
+            if self.flyout.open && settings.show_serial && !self.settings.show_serial {
+                self.send(Job::Ports)?;
+            }
             if self.palette.open() {
                 self.palette.populate(&self.tabs, &settings, &self.catalog);
             }
@@ -758,6 +780,15 @@ impl Workspace {
         Ok(())
     }
 
+    fn save_sidebar_width(&mut self, ui: &mut Ui<'_>, width: Option<u32>) -> io::Result<()> {
+        if width != self.settings.sidebar_width {
+            let mut settings = self.settings.as_ref().clone();
+            settings.sidebar_width = width;
+            self.configure(ui, settings)?;
+        }
+        Ok(())
+    }
+
     fn viewport(&self, ui: &Ui<'_>) -> Rect {
         let top = if self.mode == Mode::Window { BAR_H } else { 0. };
         self.dashboard.viewport(ui, top)
@@ -767,7 +798,8 @@ impl Workspace {
         #[cfg(terra_perf)]
         crate::perf::frame(ui);
         self.taskbar.bind(ui);
-        let visible = self.dashboard.animate(ui);
+        let mut sidebar_width = self.settings.sidebar_width;
+        let visible = self.dashboard.animate(ui, sidebar_width);
         let rect = self.viewport(ui);
         let top = rect.y;
         let layout = pane::render::Layout::new(ui, rect, &self.settings);
@@ -842,7 +874,14 @@ impl Workspace {
         if self.dashboard.sample_due(ui, idle) {
             self.send(Job::Dashboard)?;
         }
-        self.dashboard.hosts.finish_edits(ui);
+        self.dashboard.hosts.poll(ui, &self.settings, &self.catalog);
+        if self
+            .palette
+            .history_pin()
+            .is_some_and(|pin| self.dashboard.hosts.state(pin).is_none())
+        {
+            self.palette.close();
+        }
         self.groups.cards(rect, &mut self.cards);
         let remote_login = self.remote.poll();
         let authenticating = remote_login
@@ -859,11 +898,12 @@ impl Workspace {
             || self.flyout.open
             || self.close_pending
             || self.restoring.is_some();
-        let over_board = visible > 0. && ui.pointer().is_some_and(|(x, y)| y >= top && x < visible);
+        let resizing = self.dashboard.resizing();
+        let over_board = self.dashboard.covers(ui, top, visible);
         let dismiss = !locked
+            && !resizing
             && self.dashboard.open
             && !self.dashboard.pinned
-            && !self.chrome.menu_open()
             && (ui.take_key(Key::Escape)
                 || (!over_board
                     && ui.input().pressed
@@ -873,19 +913,18 @@ impl Workspace {
             ui.request_repaint();
         }
         let cancelled = dismiss
+            || resizing
             || ((self.chrome.captured() || self.chrome.confirming()) && ui.take_key(Key::Escape));
         if locked || cancelled || ui.input().cancel || !ui.window_focused() {
             self.chrome.cancel();
         }
         let mut action = None;
-        if !over_board
-            && !locked
-            && !cancelled
-            && !self.chrome.captured()
-            && !self.chrome.menu_open()
-        {
+        if !over_board && !locked && !cancelled && !self.chrome.captured() {
             let input = ui.input();
-            if (input.pressed || input.secondary || input.middle_pressed)
+            if (input.pressed
+                || input.secondary
+                || input.middle_pressed
+                || !input.dropped.is_empty())
                 && let Some((x, y)) = input.pointer
                 && let Some(g) = self.cards.iter().position(|r| r.contains(x, y))
             {
@@ -904,11 +943,13 @@ impl Workspace {
             && self.picker.is_none()
             && !self.close_pending
             && self.restoring.is_none()
-            && !self.chrome.menu_open()
             && let Some(command) = self.settings.keybindings.pressed(ui.input())
             && (!locked || self.palette.can_switch() && command.is_picker())
         {
-            action = command.shortcut(self.current().map(|i| &self.tabs[i]), &self.recent);
+            action = self
+                .palette
+                .host_shortcut(command)
+                .or_else(|| command.shortcut(self.current().map(|i| &self.tabs[i]), &self.recent));
         }
         let skin = self.settings.skin;
         let t = skin.tokens();
@@ -939,9 +980,18 @@ impl Workspace {
                 .size(rect.w, rect.h)
                 .gap(0.)
                 .children(|ui| -> io::Result<()> {
+                    let interactive = !locked
+                        && (self.dashboard.pinned || !over_board)
+                        && !cancelled
+                        && !self.chrome.captured()
+                        && action.is_none();
                     let Some(current) = self.current() else {
                         ui.set_title(format_args!("TerraTerm · ReConsole / {}", self.instance));
-                        chrome::home(ui);
+                        if let Some(command) =
+                            chrome::home(ui, &self.settings, interactive && ui.window_focused())
+                        {
+                            action = command.action(None, &self.recent);
+                        }
                         return Ok(());
                     };
                     let focused = self.groups.group(current);
@@ -970,13 +1020,6 @@ impl Workspace {
                             let index = self.groups.active(g);
                             let card = self.cards[g];
                             let tab = &mut self.tabs[index];
-                            let interactive = index == current
-                                && !locked
-                                && (self.dashboard.pinned || !over_board)
-                                && !cancelled
-                                && !self.chrome.captured()
-                                && !self.chrome.menu_open()
-                                && action.is_none();
                             let result = ui.key(("pane", tab.pane.id()), |ui| {
                                 ui.column()
                                     .size(card.w, card.h)
@@ -991,6 +1034,7 @@ impl Workspace {
                                             ui,
                                             grid,
                                             &self.settings,
+                                            index == current,
                                             interactive,
                                             &mut self.primary_selection,
                                         );
@@ -1030,7 +1074,7 @@ impl Workspace {
                     Ok(())
                 })?;
             if visible > 0. {
-                let width = self.dashboard.width(ui);
+                let width = self.dashboard.width;
                 let pick = ui
                     .column()
                     .absolute()
@@ -1049,12 +1093,24 @@ impl Workspace {
                             &mut self.remote,
                         )
                     });
-                if !locked && self.dashboard.open {
+                if !locked && self.dashboard.open && !resizing {
                     action = action.take().or(pick);
                 }
+                self.dashboard.grip(
+                    ui,
+                    &t,
+                    rect,
+                    visible,
+                    !locked && !self.chrome.captured(),
+                    &mut sidebar_width,
+                );
+            }
+            if top > 0. && action.is_none() && !locked {
+                self.chrome.tab_hint(ui, &self.tabs, &self.settings);
             }
             Ok(())
         })?;
+        self.save_sidebar_width(ui, sidebar_width)?;
         self.dirty |=
             self.chrome
                 .finish_drag(ui, &mut self.tabs, &mut self.groups, &self.cards, skin);
@@ -1078,6 +1134,7 @@ impl Workspace {
             &self.tabs,
             &self.settings,
             &self.catalog,
+            &self.dashboard.hosts,
             &self.flyout,
             top,
         );

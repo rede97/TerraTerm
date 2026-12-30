@@ -35,6 +35,8 @@ impl From<Colors> for Theme {
 
 pub struct Screen {
     term: winc_pty::Terminal,
+    pub links: std::collections::HashMap<u16, String>,
+    pub(crate) file_root: Option<crate::text::links::Folder>,
     pub skin: Skin,
     pub theme: Theme,
     pub cursor_text: [u8; 3],
@@ -100,6 +102,8 @@ impl Screen {
         let theme = colors.into();
         let mut screen = Self {
             term: Self::emulator(size, theme, if host { 0 } else { scrollback_rows }),
+            links: Default::default(),
+            file_root: None,
             skin,
             theme,
             cursor_text: colors.cursor_text,
@@ -164,6 +168,12 @@ impl Screen {
     }
 
     fn feed(&mut self, data: &[u8]) {
+        if let Some(folder) = &mut self.file_root
+            && folder.feed(data)
+        {
+            // The same visible relative link can now name a different file.
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.term.feed(data);
     }
 
@@ -526,6 +536,12 @@ impl Screen {
         self.cursor = frame.cursor;
         self.modes = frame.modes;
         self.keyboard = frame.keyboard;
+        if (changed != 0 || full)
+            && !self.modes.has(Modes::ALT_SCREEN)
+            && let Some(folder) = &mut self.file_root
+        {
+            folder.prompt(&self.lines, usize::from(self.cursor.row));
+        }
         let top = if self.offset == 0 {
             history.1
         } else {
@@ -551,7 +567,8 @@ impl Screen {
 // a fixed pool bounds both queued output and the work per UI turn.
 const BUFFERS: usize = 4;
 const CHUNK: usize = 16 * 1024;
-type Buffer = Box<[u8; CHUNK]>;
+const BURST_CHUNK: usize = 64 * 1024;
+type Buffer = Box<[u8]>;
 
 // The SDK cancels its pending pipe read at the deadline. Timeouts never
 // interrupt the decoder or wake the UI, and detaching doesn't block the UI.
@@ -565,6 +582,7 @@ struct ReaderState {
 
 struct Hosted {
     stream: Arc<View>,
+    log: crate::diagnostics::ViewLog,
     reader: Arc<ReaderState>,
     output: mpsc::Receiver<io::Result<(Buffer, usize)>>,
     recycle: mpsc::SyncSender<Buffer>,
@@ -629,12 +647,18 @@ impl Terminal {
         let (recycle, free) = mpsc::sync_channel::<Buffer>(BUFFERS);
         let (send, output) = mpsc::sync_channel(BUFFERS);
         for _ in 0..BUFFERS {
-            recycle.send(Box::new([0; CHUNK])).unwrap();
+            recycle.send(vec![0; CHUNK].into_boxed_slice()).unwrap();
         }
         std::thread::Builder::new()
             .name("vt".into())
             .spawn(move || {
+                // Keep quiet tabs small. Once a read fills its entire buffer,
+                // let the next four reads drain up to 256 KiB per UI turn.
+                let mut capacity = CHUNK;
                 'read: for mut buf in free {
+                    if buf.len() < capacity {
+                        buf = vec![0; capacity].into_boxed_slice();
+                    }
                     let n = loop {
                         if signal.stop.load(Ordering::Relaxed) {
                             return;
@@ -649,6 +673,9 @@ impl Terminal {
                             }
                         }
                     };
+                    if n == buf.len() {
+                        capacity = BURST_CHUNK;
+                    }
                     if send.send(Ok((buf, n))).is_err() {
                         return;
                     }
@@ -662,6 +689,7 @@ impl Terminal {
             })?;
         Ok(Self::new(
             Transport::Hosted(Hosted {
+                log: crate::diagnostics::ViewLog::new(stream.target().1),
                 stream,
                 reader: state,
                 output,
@@ -824,8 +852,10 @@ impl Terminal {
                 for _ in 0..BUFFERS {
                     match host.output.try_recv() {
                         Ok(result) => {
-                            let (buf, n) = result?;
-                            receive(Frame::Bytes(&buf[..n]))?;
+                            let (buf, n) = result.inspect_err(|e| host.log.end("read", Some(e)))?;
+                            host.log.received(n);
+                            receive(Frame::Bytes(&buf[..n]))
+                                .inspect_err(|e| host.log.end("decode", Some(e)))?;
                             let _ = host.recycle.send(buf);
                             received += 1;
                         }
@@ -855,6 +885,10 @@ impl Terminal {
                         });
                         self.title = title;
                     }
+                    Event::Link(id, uri) => {
+                        // Winc bounds and interns OSC 8 destinations for this emulator.
+                        screen.links.insert(id, uri);
+                    }
                     Event::Cwd(path) => {
                         // OSC 7 is a display hint, not a trusted path to open or replay.
                         self.directory = String::from_utf8(path).ok().filter(|s| {
@@ -878,7 +912,10 @@ impl Terminal {
         let responses = screen.term.take_responses();
         if !responses.is_empty() && !screen.closed {
             match &self.transport {
-                Transport::Hosted(host) => host.stream.input(&responses)?,
+                Transport::Hosted(host) => host
+                    .stream
+                    .input(&responses)
+                    .inspect_err(|e| host.log.end("reply", Some(e)))?,
                 Transport::Ssh(client) => client.input(&responses)?,
                 Transport::Shared(client) => client.input(&responses)?,
             }
@@ -888,7 +925,14 @@ impl Terminal {
             crate::perf::output(bytes, received, commits, started.elapsed());
         }
         if screen.closed {
-            self.stream.decoder.finish()?;
+            let end = self.stream.decoder.finish();
+            if let Transport::Hosted(host) = &self.transport {
+                match &end {
+                    Err(e) => host.log.end("truncated", Some(e)),
+                    Ok(()) => host.log.end("eof", None),
+                }
+            }
+            end?;
             if self.stream.pages.take().is_some() {
                 screen.pending_boundary = None;
                 screen.archive = None;
@@ -949,6 +993,102 @@ mod tests {
             width: 80,
             height: rows * 16,
         }
+    }
+
+    #[test]
+    #[ignore = "requires RECONSOLE_TEST_HOST pointing to the persistent OpenConsole.exe"]
+    fn cmd_cd_changes_which_file_a_relative_link_opens() -> io::Result<()> {
+        use crate::text::{
+            Point,
+            links::{self, Target},
+        };
+        use reconsole::{Runtime, windows::WindowsBackend};
+        use std::{fs, path::PathBuf, thread};
+
+        let host = PathBuf::from(std::env::var_os("RECONSOLE_TEST_HOST").unwrap());
+        let ns = format!("terra-link-{}", std::process::id());
+        let runtime = Runtime::from_backend(WindowsBackend::with_host_directory(
+            &ns,
+            host.parent().unwrap(),
+        )?)?;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let child = root.join("next folder");
+        fs::create_dir(&child)?;
+        fs::write(root.join("marker.txt"), "launch")?;
+        fs::write(child.join("marker.txt"), "child")?;
+        let session = runtime
+            .launch()
+            .remember(false)
+            .cwd(root)
+            .start("cmd.exe", &["/d", "/k", "prompt $P$G"])?;
+        let info = session.info()?;
+        let pid = info.host.unwrap().pid;
+        struct Guard(reconsole::Session, u32);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.terminate_for(self.1);
+            }
+        }
+        let guard = Guard(session, pid);
+        let size = Size {
+            cols: 130,
+            rows: 18,
+            width: 1040,
+            height: 360,
+        };
+        let thread = thread::current();
+        let wake = Waker::new(move || thread.unpark());
+        let mut term = Terminal::open(
+            guard.0.attach_view_for(pid, size.cols, size.rows)?,
+            size,
+            wake,
+            100,
+        )?;
+        term.screen.file_root = info.cwd.map(links::Folder::new);
+        for (command, prompt, expected) in [
+            ("echo ./marker.txt\r", root, "launch"),
+            (
+                "cd \"next folder\"\recho ./marker.txt\r",
+                child.as_path(),
+                "child",
+            ),
+            ("cd ..\recho ./marker.txt\r", root, "launch"),
+        ] {
+            let previous = term.screen.first_visible() + u64::from(term.screen.cursor.row);
+            term.input(command.as_bytes())?;
+            let until = Instant::now() + Duration::from_secs(5);
+            let prompt = format!("{}>", prompt.display());
+            loop {
+                term.update()?;
+                let screen = &term.screen;
+                let row = usize::from(screen.cursor.row);
+                // cmd separates output and the next prompt with a blank line.
+                if screen.line(row).text.trim_end() == prompt
+                    && let Some(output) = (0..row).rev().find(|&i| {
+                        screen.first_visible() + i as u64 >= previous
+                            && screen.line(i).text.trim_end() == "./marker.txt"
+                    })
+                {
+                    let point = Point {
+                        row: screen.first_visible() + output as u64,
+                        col: 4,
+                    };
+                    let Target::File(file) = links::at(screen, point).unwrap().target else {
+                        panic!("not a file")
+                    };
+                    assert_eq!(fs::read_to_string(file)?, expected);
+                    break;
+                }
+                assert!(
+                    Instant::now() < until && !screen.closed,
+                    "missing output or prompt: {prompt}, got {:?}",
+                    (0..=row).map(|i| &screen.line(i).text).collect::<Vec<_>>()
+                );
+                thread::park_timeout(Duration::from_millis(15));
+            }
+        }
+        Ok(())
     }
 
     #[test]

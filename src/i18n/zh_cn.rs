@@ -6,7 +6,18 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         // ---- Chrome. ----
         "Could not move tabs" => "无法移动标签页",
         "Toggle sidebar" => "切换侧边栏",
+        "Show local sidebar" => "显示本地侧边栏",
+        "Show remote sidebar" => "显示远程侧边栏",
+        "Refresh sidebar" => "刷新侧边栏",
+        "Refresh local sessions" => "刷新本机会话",
+        "Refresh remote hosts" => "刷新远程主机",
+        "Pin or unpin sidebar" => "固定或取消固定侧边栏",
+        "Widen sidebar" => "加宽侧边栏",
+        "Narrow sidebar" => "缩窄侧边栏",
+        "Reset sidebar width" => "重置侧边栏宽度",
+        "Stop keeping in background" => "取消常驻后台",
         "Pin sidebar" => "固定侧边栏",
+        "Drag to resize · Double-click to reset" => "拖动调整宽度 · 双击恢复默认",
         "Float over terminal" => "悬浮在终端上方",
         "Not reported" => "未上报",
         "Copy fingerprint" => "复制指纹",
@@ -37,7 +48,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         }
         "Retry" => "重试",
         "Profile" => "配置",
-        "Connected here" => "本窗口已连接",
+        "Temporary" => "临时",
         "Detached" => "已分离",
         "Error" => "错误",
         "Paused" => "已暂停",
@@ -134,6 +145,7 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Client" => "客户端",
         "Protocol" => "协议",
         "Online" => "在线",
+        "Pending" => "连接中",
         "Offline" => "离线",
         "Limit" => "协议受限",
         "Unavailable on this service" => "此服务不支持",
@@ -144,10 +156,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Restart service" => "重启服务",
         "Restart service?" => "重启服务？",
         "Confirm restart" => "确认重启",
-        "Startup and access" => "启动与访问",
+        "Automatic startup" => "开机启动",
         "Start at sign-in" => "登录时启动",
-        "Start ReConsole when you sign in to Windows, without opening TerraTerm." => {
-            "登录 Windows 时在后台启动 ReConsole，不打开 TerraTerm。"
+        "Start ReConsole at sign-in" => "ReConsole 开机自启",
+        "Start this service in the background when you sign in to Windows. This does not open TerraTerm or change the running service." => {
+            "登录 Windows 时在后台启动当前服务实例，不打开 TerraTerm。切换此选项不会立即启停服务。"
         }
         "Startup settings unavailable. Check the matching luncher.exe and the installation that registered this service." => {
             "无法读取启动配置。请检查同目录的 luncher.exe 及注册该服务的安装目录。"
@@ -201,6 +214,18 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Connect when free" => "尝试接入",
         "Read only · connect when free" => "正在只读查看 · 对方分离后点击接入",
         "Add remote host" => "添加远程主机",
+        "Config" => "配置",
+        "History" => "历史",
+        "Configure host" => "配置主机",
+        "Connect to view running sessions." => "连接后可查看运行中的会话。",
+        "Remote hosts" => "远程主机",
+        "Remote host actions" => "远程主机操作",
+        "Remote sessions" => "远程会话",
+        "Search remote sessions…" => "搜索远程会话…",
+        "Search remote hosts…" => "搜索远程主机或服务…",
+        "Search host actions…" => "搜索主机操作…",
+        "SSH settings" => "SSH 设置",
+        "Unpinning does not stop remote sessions." => "移除主机不会终止远程会话。",
         "Unpin host" => "移除主机",
         "Reload SSH profiles" => "重新加载 SSH 配置",
         "Choose a saved SSH host to view its ReConsole sessions and history." => {
@@ -289,6 +314,14 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         // ---- Terminal and its context menu. ----
         "Copy" => "复制",
         "Paste" => "粘贴",
+        "Terminal output was interrupted (EOF). The program may still be running. Reconnect from the session list." => {
+            "终端输出意外中断（EOF）。程序可能仍在运行，请从会话列表重新接入。"
+        }
+        "Drop to insert paths" => "松开以输入路径",
+        "Cannot insert these paths. Drop valid files or folders without control characters." => {
+            "无法输入这些路径。请拖入有效的文件或文件夹，路径中不能包含控制字符。"
+        }
+        "The input queue is full. No paths were inserted." => "输入队列已满，未输入路径。",
         "Select all" => "全选",
         "Find" => "查找",
         "Scrolled back" => "向上回溯",
@@ -377,6 +410,11 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Connect with local OpenSSH" => "使用本地 OpenSSH 连接",
         "New local serial terminal" => "新建本地串口终端",
         "Session details" => "会话详情",
+        "Session actions" => "会话操作",
+        "Search session actions…" => "搜索会话操作…",
+        "Terminal size" => "终端尺寸",
+        "Controller" => "控制端",
+        "Observers" => "旁观人数",
         "Detach the current tab" => "分离当前标签",
         "Find in the terminal" => "查找终端内容",
         "Toggle full screen" => "切换全屏",
@@ -619,6 +657,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "更新下载失败，请检查网络连接及剩余磁盘空间。"
         }
         "Could not open link" => "无法打开链接",
+        "Ctrl+click to open" => "按住 Ctrl 单击打开",
+        "Could not open file or folder" => "无法打开文件或文件夹",
         "Diagnostics" => "诊断",
         "Diagnostic logs" => "诊断日志",
         "Save a ZIP locally. Nothing is uploaded." => "将 ZIP 压缩包保存到本地，不会上传任何数据。",
@@ -692,6 +732,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Bottom" => "向下对齐",
         "Default terminal" => "默认终端",
         "Quick connect" => "快速连接",
+        "Show serial ports" => "显示串口",
+        "Show serial options in launchers and scan for COM ports when opening the new tab menu." => {
+            "在启动器中显示串口选项，打开新建标签下拉菜单时检测 COM 端口。"
+        }
         "Default serial mode" => "默认串口模式",
         "Default RAW profile" => "默认 RAW 配置",
         "Input method" => "输入法",
@@ -704,6 +748,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "The language of the interface and of these settings." => "界面与设置使用的语言。",
 
         "Reconnect tabs on startup" => "启动时自动重连标签",
+        "Open default terminal on startup" => "启动时打开默认终端",
+        "Applies only to normal startup with no restored tabs. Turn off to show shortcuts instead. Explicit launches are unaffected." => {
+            "没有恢复标签时打开默认终端。关闭后显示快捷操作页，不影响指定命令启动。"
+        }
         "Inline tab confirmation" => "便捷标签确认",
         "Click × to show Detach and Abort on the tab instead of opening a dialog." => {
             "点击 × 后，直接在标签上显示「分离」和「终止」，不再弹窗。"

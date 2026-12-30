@@ -23,18 +23,57 @@ pub(super) enum RemoteChoice {
     Back,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostCommand {
+    Configure,
+    History,
+    Sessions,
+    NewSession,
+    Connect,
+    Disconnect,
+    Refresh,
+    Status,
+    Scrollback,
+    Install,
+    Unpin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HostState {
+    pub connected: bool,
+    pub online: bool,
+    pub recent: bool,
+    pub scrollback: bool,
+    pub install: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Sidebar {
+    Local,
+    Remote,
+    Refresh,
+    TogglePin,
+    Wider,
+    Narrower,
+    Reset,
+}
+
 #[derive(Clone)]
 pub(super) enum Action {
     Show(Page),
     Flyout,
     Dashboard,
+    Sidebar(Sidebar),
     LoadHosts,
+    AddRemote,
+    Host(Box<crate::remote::pins::Pin>, HostCommand),
+    SshSettings,
     NewRemote(Box<crate::remote::Target>, Option<crate::remote::Location>),
     RemoteChoice(RemoteChoice),
-    ConfirmClear(Option<Box<crate::remote::Target>>),
     EditRemote(Box<crate::remote::Target>, crate::remote::catalog::Edit),
     ServiceSettings,
-    Inspect(Box<Session>, bool),
+    SessionActions(std::rc::Rc<Session>),
+    Inspect(std::rc::Rc<Session>, bool),
     Access(Box<Open>),
     Claim(String),
     OpenWith(PathBuf),
@@ -44,7 +83,7 @@ pub(super) enum Action {
     Settings,
     CloseTab(String),
     Default,
-    ToggleResident(usize),
+    ToggleResident(u32),
     Duplicate(u32),
     MoveToWindow(u32),
     EndUnmarked,
@@ -97,8 +136,15 @@ impl Action {
         matches!(
             self,
             Self::Dashboard
+                | Self::Sidebar(_)
                 | Self::LoadHosts
-                | Self::ConfirmClear(_)
+                | Self::AddRemote
+                | Self::Host(..)
+                | Self::NewRemote(..)
+                | Self::RemoteChoice(_)
+                | Self::OpenWith(_)
+                | Self::Show(Page::RemoteHosts | Page::Recent | Page::Local)
+                | Self::SessionActions(_)
                 | Self::Inspect(..)
                 | Self::Stop(_)
                 | Self::ForgetRecent(_)
@@ -115,6 +161,7 @@ impl Command {
             Self::Palette
                 | Self::Sessions
                 | Self::Dashboard
+                | Self::RemoteHosts
                 | Self::Recent
                 | Self::Tabs
                 | Self::Choose
@@ -139,6 +186,7 @@ impl Command {
             Self::Tabs => Show(Page::Tabs),
             Self::Sessions => Show(Page::Sessions),
             Self::Dashboard => Dashboard,
+            Self::RemoteHosts => Show(Page::RemoteHosts),
             Self::Recent => Show(Page::Recent),
             Self::Choose => Show(Page::Local),
             Self::OpenFolder => OpenFolder(None),

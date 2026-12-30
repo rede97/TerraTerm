@@ -60,6 +60,15 @@ impl<T: Send + 'static> Request<T> {
     }
 }
 
+pub fn recent(target: &Target, client: &Client) -> io::Result<Request<Vec<super::Recent>>> {
+    Request::start(
+        target,
+        json!({"op":"recent.list"}),
+        super::monitor::recent,
+        client,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Clear,
@@ -109,18 +118,33 @@ pub fn install_key(
     )
 }
 
+#[derive(Deserialize)]
+pub struct Occupant {
+    pub name: String,
+    pub app: String,
+    pub platform: String,
+}
+
 /// Command arguments are fetched only when a user explicitly inspects a host.
 #[derive(Deserialize)]
 pub struct Inspection {
+    pub auto_remove: Option<bool>,
+    pub occupant: Option<Occupant>,
+    pub observers: Option<u64>,
     pub name: String,
     pub host: reconsole::HostInfo,
     pub cwd: Option<String>,
     pub command: Vec<String>,
 }
-pub fn inspect(target: &Target, name: &str, client: &Client) -> io::Result<Request<Inspection>> {
+pub fn inspect(
+    target: &Target,
+    name: &str,
+    pid: u32,
+    client: &Client,
+) -> io::Result<Request<Inspection>> {
     Request::start(
         target,
-        json!({"op":"info","name":name}),
+        json!({"op":"info","name":name,"pid":pid}),
         |v| serde_json::from_value(v).map_err(|_| bad_reply()),
         client,
     )

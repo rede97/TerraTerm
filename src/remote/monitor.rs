@@ -59,7 +59,6 @@ struct Updates {
     labels: Labels,
     changed: bool,
     closed: Option<io::Error>,
-    recent: Option<io::Result<Vec<Recent>>>,
 }
 
 struct Feed {
@@ -128,11 +127,7 @@ impl Monitor {
         self.feed.peer.get()
     }
 
-    pub fn recent(&mut self) -> Option<io::Result<Vec<Recent>>> {
-        self.feed.updates.lock().unwrap().recent.take()
-    }
-
-    pub fn refresh(&mut self) {
+    pub fn refresh(&self) {
         self.feed.refresh.notify_one();
     }
 }
@@ -154,13 +149,13 @@ impl Row {
 
 async fn monitor(target: &Target, feed: &Feed) -> io::Result<()> {
     let (mut bridge, peer) = Bridge::stream(&feed.client, target, json!({"op":"watch"})).await?;
-    let peer = feed.peer.get_or_init(|| peer);
+    feed.peer.get_or_init(|| peer);
     let membership = Notify::new();
     // Keep the framed read alive during unrelated catalog requests. Cancelling
     // a partial read on a refresh would lose stream synchronization.
     tokio::select! {
         result = sessions(&mut bridge, feed, &membership) => result,
-        result = catalog(target, feed, &membership, peer.capabilities.recent) => result,
+        result = metadata(target, feed, &membership) => result,
     }
 }
 
@@ -190,58 +185,39 @@ async fn sessions(bridge: &mut Bridge, feed: &Feed, membership: &Notify) -> io::
     }
 }
 
-async fn catalog(
-    target: &Target,
-    feed: &Feed,
-    membership: &Notify,
-    recent_available: bool,
-) -> io::Result<()> {
-    // Don't race the initial watch baseline or publish a spurious empty list
-    // while waiting for it. The first baseline can legitimately have no rows.
+async fn metadata(target: &Target, feed: &Feed, membership: &Notify) -> io::Result<()> {
+    // Wait for the watch baseline. Only new processes or missing labels need
+    // a list RPC unless the user explicitly asks to refresh the metadata.
     membership.notified().await;
+    let mut refresh = false;
     loop {
-        // A slow history query must not delay labels or the watch stream.
-        let list = async {
-            let missing = {
-                let updates = feed.updates.lock().unwrap();
-                updates.rows.iter().any(|row| {
-                    !updates
+        let needed = {
+            let updates = feed.updates.lock().unwrap();
+            updates.rows.iter().any(|row| {
+                refresh
+                    || updates
                         .labels
                         .get(&row.name)
-                        .is_some_and(|label| label.pid == row.pid)
-                })
-            };
-            if !missing {
-                return;
-            }
-            if let Ok(result) = Bridge::call(&feed.client, target, json!({"op":"list"})).await
-                && let Ok(labels) = labels(&result)
-            {
-                let mut updates = feed.updates.lock().unwrap();
-                if labels != updates.labels {
-                    updates.labels = labels;
-                    updates.changed = true;
-                    drop(updates);
-                    feed.client.wake.wake();
-                }
-            }
+                        .is_none_or(|m| m.pid != row.pid)
+            })
         };
-        let history = async {
-            if !recent_available {
-                return;
+        if needed
+            && let Ok(result) = Bridge::call(&feed.client, target, json!({"op":"list"})).await
+            && let Ok(labels) = labels(&result)
+        {
+            let mut updates = feed.updates.lock().unwrap();
+            if labels != updates.labels {
+                updates.labels = labels;
+                updates.changed = true;
+                drop(updates);
+                feed.client.wake.wake();
             }
-            let result = Bridge::call(&feed.client, target, json!({"op":"recent.list"}))
-                .await
-                .and_then(recent);
-            feed.updates.lock().unwrap().recent = Some(result);
-            feed.client.wake.wake();
-        };
-        tokio::join!(list, history);
-        tokio::select! {
-            _ = feed.refresh.notified() => {},
-            _ = membership.notified() => {},
-            _ = tokio::time::sleep(Duration::from_secs(60)) => {},
         }
+        refresh = tokio::select! {
+            _ = feed.refresh.notified() => true,
+            _ = membership.notified() => false,
+            _ = tokio::time::sleep(Duration::from_secs(60)), if needed => false,
+        };
     }
 }
 
@@ -361,7 +337,7 @@ fn labels(value: &Value) -> io::Result<Labels> {
     Ok(labels)
 }
 
-fn recent(value: Value) -> io::Result<Vec<Recent>> {
+pub(super) fn recent(value: Value) -> io::Result<Vec<Recent>> {
     #[derive(serde::Deserialize)]
     struct Launch {
         id: String,

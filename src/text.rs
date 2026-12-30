@@ -1,3 +1,5 @@
+pub(crate) mod links;
+
 use crate::terminal::Screen;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -48,12 +50,14 @@ struct Glyph<'a> {
     start: usize,
     end: usize,
     text: Option<&'a str>, // None for concealed cells, including their combining marks.
+    link: u16,
 }
 
 fn glyphs(line: &Line) -> impl Iterator<Item = Glyph<'_>> {
     let mut chars = cells(&line.text).peekable();
     let mut runs = line.runs.iter().peekable();
     let mut attrs = Attrs::default();
+    let mut link = 0;
     let (mut col, mut byte) = (0, 0);
     std::iter::from_fn(move || {
         loop {
@@ -70,6 +74,7 @@ fn glyphs(line: &Line) -> impl Iterator<Item = Glyph<'_>> {
             col += width;
             while let Some(run) = runs.next_if(|run| usize::from(run.start) <= start) {
                 attrs = run.style.attrs;
+                link = run.style.link;
             }
             // A wide glyph that didn't fit leaves a filler cell, not a literal space.
             if attrs.has(Attrs::FILLER) {
@@ -79,6 +84,7 @@ fn glyphs(line: &Line) -> impl Iterator<Item = Glyph<'_>> {
                 start,
                 end: col,
                 text: (!attrs.has(Attrs::HIDDEN)).then_some(&line.text[from..byte]),
+                link,
             });
         }
     })

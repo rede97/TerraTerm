@@ -112,7 +112,6 @@ impl Flyout {
         let t = settings.skin.tokens();
         let local = settings.disabled.shells(&catalog.local);
         let hosts = settings.disabled.hosts(&catalog.hosts);
-        let ports = &catalog.ports;
         let mut action = None;
         let escape = ui.take_key(Key::Escape);
         let (_, away) = ui.overlay(Place::Fill).children_with_response(|_| {});
@@ -125,7 +124,8 @@ impl Flyout {
             self.open = false;
             return action;
         }
-        let width = ((ui.window_size().0 - 20.) / 3.).floor().min(296.);
+        let columns = if settings.show_serial { 3. } else { 2. };
+        let width = ((ui.window_size().0 - 20.) / columns).floor().min(296.);
         let embedded = ui.input().shift;
         ui.overlay(Place::Anchored {
             anchor: self.anchor,
@@ -215,6 +215,10 @@ impl Flyout {
                         }
                     },
                 );
+                if !settings.show_serial {
+                    return;
+                }
+                let ports = &catalog.ports;
                 ui.column().w(1.).h_fill().bg(t.line).children(|_| {});
                 column(
                     ui,

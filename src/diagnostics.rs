@@ -194,7 +194,7 @@ impl Events {
     fn record(
         &mut self,
         dir: &Path,
-        code: &'static str,
+        code: impl std::fmt::Display,
         kind: Option<ErrorKind>,
     ) -> io::Result<()> {
         if self.bytes >= LOG_BYTES {
@@ -211,7 +211,7 @@ impl Events {
     }
 }
 
-fn record(code: &'static str, kind: Option<ErrorKind>) {
+fn record(code: impl std::fmt::Display, kind: Option<ErrorKind>) {
     let Some(run) = RUN.get() else { return };
     let Ok(mut sink) = run.events.lock() else {
         return;
@@ -236,6 +236,81 @@ pub(crate) fn error(code: &'static str, kind: ErrorKind) {
     record(code, Some(kind));
 }
 
+/// Only numeric counters from the authenticated local host. The same process
+/// can outlive many attachments, so report its cumulative counters on rejoin.
+pub(crate) fn attached(host: &reconsole::HostInfo) {
+    if !DETAILED {
+        return;
+    }
+    let pid = host.pid;
+    let vt = host.extra.get("telemetry").and_then(|v| v.get("vt"));
+    let counter = |key: &str| vt?.get(key)?.as_u64();
+    if let (Some(waits), Some(stalls), Some(timeouts)) = (
+        counter("pressure_waits"),
+        counter("stall_disconnects"),
+        counter("write_timeouts"),
+    ) {
+        record(
+            format_args!(
+                "vt.attach pid={pid} waits={waits} stalls={stalls} write_timeouts={timeouts}"
+            ),
+            None,
+        );
+    } else {
+        record(format_args!("vt.attach pid={pid} flow=unreported"), None);
+    }
+}
+
+/// Per-view counters, not application output. No allocation or disk I/O per chunk.
+pub(crate) struct ViewLog {
+    pid: u32,
+    opened: std::time::Instant,
+    bytes: u64,
+    chunks: u64,
+    peak: usize,
+}
+
+impl ViewLog {
+    pub fn new(pid: u32) -> Self {
+        Self {
+            pid,
+            opened: std::time::Instant::now(),
+            bytes: 0,
+            chunks: 0,
+            peak: 0,
+        }
+    }
+
+    pub fn received(&mut self, n: usize) {
+        self.bytes += n as u64;
+        self.chunks += 1;
+        self.peak = self.peak.max(n);
+    }
+
+    pub fn end(&self, stage: &'static str, error: Option<&io::Error>) {
+        if DETAILED || error.is_some() {
+            record(
+                format_args!("vt.{stage} {self}"),
+                error.map(io::Error::kind),
+            );
+        }
+    }
+}
+
+impl std::fmt::Display for ViewLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "pid={} age_ms={} bytes={} chunks={} peak={}",
+            self.pid,
+            self.opened.elapsed().as_millis(),
+            self.bytes,
+            self.chunks,
+            self.peak
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +329,26 @@ mod tests {
         assert!(!previous.contains("private-host"));
         let current = fs::read_to_string(dir.join("events.log"))?;
         assert!(current.ends_with(" app.exit\n") && !current.contains("ssh.auth"));
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_view_is_correlated_by_pid_without_terminal_or_error_text() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut events = Events::open(dir.path())?;
+        let mut view = ViewLog::new(918);
+        view.received(16_384);
+        view.received(23);
+        let err = io::Error::new(ErrorKind::UnexpectedEof, "private window title");
+        events.record(
+            dir.path(),
+            format_args!("vt.truncated {view}"),
+            Some(err.kind()),
+        )?;
+        let log = fs::read_to_string(dir.path().join("events.log"))?;
+        assert!(log.contains("vt.truncated pid=918 age_ms="));
+        assert!(log.ends_with(" bytes=16407 chunks=2 peak=16384 error=UnexpectedEof\n"));
+        assert!(!log.contains("private"));
         Ok(())
     }
 

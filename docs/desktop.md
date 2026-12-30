@@ -1,6 +1,6 @@
 # TerraTerm for Windows
 
-[Home](../README.md) · [简体中文](desktop.zh-CN.md) · [Quick start](#quick-start) · [Sessions and tabs](#sessions-and-tabs) · [Keyboard shortcuts](#keyboard-shortcuts) · [Command line](#command-line) · [Build and package](#build-and-package)
+[Home](../README.md) · [简体中文](desktop.zh-CN.md) · [Quick start](#quick-start) · [Palette map](#palette-map) · [Sessions and tabs](#sessions-and-tabs) · [Keyboard shortcuts](#keyboard-shortcuts) · [Command line](#command-line) · [Build and package](#build-and-package)
 
 TerraTerm brings local shells, SSH connections, and serial consoles into one workspace. Run a build in one tab, watch the logs in another, and reconnect to the same processes when you return. The interface uses Rust and [CPUI](https://github.com/DEEIX-AI/cpui). [ReConsole](https://github.com/rede97/ReConsole) hosts the terminal sessions independently of the window.
 
@@ -43,7 +43,9 @@ Start TerraTerm:
 
 </details>
 
-TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow to choose **Local Shell**, **Local OpenSSH** or **Local Serial**. ReConsole hosts all three on this PC. The remote machine only needs an SSH server. Each SSH alias shows `user@address:port` from the local configuration; OpenSSH still resolves the original alias when connecting. Press `Ctrl+,` to change the default terminal.
+TerraTerm opens Command Prompt on first launch. Click `+` to start another default terminal, or use the arrow to choose **Local Shell** or **Local OpenSSH**. Each SSH alias shows `user@address:port` from the local configuration; OpenSSH still resolves the original alias when connecting. Press `Ctrl+,` to change the default terminal.
+
+Turn on **Settings → Serial → Show serial ports** to show serial options in the launchers and a **Local Serial** column in the new tab menu. By default, opening that menu does not scan COM ports. The **New local serial terminal** command, existing sessions and history remain available either way.
 
 ## SSH and serial
 
@@ -59,6 +61,8 @@ In a serial tab, click the USB button left of Find or choose **Serial link setti
 
 ## Folders and profiles
 
+Drag a file or folder from Explorer onto the terminal to insert its path at the cursor. Multiple paths are separated by spaces; paths containing spaces are quoted. TerraTerm does not press Enter or upload files. An SSH session receives the **local Windows paths** as text, not paths on the server. Read-only views do not accept drops.
+
 ReConsole shares custom shell and serial profiles across clients using the same host, user and namespace. Existing custom shells migrate on first use; conflicting entries get numbered names rather than overwriting an existing template. Every launch creates a separate session. Discovery, defaults and SSH profiles stay local to TerraTerm.
 
 Switch off individual entries in **Settings → Profiles** or **Settings → SSH** to hide them from this client's launcher and palette. Switch them back on to restore them. Templates, sessions and history are unaffected. When the default shell is hidden, `+` uses the first enabled shell or opens Profiles if none are enabled.
@@ -67,27 +71,35 @@ Choose **New profile…** in the new-tab menu or go to **Settings → Profiles**
 
 Click the folder icon to the right of a local shell, or select the shell in `Ctrl+T` and press `Tab` or `Ctrl+Enter`. Use the Explorer sidebar, address bar or search box to choose a working directory. Clicking the shell name or pressing `Enter` launches normally. **Open folder…** (`Ctrl+Shift+O`) lets you choose the directory first. The arrow beside it opens launch history instead.
 
-Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Local** lists running sessions and launch history for the same user and namespace. `Ctrl+Shift+R` still searches both lists; `Ctrl+Shift+H` searches history alone. Use `↑`/`↓` to select, `Enter` to open and `Esc` to dismiss.
+Click the far-left sidebar button or press `Ctrl+Shift+B`. The sidebar floats over the terminal without resizing it. Pin it to reserve space, or click the sidebar button again to collapse it. **Drag the right edge** to adjust its width in either mode. Release to save, press `Esc` to cancel, or double-click the edge to restore the default width. Terminal windows have a minimum size of 720 × 480 logical pixels.
 
-Click **+** beside **Session** to open the launcher. Hover over a **History** row to see the full path. Click the row to repeat the launch, the arrow to choose a different terminal in that directory on the same host, or **×** to remove just that entry. Serial entries keep the device. The trash button clears only the selected host's history after confirmation, never its sessions. Terminal windows have a minimum size of 720 × 480 logical pixels.
+The refresh button beside the sidebar pin and **Refresh sidebar** in the command palette act on the current view. **Local** refreshes local sessions. **Remote** reloads pinned hosts and SSH profiles and updates session details on connected hosts without connecting offline hosts or changing which hosts are expanded.
 
-Each session shows its title and working directory, falling back to the launch directory when the terminal does not report one. Click its status icon for the matching profile, executable, directory, host PID and uptime. Remote command arguments are not displayed. Profile names reflect current templates, not a historical record. A session's × asks before ending the process for every client. For built-in russh it disconnects instead. A history row's × removes only that entry.
+The sidebar shows live sessions only. **Session** is a fixed heading: its history button opens the launch history palette for that host and service, and **+** opens its terminal picker. Both actions are available even when no sessions are running, subject to the remote service’s capabilities.
+
+`Ctrl+Shift+R` searches local sessions and history together; `Ctrl+Shift+H` searches history alone. In the palette, hover over a history row for the full path. Click the row to repeat the launch, the arrow to choose a different terminal in that folder or on that serial device, or **×** to remove just that entry. The trash button clears only the selected service's history after confirmation, never its sessions.
+
+Right-click a tab or a running session, or click the **Info** icon beside a session, to open the same searchable **Session actions** palette. The heading identifies the selected session, not necessarily the active tab. **Session details** shows its profile, executable, directory, host PID, grid, uptime and available scrollback and connection information. Remote arguments are not displayed. Profile names reflect current templates. `F5` refreshes details; `Esc` returns to the previous picker.
 
 Selecting a tab in another window of this app focuses that window. A session occupied by another client opens as a live, read-only text snapshot without input, resizing or scrollback replay. After the owner detaches, click the eye beside Search to request input. Access is exclusive and never forced. Closing a viewer or remote tab does not stop its host. Built-in russh connections are not shared.
 
 On Windows, sharing requires the same user, logon, integrity level and trusted host path. If ReConsole is installed separately, set `TERRATERM_RECONSOLE_DIR` before starting TerraTerm to its trusted local installation directory (an absolute path containing the persistent `OpenConsole.exe`). This replaces the bundled host for both launch and verification. Finish sessions using the old path before switching.
 
-### Remote timeline and host status
+### Session timeline and host status
 
-Expand a connected host to see its sessions, newest first. The time column shows the host's actual start time in your local time zone and elapsed time. A dash means the host did not report a start time. The dot shows who controls input: teal for this window, green for available, amber for in use. Click the time or dot for details. Click the title to return to an open tab, attach to a free session or view an occupied one read-only where supported. **Started in** marks a launch directory, not a live path.
+Local and Remote use the same timeline for ReConsole sessions, newest first. The dot shows who controls input: teal **In control** for this window, green **Available** for a free session, amber **In use** for another client. Hover over the time column for activity and click it for session actions. A dash means no start time was reported. Click a title to return to a tab, attach or view a busy session read-only where supported. **Started in** marks a launch directory, not a live path.
 
-Click the **Host status** chip icon in the host toolbar for a separate live view. Only that view subscribes to metrics. It shows CPU and memory, GPU and dedicated video memory where available, and the ReConsole instance and live session counts. Charts cover the last minute at about one sample per second; a gap is not a zero. Closing or minimizing the view stops sampling. Older services still show their negotiated version without opening a metrics channel.
+**Temporary** identifies an unmarked terminal in this window. Marking its tab persistent removes the label without changing who controls input. **Temporary · russh** is a direct SSH connection: closing it disconnects SSH, and it cannot be detached or restored as a ReConsole session.
+
+Choose **Configure host → Host status** for a separate live view. Only that view subscribes to metrics. It shows CPU and memory, GPU and dedicated video memory where available, and the ReConsole instance and live session counts. Charts cover the last minute at about one sample per second; a gap is not a zero. Closing or minimizing the view stops sampling. Older services still show their negotiated version without opening a metrics channel.
 
 ### Remote ReConsole
 
-The server icon beside the sidebar pin opens **Settings → Service** for this computer. A remote request starts ReConsole automatically when needed. **Anyone who can sign in to the SSH account can manage all its sessions and run programs as that user.** There is no separate ReConsole login.
+The **Local** sidebar shows the current namespace at the bottom. The server icon to its right opens **Settings → Service** for this computer. A remote request starts ReConsole automatically when needed. **Anyone who can sign in to the SSH account can manage all its sessions and run programs as that user.** There is no separate ReConsole login.
 
-**Start at sign-in** is optional. It starts the manager when you log on to Windows, without opening TerraTerm. Stopping or restarting the manager disconnects clients but leaves hosted sessions running. A subsequent SSH connection can start the service again.
+**Settings → Service → Start ReConsole at sign-in** starts the selected local instance in the background when you sign in to Windows. It does not open TerraTerm, restore terminals after a reboot or change the current service state. The switch is disabled if the bundled `luncher.exe` is missing or another installation owns the startup entry. If Windows blocks the entry, check **Task Manager → Startup apps**.
+
+Stopping or restarting the manager disconnects clients but leaves hosted sessions running. A subsequent SSH connection can start the service again even with sign-in startup off.
 
 **Active SSH clients** shows self-reported names, applications, platforms and channel counts. These labels are not credentials. Set your name in **Settings → General → SSH client**, or leave it blank for `desktop-<computer>-terraterm`.
 
@@ -96,6 +108,10 @@ The **remote computer** needs an SSH server. On Windows, Setup adds the installa
 **Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
 
 Desktop and Android show the host name, SSH address, and connection status next to the service name on three lines. **Limit** means the host is connected with reduced functionality. Hover over the host on Desktop or open Host details on Android to see the software release, negotiated protocol and limitations.
+
+Each pinned host has **Configure host** and **Connect / Disconnect** controls. In the sidebar, clicking an offline host's name does nothing. Use **Connect** first, then click the name to expand or collapse its sessions. Collapsing the host, hiding the sidebar or switching to Local leaves its subscription connected. Disconnect stops only that subscription, not open terminals or remote processes.
+
+**Launch history** searches only the selected host and service. Clearing history requires confirmation and never affects local history or other services. See the [Palette map](#palette-map) for the keyboard paths.
 
 Both clients require a ReConsole SSH handshake before sending any operation. **Protocol v2.0** accepts other v2 minor revisions using the lower revision and shared features. A different major or a service without a handshake blocks access. Upgrade the older side, including the remote bridge and manager together, then restart that manager. No program is relaunched on a handshake failure.
 
@@ -107,21 +123,61 @@ Expand a host and click **Session → +**. On Linux, `Enter` starts the account'
 
 SSH config is a source of saved addresses, not an executable configuration. TerraTerm reads `HostName`, `User`, `Port`, `IdentityFile`, local `Include` files and `ProxyJump` chains. It does not run `ProxyCommand` or `Match exec`. Use `ProxyJump` instead of external proxy commands. Remote does not start profile port forwards.
 
-Windows, tabs and lists using the same login and route share a connection. It disconnects after 60 seconds without open channels. Reopen a disconnected host to reconnect; operations are never replayed automatically. Closing a remote tab does not stop the hosted session.
+Windows, tabs and lists using the same login and route share a connection. It disconnects after 60 seconds without open channels. Use **Connect** to reconnect; operations are never replayed automatically. Closing a remote tab does not stop the hosted session.
 
 Interactive remote tabs use the title set by the running program. Reconnecting restores the current screen and title without replaying old commands. Existing sessions keep the host they started with.
 
-For future logins, expand the remote host and choose **Install SSH public key**. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
+For future logins, choose **Configure host → Install SSH public key** on the connected host. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
 
-Expand a host to see its sessions and history. Selecting a history entry starts a new session there. Shift-click a free session to view it without taking input. Collapsing a host stops its list subscription only. Unpinning does not remove SSH keys.
+Shift-click a free session to view it without taking input. Unpinning a host does not remove SSH keys.
 
 ### Scrollback
 
-**Settings → Service → Scrollback history** controls new sessions on the local service. For a remote service, expand its host in **Remote** and click the gear next to the key button. Each service has its own limit: 10,000 rows by default, up to 100,000. Zero disables host history. Changes affect new launches, including launches from History, not running sessions.
+**Settings → Service → Scrollback history** controls new sessions on the local service. On a connected remote host, choose **Configure host → Scrollback history**. Each service has its own limit: 10,000 rows by default, up to 100,000. Zero disables host history. Changes affect new launches, including launches from History, not running sessions.
 
 Windows and Linux hosts retain rows that scroll off the main screen, including while detached. Scrolling up loads earlier rows on demand. Reconnecting starts with an empty client cache, not a second copy of past output. Repainting or resizing the active page does not record a movie of its changes. The oldest rows can be dropped earlier to stay within the host's memory limit. Full-screen applications may manage their own scrolling.
 
 **Settings → General → Local scrollback rows** applies to built-in SSH, older hosts and connections without paged history. This buffer lasts only for the current connection; it cannot recover output missed while disconnected.
+
+## Palette map
+
+The sidebar and the command palette are two ways to reach the same actions. Press `Ctrl+Shift+P`, type part of a command, then use `↑` / `↓` and `Enter`. `Esc` cancels a confirmation or returns from a nested picker.
+
+```mermaid
+flowchart TD
+    P["Command palette · Ctrl+Shift+P"] --> L["Choose a terminal · Ctrl+T"]
+    P --> S["ReConsole sessions · Ctrl+Shift+R"]
+    P --> H["Recent launches · Ctrl+Shift+H"]
+    P --> R["Remote hosts"]
+    P --> T["Current tab: details, duplicate, move, keep, detach"]
+    P --> V["Sidebar: Local / Remote, refresh, pin, width"]
+    P --> C["Settings: SSH, service, profiles, shortcuts"]
+    L --> A["Shell, OpenSSH or serial"]
+    L --> F["Open folder → choose profile"]
+    S --> X["Session timeline · History / +"]
+    V --> X
+    H --> Y["Launch history"]
+    R -->|F2| M["Configure host"]
+    R -->|Ctrl+Enter| W["Connect / disconnect list"]
+    R -->|Enter when online| X
+    R -->|Tab| Y
+    M --> B["Host status, scrollback, SSH key, refresh, unpin"]
+    M --> N["Start a new session → remote profile"]
+    M --> X
+    M --> Y
+    X -->|Enter| O["Switch, attach or view"]
+    X -->|F2| I["Session details"]
+    X -->|Right-click or Info| Z["Session actions"]
+    Z --> I
+    X -->|Del| D["Confirm termination"]
+    Y -->|Enter| E["Replay as a new session"]
+    Y -->|Tab| G["Choose another profile at this location"]
+    Y -->|Del| U["Forget only this launch"]
+```
+
+**Example:** search for **Remote hosts**, select the host and service, and press `Ctrl+Enter` to connect. The selection stays put. When the host is online, press `Enter` for its timeline. `Shift+Enter` requests read-only viewing where supported. `F2` opens details. An explicit termination in the details panel requires `Ctrl+Enter` to confirm.
+
+While selecting a remote host or viewing its actions, timeline or history, the shortcuts for **Choose a terminal**, **ReConsole sessions** and **Recent launches** target that service. Outside these pickers they target Local. `>` / `Tab` changes the history profile, `×` / `Del` forgets an entry, and `F5` refreshes history. A replay-only entry cannot change profiles. **Abort…** in session actions requires confirmation and ends the process for all clients. **Detach** or **Close connection** leaves it running.
 
 ### Local session and history shortcuts
 Select a running session from this window or a detached session. Press `Del` to highlight it in red, then press `Del` again to terminate it. `Esc`, changing the selection or editing the search cancels confirmation. Sessions in use by another window cannot be ended here.
@@ -133,6 +189,8 @@ ReConsole merges launches with identical arguments and initial directory, or ser
 ## Sessions and tabs
 
 Except for built-in russh, new terminals start as unmarked ReConsole sessions. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
+
+Hover over a tab to see its full title and session information without switching tabs. The close dialog shows the number and title of the tab you clicked above its session ID and host PID.
 
 Right-click a tab to view details, duplicate, move to a new window, detach or end its session. **Move to new window** keeps the live screen, connection and persistence state. **Duplicate tab** starts the original command in its initial folder. Serial copies prompt for another device. A duplicate russh tab authenticates separately without copying occupied forwarding listeners. Built-in SSH cannot detach or persist.
 
@@ -146,6 +204,8 @@ Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **
 | Hold `Alt` and click the red `×` instead of unlink, or choose **Abort** | Terminates | The tab stays closed. |
 
 To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. TerraTerm only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
+
+**Open default terminal on startup** is a separate General setting. When no tabs are restored, turn it off to start on the shortcuts page instead. Explicit launches such as `--new`, `--cwd` and `--profile` still work. With no tabs open, click an action or use its current shortcut to choose a terminal, reopen recent launches, find sessions or search commands.
 
 Enable **Settings → General → Inline tab confirmation** to replace the tab’s close dialog with two buttons: **Detach** on the left and **Abort** in red at the original ×. Press `Esc` or click elsewhere to cancel. In either mode, `Alt`-click × to abort immediately or `Ctrl`-click × to detach. Change or unbind these modifiers in **Settings → Shortcuts**.
 
@@ -176,6 +236,8 @@ The last line in the preview tests Nerd Font icons. If you see missing glyphs, i
 Open **Settings → Shortcuts** to search commands and change a binding. Click its key, press a new combination, then press `Enter` to save or `Esc` to cancel. Use `Backspace` or `Delete` to clear a binding. Changes take effect immediately.
 
 In the terminal, **right-click** copies and clears the selection, or pastes the system clipboard if nothing is selected. `Shift + right-click` opens the context menu. **Middle-click is off by default.** Search for “click” in **Settings → Shortcuts** to configure each button alone or with `Shift`, `Ctrl` or `Alt`. **Paste last selection (Linux)** shares the last selected text across tabs in this window without changing the clipboard. When an application like Vim or tmux requests mouse events, plain clicks go to the application; hold `Shift` for local actions.
+
+Hold `Ctrl` over a link to preview its destination, then click to open it. HTTP(S) addresses and terminal hyperlinks (OSC 8) work in local and remote terminals. A local shell also supports Windows paths and `file:///` links. Relative paths such as `.\src\main.rs`, `../README.md` and `src/lib.rs:42` use the latest folder reported by the shell (OSC 7 or 9;9) or shown in a standard Command Prompt or PowerShell prompt. If neither is available, TerraTerm uses the launch folder. Quote paths with spaces. Programs, scripts and unfamiliar file types are shown in Explorer rather than run.
 
 | Default shortcut | Action |
 | --- | --- |
@@ -249,6 +311,8 @@ For Linux, macOS or Windows, `bun tools/terminal/check.js --portable` checks fou
 In **Settings → General → Diagnostics**, choose **Export ZIP** and select a folder. Nothing is uploaded. Include the steps to reproduce the problem and the approximate time. The ZIP contains build and Windows versions, recent event codes and any available performance samples or crash reports. Logs do not record terminal text, keystrokes, commands, hostnames or credentials. A crash minidump **can contain sensitive memory**. It is excluded by default; only include it for a trusted recipient.
 
 TerraTerm keeps the six most recent runs under `%LOCALAPPDATA%\TerraTerm\diagnostics\`, without deleting data from running processes. Stable builds record errors; Beta and debug builds also record connection and session events. Beta enables `perf.log` by default. For other builds, use `cargo build --locked --release --features perf-counters --bin terraterm`. Active terminals sample about once a second. The file restarts after 3,600 samples.
+
+If a local tab reports unexpected EOF, check the session list before restarting the command. The host may still be running. Note the time, reconnect once and export diagnostics. In `events.log`, `vt.truncated` means the stream ended mid-record; `vt.read`, `vt.decode` and `vt.reply` identify other failure stages. Match the host PID to `vt.attach` in a Beta build. A rise in `waits` alone is normal under load. A rise in `stalls` or `write_timeouts` indicates a viewer that stopped draining output. Older hosts report `flow=unreported`.
 
 Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_rows` with `painted_rows` (including buffer repair). `frame`, `layout`, `paint`, `update` and `write` report average and peak time in microseconds. `wheel_to_output_proxy` measures from a wheel report to the next output from **any** tab, not SSH round-trip time or display latency.
 

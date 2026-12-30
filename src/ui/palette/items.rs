@@ -5,9 +5,21 @@ use super::*;
 impl Palette {
     pub fn populate(&mut self, tabs: &[Tab], settings: &Settings, catalog: &Catalog) {
         use Action::*;
+        if let Surface::Remote(picker) = &mut self.surface {
+            picker.serial_visibility(settings.show_serial, &mut self.items);
+            return;
+        }
         let Surface::Page(page) = self.surface else {
             return;
         };
+        // These pages are populated from the pinned host identity, not local
+        // terminal discovery events arriving while the picker is open.
+        if matches!(
+            page,
+            Page::RemoteHosts | Page::HostActions | Page::HostSessions
+        ) {
+            return;
+        }
         let keys = &settings.keybindings;
         self.confirm_stop = None;
         self.items.clear();
@@ -33,6 +45,7 @@ impl Palette {
                     (Command::QuickSsh, Icon::ArrowUpRight, session),
                     (Command::Serial, Icon::Usb, session),
                     (Command::Sessions, Icon::Layers, session),
+                    (Command::RemoteHosts, Icon::Server, session),
                     (Command::Tabs, Icon::List, session),
                     (Command::Details, Icon::Info, session),
                     (Command::CloseTab, Icon::Close, session),
@@ -51,6 +64,37 @@ impl Palette {
                 }
                 add(tr("New profile…"), Icon::Plus, session, NewProfile, "");
                 add(tr("New SSH host…"), Icon::Plus, session, NewSsh, "");
+                add(tr("Add remote host"), Icon::Plus, session, AddRemote, "");
+                add(
+                    tr("Service settings"),
+                    Icon::Server,
+                    view,
+                    ServiceSettings,
+                    "",
+                );
+                add(tr("SSH settings"), Icon::Globe, view, SshSettings, "");
+                use crate::ui::action::Sidebar as Panel;
+                for (label, icon, command) in [
+                    ("Show local sidebar", Icon::Laptop, Panel::Local),
+                    ("Show remote sidebar", Icon::Server, Panel::Remote),
+                    ("Refresh sidebar", Icon::Refresh, Panel::Refresh),
+                    ("Pin or unpin sidebar", Icon::Pin, Panel::TogglePin),
+                    ("Widen sidebar", Icon::ArrowRight, Panel::Wider),
+                    ("Narrow sidebar", Icon::ArrowLeft, Panel::Narrower),
+                    ("Reset sidebar width", Icon::Refresh, Panel::Reset),
+                ] {
+                    add(tr(label), icon, view, Sidebar(command), "");
+                }
+                if let Some(tab) = current {
+                    sessions::tab_commands(tab, |label, icon, action| {
+                        let group = if matches!(action, MoveToWindow(_)) {
+                            window
+                        } else {
+                            session
+                        };
+                        add(label, icon, group, action, "");
+                    });
+                }
                 if SPLIT_PANES {
                     add(
                         tr("Move to a new column"),
@@ -123,10 +167,17 @@ impl Palette {
                     (tr("New profile…"), Icon::Plus, NewProfile),
                     (tr("Open folder…"), Icon::FolderOpen, OpenFolder(None)),
                     ("SSH", Icon::Globe, Show(Page::Ssh)),
-                    (tr("Local Serial"), Icon::Usb, Show(Page::Serial)),
                 ] {
                     self.items
                         .push(Item::new(label, "", Some(icon), Some(action)));
+                }
+                if settings.show_serial {
+                    self.items.push(Item::new(
+                        tr("Local Serial"),
+                        "",
+                        Some(Icon::Usb),
+                        Some(Show(Page::Serial)),
+                    ));
                 }
             }
             Page::Ssh => {
@@ -158,12 +209,18 @@ impl Palette {
                         tr("Temporary · russh"),
                         Some(Icon::Globe),
                         Some(Select(tab.mark.name.clone())),
-                    )
-                    .group(tr("Running sessions"));
+                    );
                     item.host_pid = Some(tab.mark.pid);
+                    item.session = Some(SessionRow::Embedded(tab.pane.id()));
+                    item.search.push(' ');
+                    item.search.push_str(
+                        &crate::ui::session::Control::for_seat(Some(tab), true)
+                            .label()
+                            .to_lowercase(),
+                    );
                     self.items.push(item);
                 }
-                for s in &catalog.sessions {
+                for (index, s) in catalog.sessions.iter().enumerate() {
                     let host = s.host.as_ref();
                     let identity = host.map(|h| Identity::local(&s.name, h.pid));
                     let own = identity.and_then(|id| tabs.iter().find(|tab| id.owns(tab)));
@@ -203,8 +260,24 @@ impl Palette {
                     } else {
                         (s.name.clone(), format!("{profile}   {hint}"))
                     };
-                    let mut item = Item::new(label, detail, Some(icon(&s.command)), action)
-                        .group(tr("Running sessions"));
+                    let mut item = Item::new(label, detail, Some(icon(&s.command)), action);
+                    if let Some(host) = host {
+                        item.session = Some(SessionRow::Local(index));
+                        let control = crate::ui::session::Control::for_seat(own, host.attached);
+                        item.search.push(' ');
+                        item.search.push_str(&control.label().to_lowercase());
+                        if own.is_some_and(|tab| !tab.resident) {
+                            item.search.push(' ');
+                            item.search.push_str(&tr("Temporary").to_lowercase());
+                        }
+                        if let Some(title) = own
+                            .and_then(|tab| tab.pane.title())
+                            .or_else(|| host.extra.get("title")?.as_str())
+                        {
+                            item.search.push(' ');
+                            item.search.push_str(&title.to_lowercase());
+                        }
+                    }
                     if own.is_some() || s.status == Status::Detached {
                         item.host_pid = host.map(|h| h.pid);
                     }

@@ -525,6 +525,21 @@ impl Layout {
                     );
                 }
             }
+            if let Some(hit) = &controls.link {
+                let cols = hit
+                    .span
+                    .columns(absolute, usize::from(self.size.cols) + pan);
+                if !cols.is_empty() {
+                    let x = origin + cols.start as f32 * self.width;
+                    let y = y + (self.baseline + 2.).min(self.height - 2.);
+                    frame.rect_clipped(
+                        Rect::new(x, y, cols.len() as f32 * self.width, 1.5),
+                        0.,
+                        screen.skin.highlight(),
+                        clip,
+                    );
+                }
+            }
         }
         if let Some(bar) = Bar::for_view(*self, screen) {
             let mut thumb = bar.thumb;

@@ -113,11 +113,12 @@ pub enum Event {
         resident: bool,
         serial: Option<serial::Settings>,
         openssh: Option<String>,
+        file_root: Option<PathBuf>,
         refresh_recent: bool,
     },
     Recent(Arc<[Entry]>),
     Sessions(Vec<SessionInfo>),
-    Dashboard(io::Result<(Vec<SessionInfo>, Arc<[Entry]>)>),
+    Dashboard(io::Result<Vec<SessionInfo>>),
     Local(Vec<Profile>, Arc<[Profile]>),
     Ssh(Vec<profiles::SshHost>, Option<String>),
     SerialChanged(Bookmark, serial::Draft),
@@ -168,6 +169,25 @@ fn launch(
     builder.start(exe, &args)
 }
 
+pub(crate) fn started_at(host: &reconsole::HostInfo) -> Option<u64> {
+    host.extra
+        .get("started_at_ms")?
+        .as_u64()
+        .filter(|ms| (1..=253_402_300_799_999).contains(ms))
+}
+
+// Match the remote timeline. Sort once on the registry worker, never per frame.
+fn timeline(runtime: &Runtime) -> io::Result<Vec<SessionInfo>> {
+    let mut sessions = runtime.sessions()?;
+    let started = |s: &SessionInfo| s.host.as_ref().and_then(started_at);
+    sessions.sort_unstable_by(|a, b| {
+        started(b)
+            .cmp(&started(a))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(sessions)
+}
+
 fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Event> {
     let mut refresh_recent = false;
     // Any existing session we join is already running in the background.
@@ -180,14 +200,8 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
     };
     let (session, restored, label, size) = match job {
         Job::History(edit) => return history.update(runtime, edit).map(Event::Recent),
-        Job::Sessions => return runtime.sessions().map(Event::Sessions),
-        Job::Dashboard => {
-            return Ok(Event::Dashboard(runtime.sessions().and_then(|rows| {
-                history
-                    .update(runtime, Change::Refresh)
-                    .map(|entries| (rows, entries))
-            })));
-        }
+        Job::Sessions => return timeline(runtime).map(Event::Sessions),
+        Job::Dashboard => return Ok(Event::Dashboard(timeline(runtime))),
         Job::Local => {
             let custom = profiles::shared::load(runtime)?;
             history.local = profiles::local(&custom).into();
@@ -281,6 +295,9 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
             tr("The session identity changed")
         )));
     }
+    if let Some(host) = &info.host {
+        crate::diagnostics::attached(host);
+    }
     let serial = match serial::from_command(&info.command) {
         Some(s) if resident => match session.serial_settings() {
             Ok(current) => Some(current),
@@ -318,6 +335,13 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
         view,
         size,
         resident,
+        // Only local shells have a trusted launch directory. Never interpret a
+        // serial device's or SSH peer's output as paths on this machine.
+        file_root: if openssh.is_none() && serial.is_none() {
+            info.cwd
+        } else {
+            None
+        },
         serial,
         openssh,
         refresh_recent,

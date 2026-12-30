@@ -4,7 +4,7 @@ use crate::{
     keymap::{ClickKey, Command, Keymap, MouseCommand},
     settings::{ImeMode, Settings},
     terminal::Screen,
-    text::{self, Point, Span},
+    text::{self, Point, Span, links},
 };
 use cpui::{CursorIcon, IconName, Key, Rect, Response, Shortcut, Ui};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ use winc_pty::{
 #[derive(Default)]
 pub struct Controls {
     pub selection: Option<Span>,
+    pub(super) link: Option<links::Hit>,
+    link_cell: Option<(Point, u64)>,
     pub find: Option<Find>,
     pub ime: Composition,
     anchor: Option<(u64, ImeMode, Rect)>,
@@ -165,6 +167,8 @@ impl Wheel {
 #[derive(Clone, Copy)]
 enum Drag {
     Text(Point),
+    Link,
+    Cancelled,
     Scroll(f32),
     Application,
 }
@@ -301,6 +305,8 @@ fn shortcut(input: &cpui::Input, selected: bool, keys: &Keymap) -> Option<Action
 impl Controls {
     pub fn blur(&mut self) {
         self.ime.clear();
+        self.link = None;
+        self.link_cell = None;
         self.drag = None;
         self.middle_drag = false;
         self.middle_action = None;
@@ -341,7 +347,7 @@ impl Controls {
         layout: Layout,
         screen: &mut Screen,
         out: &mut Vec<u8>,
-    ) {
+    ) -> Option<links::Target> {
         let i = ui.input();
         let mode = screen.modes;
         let mods = Mods {
@@ -370,6 +376,38 @@ impl Controls {
         let over = bar.filter(|b| {
             inside && (local || !in_grid) && pointer.is_some_and(|(x, y)| b.track.contains(x, y))
         });
+        let cell = if i.command
+            && !i.shift
+            && i.preedit.is_empty()
+            && in_grid
+            && over.is_none()
+            && matches!(self.drag, None | Some(Drag::Link))
+        {
+            pointer.map(|(x, y)| {
+                let (col, row) = layout.cell_at(screen, x, y);
+                Point {
+                    row: screen.first_visible() + u64::from(row),
+                    col: usize::from(col) + screen.pan_at(row.into()),
+                }
+            })
+        } else {
+            None
+        };
+        let key = cell.map(|p| (p, screen.content_revision));
+        if key != self.link_cell {
+            let next = cell.and_then(|p| links::at(screen, p));
+            // A drag or a link changing beneath the pointer is not a click.
+            if matches!(self.drag, Some(Drag::Link))
+                && (self.link_cell.map(|(p, _)| p) != cell || self.link != next)
+            {
+                self.drag = Some(Drag::Cancelled);
+            }
+            self.link_cell = key;
+            if self.link != next {
+                self.link = next;
+                screen.invalidate();
+            }
+        }
         if (in_grid || over.is_some())
             && i.pressed
             && (area.pressed() || area.clicked())
@@ -383,6 +421,8 @@ impl Controls {
                     bar.thumb.h / 2.
                 };
                 Drag::Scroll(offset)
+            } else if self.link.is_some() {
+                Drag::Link
             } else if local {
                 Drag::Text(layout.point(screen, x, y))
             } else {
@@ -421,7 +461,7 @@ impl Controls {
                 }
                 _ => {}
             }
-            if in_grid && !report && over.is_none() && area.clicks() >= 2 {
+            if in_grid && !report && over.is_none() && area.clicks() >= 2 && self.link.is_none() {
                 let (c, r) = layout.cell_at(screen, x, y);
                 let row = screen.first_visible() + u64::from(r);
                 let span = if area.double_clicked() {
@@ -488,6 +528,7 @@ impl Controls {
                 send(button, MouseAction::Motion);
             }
         }
+        let follow = matches!(self.drag, Some(Drag::Link)) && area.clicked() && area.clicks() == 1;
         if i.released || !i.down {
             self.drag = None;
             self.next_scroll = None;
@@ -529,9 +570,21 @@ impl Controls {
                     tr("lines · drag the scrollbar · Shift + ←/→ to scroll sideways")
                 ),
             );
+        } else if let Some(hit) = &self.link {
+            ui.set_cursor(CursorIcon::Pointer);
+            ui.tooltip(
+                area,
+                format_args!("{} · {}", tr("Ctrl+click to open"), hit.target),
+            );
         } else if local && inside && area.hovered() {
             ui.set_cursor(CursorIcon::Text);
         }
+        if follow {
+            self.link_cell = None;
+            screen.invalidate();
+            return self.link.take().map(|hit| hit.target);
+        }
+        None
     }
 
     pub fn update(
@@ -616,7 +669,13 @@ impl Controls {
         if chosen.is_none() {
             remember = (ui.input().released && matches!(self.drag, Some(Drag::Text(_))))
                 || area.clicks() >= 2;
-            self.pointer(ui, area, layout, screen, out);
+            if let Some(target) = self.pointer(ui, area, layout, screen, out) {
+                match target {
+                    links::Target::Web(url) => crate::ui::kit::open_url(ui, &url),
+                    links::Target::File(path) => crate::ui::kit::open_file(ui, &path),
+                }
+                return;
+            }
         }
         let before = out.len();
         let action = chosen.flatten().or(mouse).or(action);
@@ -740,10 +799,14 @@ impl Controls {
             *primary_selection = text::selected(screen, span);
         }
         if out.len() > before {
-            self.select(screen, None);
-            if screen.offset != 0 {
-                screen.bottom();
-            }
+            self.after_input(screen);
+        }
+    }
+
+    pub(super) fn after_input(&mut self, screen: &mut Screen) {
+        self.select(screen, None);
+        if screen.offset != 0 {
+            screen.bottom();
         }
     }
 }
@@ -768,6 +831,106 @@ mod tests {
 
     fn precise(rows: f64) -> Option<WheelDelta> {
         Some(WheelDelta { rows, notches: 0 })
+    }
+
+    #[test]
+    fn ctrl_click_follows_only_a_stable_link_without_reporting_a_mouse_press() {
+        use cpui::{App, Context, Offscreen};
+        struct Client {
+            screen: Screen,
+            controls: Controls,
+            layout: Layout,
+            opened: Option<links::Target>,
+            sent: Vec<u8>,
+        }
+        impl App for Client {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let area = super::super::surface(ui, 2, self.layout, &self.screen, true);
+                // CPUI may perform multiple layout passes for a single click.
+                if let Some(dest) =
+                    self.controls
+                        .pointer(ui, &area, self.layout, &mut self.screen, &mut self.sent)
+                {
+                    assert!(self.opened.replace(dest).is_none(), "opened twice");
+                }
+            }
+        }
+        let settings = Settings::default();
+        let fonts = super::super::render::fonts(&settings.font_list());
+        let layout = Layout::with_fonts(
+            &cpui::FontSystem::new(&fonts).unwrap(),
+            1.,
+            cpui::Font::mono(16.),
+            Rect::new(0., 0., 640., 300.),
+            settings.terminal_layout,
+        );
+        for case in [
+            "click",
+            "drag",
+            "changed",
+            "release-ctrl",
+            "plain",
+            "file",
+            "folder-changed",
+        ] {
+            let mut window = Client {
+                screen: Screen::preview(
+                    layout.size,
+                    settings.colors(),
+                    "\x1b[?1000h\x1b[?1006hhttps://example.org/one",
+                ),
+                controls: Default::default(),
+                layout,
+                opened: None,
+                sent: Vec::new(),
+            };
+            if matches!(case, "file" | "folder-changed") {
+                window.screen.file_root = Some(links::Folder::new(r"D:\old".into()));
+                window
+                    .screen
+                    .feed_frame(b"\x1b]9;9;D:\\project\x07\r\x1b[2K.\\src\\main.rs:8:2");
+            }
+            let mut ctx = Context::new(settings.skin.ui());
+            let mut surface = Offscreen::with_fonts(640., 300., 1., &fonts).unwrap();
+            for _ in 0..3 {
+                ctx.frame(&mut surface, &mut window);
+            }
+            ctx.input.command = case != "plain";
+            ctx.input.pointer = Some((layout.grid.x + 2., layout.grid.y + 3.));
+            ctx.input.pressed = true;
+            ctx.input.down = true;
+            ctx.frame(&mut surface, &mut window);
+            assert!(window.opened.is_none());
+            assert_eq!(window.controls.link.is_some(), case != "plain");
+            match case {
+                "drag" => ctx.input.pointer = Some((layout.grid.x + 40., layout.grid.y + 3.)),
+                "changed" => window.screen.feed_frame(b"\rhttps://example.org/two"),
+                "folder-changed" => window.screen.feed_frame(b"\x1b]9;9;D:\\other\x07"),
+                "release-ctrl" => ctx.input.command = false,
+                _ => {}
+            }
+            ctx.input.released = true;
+            ctx.input.down = false;
+            ctx.frame(&mut surface, &mut window);
+            if case == "click" {
+                assert_eq!(
+                    window.opened,
+                    Some(links::Target::Web("https://example.org/one".into()))
+                );
+            } else if case == "file" {
+                assert_eq!(
+                    window.opened,
+                    Some(links::Target::File(r"D:\project\src\main.rs".into()))
+                );
+            } else {
+                assert!(window.opened.is_none(), "{case}");
+            }
+            if case == "plain" {
+                assert_eq!(window.sent, b"\x1b[<0;1;1M\x1b[<0;1;1m");
+            } else {
+                assert!(window.sent.is_empty(), "{case}");
+            }
+        }
     }
 
     #[test]

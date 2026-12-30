@@ -500,6 +500,21 @@ pub fn history(
     })
 }
 
+pub fn inspect(
+    runtime: &Runtime,
+    name: &str,
+    wake: cpui::Waker,
+) -> Result<Task<reconsole::SessionInfo>> {
+    let runtime = runtime.clone();
+    let name = name.to_owned();
+    worker(wake, move || {
+        runtime
+            .get(&name)
+            .and_then(|s| s.info())
+            .map_err(|_| tr("The session was disconnected"))
+    })
+}
+
 fn unavailable() -> &'static str {
     tr("Cannot start a ReConsole worker. Try again.")
 }

@@ -67,20 +67,23 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-fn worker(task: impl Future<Output = ()> + Send + 'static) -> io::Result<oneshot::Sender<()>> {
+fn spawn(task: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
     let runtime = runtime()?;
-    let (cancel, stopped) = oneshot::channel();
     std::thread::Builder::new()
         .name("TerraTerm ReConsole bridge".into())
-        .spawn(move || {
-            runtime.block_on(async {
-                tokio::select! {
-                    biased;
-                    _ = stopped => {},
-                    _ = task => {},
-                }
-            });
-        })?;
+        .spawn(move || runtime.block_on(task))?;
+    Ok(())
+}
+
+fn worker(task: impl Future<Output = ()> + Send + 'static) -> io::Result<oneshot::Sender<()>> {
+    let (cancel, stopped) = oneshot::channel();
+    spawn(async move {
+        tokio::select! {
+            biased;
+            _ = stopped => {},
+            _ = task => {},
+        }
+    })?;
     Ok(cancel)
 }
 
@@ -154,7 +157,6 @@ pub struct Connection {
     pub ready: bool,
     commands: Option<mpsc::Sender<Vec<u8>>>,
     events: mpsc::Receiver<Event>,
-    _cancel: oneshot::Sender<()>,
 }
 
 impl Connection {
@@ -191,7 +193,7 @@ impl Connection {
         let mut destination = target.clone();
         destination.service.make_ascii_lowercase();
         let client = client.clone();
-        let cancel = worker(async move {
+        spawn(async move {
             let output = Output { tx, client };
             let result = run(&destination, launch, cols, rows, input, &output).await;
             let _ = output.send(Event::Closed(result)).await;
@@ -204,7 +206,6 @@ impl Connection {
             ready: false,
             commands,
             events,
-            _cancel: cancel,
         })
     }
 
@@ -354,62 +355,99 @@ async fn run(
     input: Option<mpsc::Receiver<Vec<u8>>>,
     output: &Output,
 ) -> io::Result<()> {
-    let (name, pid) = match launch {
-        Launch::Attach { name, pid } | Launch::Observe { name, pid } => (name, pid),
-        create => {
-            let session = Bridge::call(&output.client, target, start_request(create)).await?;
-            let (name, pid) = started(&session)?;
-            output.send(Event::Started(name.into(), pid)).await?;
-            (name.to_owned(), pid)
-        }
-    };
-    let Some(mut input) = input else {
-        let request = json!({"op":"observe", "name":name, "pid":pid});
-        let (mut bridge, _) = Bridge::stream(&output.client, target, request).await?;
-        output.send(Event::Ready(None)).await?;
-        loop {
-            let frame = bridge.event().await?;
-            let text = frame["text"].as_str().ok_or_else(bad_reply)?;
-            output.send(Event::Data(snapshot(text))).await?;
-        }
-    };
-    let (mut bridge, caps) = Bridge::attach(&output.client, target, &name, pid, cols, rows).await?;
-    let (ready, server) = attached(&caps);
-    output.send(ready).await?;
-    // Each page uses a separate exec on the same login. Cancelling this view
-    // drops any in-flight export without blocking the VT or paste pumps.
-    tokio::select! {
-        Some(()) = async {
-            let mut server = server?;
-            let session_id = caps.session_id()?;
-            while let Some(request) = server.next().await {
-                let page = Bridge::history_page(
-                    &output.client, target, &name, pid, session_id, request,
-                ).await;
-                if !server.reply(page) {
-                    break;
-                }
-                output.client.wake.wake();
+    let connect = async {
+        let (name, pid) = match launch {
+            Launch::Attach { name, pid } | Launch::Observe { name, pid } => (name, pid),
+            create => {
+                let session = Bridge::call(&output.client, target, start_request(create)).await?;
+                let (name, pid) = started(&session)?;
+                output.send(Event::Started(name.into(), pid)).await?;
+                (name.to_owned(), pid)
             }
-            Some(())
-        } => return Ok(()),
+        };
+        let Some(input) = input else {
+            let request = json!({"op":"observe", "name":name, "pid":pid});
+            let (mut bridge, _) = Bridge::stream(&output.client, target, request).await?;
+            output.send(Event::Ready(None)).await?;
+            loop {
+                let frame = bridge.event().await?;
+                let text = frame["text"].as_str().ok_or_else(bad_reply)?;
+                output.send(Event::Data(snapshot(text))).await?;
+            }
+        };
+        let (bridge, caps) = Bridge::attach(&output.client, target, &name, pid, cols, rows).await?;
+        Ok::<_, io::Error>((name, pid, bridge, caps, input))
+    };
+    // Pending launches and read-only subscriptions never send an input frame.
+    let (name, pid, mut bridge, caps, input) = tokio::select! {
+        biased;
+        _ = output.tx.closed() => return Ok(()),
+        result = connect => result?,
+    };
+    let (ready, server) = attached(&caps);
+    // If the view vanished during attach, we still own a seat to release.
+    let _ = output.send(ready).await;
+    // Page requests are independent of the input pump. Dropping the page
+    // consumer must not interrupt a partially written paste or the detach frame.
+    let pages = async {
+        let mut server = server?;
+        let session_id = caps.session_id()?;
+        while let Some(request) = server.next().await {
+            let page =
+                Bridge::history_page(&output.client, target, &name, pid, session_id, request).await;
+            if !server.reply(page) {
+                break;
+            }
+            output.client.wake.wake();
+        }
+        Some(())
+    };
+    let mut relay = std::pin::pin!(async {
+        {
+            let mut stream = std::pin::pin!(control_seat(&mut bridge, input, output));
+            tokio::select! {
+                result = &mut stream => result?,
+                _ = pages => stream.await?,
+            }
+        }
+        bridge.finish().await
+    });
+    tokio::select! {
+        result = &mut relay => result,
+        _ = output.tx.closed() => {
+            // Do not hold a pooled login indefinitely for a stalled peer.
+            tokio::time::timeout(std::time::Duration::from_secs(2), relay).await.map_err(bridge::timed_out)?
+        }
+    }
+}
+
+async fn control_seat(
+    bridge: &mut Bridge,
+    mut input: mpsc::Receiver<Vec<u8>>,
+    output: &Output,
+) -> io::Result<()> {
+    tokio::select! {
         result = async {
             while let Some(frame) = input.recv().await {
+                if input.is_closed() { break; }
                 bridge.io.input.data_bytes(frame).await.map_err(|_|bridge::disconnected())?;
             }
-            Ok(())
-        } => return result,
+            // ReConsole detach is an empty length-prefixed frame, not SSH EOF.
+            bridge.io.input.data_bytes(bytes::Bytes::from_static(&[0; 4])).await.map_err(|_|bridge::disconnected())
+        } => result,
         result = async {
             loop {
                 let mut data = Vec::with_capacity(16384);
                 if bridge.io.output.read_buf(&mut data).await? == 0 {
-                    break Ok::<_, io::Error>(());
+                    break Ok(());
                 }
-                output.send(Event::Data(data)).await?;
+                // Keep draining the peer until the writer releases the seat.
+                if !output.tx.is_closed() {
+                    let _ = output.send(Event::Data(data)).await;
+                }
             }
-        } => result?,
+        } => result,
     }
-    bridge.finish().await
 }
 
 #[cfg(test)]
@@ -423,6 +461,13 @@ mod tests {
     fn participant(
         scrollback_rows: u32,
     ) -> (Terminal, mpsc::Sender<Event>, mpsc::Receiver<Vec<u8>>) {
+        participant_mode(scrollback_rows, false)
+    }
+
+    fn participant_mode(
+        scrollback_rows: u32,
+        read_only: bool,
+    ) -> (Terminal, mpsc::Sender<Event>, mpsc::Receiver<Vec<u8>>) {
         let (tx, events) = mpsc::channel(64);
         let (commands, input) = mpsc::channel(1);
         let connection = Connection {
@@ -433,11 +478,10 @@ mod tests {
             },
             name: Some("shell".into()),
             pid: Some(123),
-            read_only: false,
+            read_only,
             ready: false,
             commands: Some(commands),
             events,
-            _cancel: oneshot::channel().0,
         };
         let size = Size {
             cols: 8,
@@ -451,6 +495,104 @@ mod tests {
             scrollback_rows,
         );
         (terminal, tx, input)
+    }
+
+    #[test]
+    fn a_file_drop_targets_only_the_unobstructed_writable_pane() {
+        use crate::{
+            settings::Settings,
+            ui::pane::{Pane, render::Layout},
+        };
+        use cpui::{App, Context, Offscreen, Rect, Ui};
+
+        struct Window {
+            pane: Pane,
+            settings: Settings,
+            interactive: bool,
+        }
+        impl App for Window {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let layout = Layout::new(ui, Rect::new(0., 40., 640., 300.), &self.settings);
+                ui.column().fill().gap(0.).children(|ui| {
+                    ui.column().h(40.).children(|_| {});
+                    ui.column().fill().children(|ui| {
+                        self.pane
+                            .ui(
+                                ui,
+                                layout,
+                                &self.settings,
+                                true,
+                                self.interactive,
+                                &mut String::new(),
+                            )
+                            .unwrap();
+                    });
+                });
+            }
+            fn paint(&mut self, tag: u32, frame: &mut cpui::Frame<'_>, rect: Rect) {
+                self.pane.paint(tag, frame, rect);
+            }
+        }
+        for read_only in [false, true] {
+            let (mut terminal, tx, mut input) = participant_mode(0, read_only);
+            let settings = Settings::default();
+            let mut ctx = Context::new(settings.skin.ui());
+            let mut surface = Offscreen::new(640., 340., 1.).unwrap();
+            tx.try_send(Event::Ready(None)).unwrap();
+            tx.try_send(Event::Data(b"\x1b[?2004h".to_vec())).unwrap();
+            terminal.update().unwrap();
+            let mut app = Window {
+                pane: Pane::new(
+                    terminal,
+                    Size {
+                        cols: 8,
+                        rows: 2,
+                        width: 80,
+                        height: 32,
+                    },
+                ),
+                settings,
+                interactive: true,
+            };
+            for _ in 0..3 {
+                ctx.frame(&mut surface, &mut app);
+                let _ = input.try_recv(); // initial grid
+            }
+            // Explorer, not the terminal, may still own keyboard focus.
+            ctx.set_window_focused(false);
+            ctx.input.pointer = Some((150., 110.));
+            ctx.frame(&mut surface, &mut app);
+            let before = surface.snapshot().pixels.clone();
+            ctx.input.file_hover = true;
+            ctx.frame(&mut surface, &mut app);
+            let hover = &surface.snapshot().pixels;
+            assert_eq!(before[..40 * 640], hover[..40 * 640]);
+            assert_eq!(
+                before[160 * 640..220 * 640] != hover[160 * 640..220 * 640],
+                !read_only
+            );
+            ctx.input.file_hover = false;
+            for (interactive, y, accepted) in
+                [(true, 10., false), (false, 110., false), (true, 110., true)]
+            {
+                app.interactive = interactive;
+                ctx.input.pointer = Some((150., y));
+                ctx.input.dropped = vec![r"C:\folder name\报告.txt".into(), r"D:\test".into()];
+                ctx.frame(&mut surface, &mut app);
+                if accepted && !read_only {
+                    let sent = input.try_recv().unwrap();
+                    let data = read_frame(&mut &sent[..], MAX_REQUEST).unwrap();
+                    assert_eq!(
+                        Input::decode(&data).unwrap(),
+                        Input::Bytes(
+                            "\x1b[200~\"C:\\folder name\\报告.txt\" D:\\test\x1b[201~".as_bytes()
+                        )
+                    );
+                }
+                ctx.frame(&mut surface, &mut app);
+                assert!(input.try_recv().is_err(), "unexpected or repeated input");
+            }
+        }
     }
 
     #[test]
@@ -555,6 +697,24 @@ mod tests {
             assert_eq!(terminal.screen.line(0).text, "one");
             assert!(server.next().await.is_none());
         }
+    }
+
+    #[test]
+    fn osc8_uses_the_real_destination_and_never_opens_a_remote_local_file_label() {
+        use crate::text::{
+            Point,
+            links::{Target, at},
+        };
+        let (mut terminal, tx, _input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        tx.try_send(Event::Data(
+            b"\x1b]8;;https://example.org/docs\x1b\\A\x1b[1mBC\x1b]8;;\x1b\\ \x1b]8;;file:///C:/doc.txt\x1b\\DEF\x1b]8;;\x1b\\".to_vec()
+        )).unwrap();
+        terminal.update().unwrap();
+        let hit = at(&terminal.screen, Point { row: 0, col: 1 }).unwrap();
+        assert_eq!(hit.target, Target::Web("https://example.org/docs".into()));
+        assert_eq!(hit.span.columns(0, 8), 0..3);
+        assert!(at(&terminal.screen, Point { row: 0, col: 4 }).is_none());
     }
 
     #[test]

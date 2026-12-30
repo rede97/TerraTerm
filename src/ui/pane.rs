@@ -11,6 +11,7 @@ mod tests;
 
 use super::theme::Skin;
 use crate::{
+    i18n::tr,
     schemes::Colors,
     settings::Settings,
     terminal::{Screen, Terminal},
@@ -49,6 +50,7 @@ fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: b
                     .response();
             }
         });
+        let follow_links = ui.input().command;
         let area = ui
             .custom_area(id, Sizing::FILL, Sizing::FILL)
             .revision(screen.surface_revision);
@@ -56,7 +58,8 @@ fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: b
             return area.pointer_events_none().response();
         }
         let area = area.keys(input::KEYS).ime();
-        let track = screen.modes.has(Modes::MOUSE_MOTION)
+        let track = follow_links
+            || screen.modes.has(Modes::MOUSE_MOTION)
             || screen.offset != 0
             || screen.top() > screen.range().start;
         if track { area.track_pointer() } else { area }.response()
@@ -180,6 +183,7 @@ impl Pane {
         ui: &mut Ui<'_>,
         layout: Layout,
         settings: &Settings,
+        active: bool,
         interactive: bool,
         primary_selection: &mut String,
     ) -> io::Result<()> {
@@ -197,7 +201,18 @@ impl Pane {
             }
         }
         self.input.clear();
-        self.focus(interactive && ui.window_focused() && !self.closed());
+        self.focus(active && interactive && ui.window_focused() && !self.closed());
+        // Explorer can own keyboard focus through the entire drag. The drop
+        // point selects the terminal, not whichever widget last had the IME.
+        let accept_files = interactive
+            && (ui.files_hovering() || !ui.dropped_files().is_empty())
+            && !self.closed()
+            && self.controls.find.is_none()
+            && ui.input().preedit.is_empty()
+            && self.ssh().is_none_or(|client| client.ready)
+            && self.shared().is_none_or(|peer| {
+                matches!(peer, crate::shared::Connection::Remote(c) if c.ready && !c.read_only)
+            });
         let screen = &mut self.terminal.screen;
         // Do not install an animation timer for inactive or plain-text tabs.
         let blink = self.focused
@@ -222,8 +237,28 @@ impl Pane {
 
         // The tag remains valid if a drop changes the tab order before paint.
         let revision = screen.revision;
+        let mut dropped = false;
         ui.key(("terminal", self.id), |ui| {
             let area = surface(ui, self.id, layout, screen, self.focused);
+            if accept_files && ui.pointer().is_some_and(|(x,y)| area.rect().contains(x,y)) {
+                if !ui.dropped_files().is_empty() {
+                    dropped = input::paste_files(
+                        ui.dropped_files(), screen.modes.has(Modes::BRACKETED_PASTE), &mut self.input,
+                    );
+                    if dropped {
+                        self.controls.after_input(screen);
+                    } else {
+                        ui.toast(tr("Cannot insert these paths. Drop valid files or folders without control characters.")).danger();
+                    }
+                    return;
+                }
+                let t = settings.skin.tokens();
+                ui.column().absolute().inset(2.).border(2.,t.accent).center().children(|ui| {
+                    ui.row().rounded(t.radius_ctrl).px(14.).py(9.).bg(t.well).children(|ui| {
+                        ui.text(tr("Drop to insert paths")).text_color(t.text);
+                    });
+                });
+            }
             if self.focused {
                 self.controls.update(
                     ui,
@@ -239,7 +274,15 @@ impl Pane {
         if screen.revision != revision {
             ui.request_repaint();
         }
-        self.send()
+        match self.send() {
+            Err(e) if dropped && e.kind() == io::ErrorKind::WouldBlock => {
+                // A remote paste reserves the entire input queue atomically.
+                ui.toast(tr("The input queue is full. No paths were inserted."))
+                    .danger();
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     pub fn paint(&self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {

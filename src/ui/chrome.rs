@@ -12,7 +12,7 @@ use super::{
     kit::{self, CLEAR, white},
     palette::flyout::Flyout,
     pane::render::TAB_FONT,
-    session::Kind,
+    session::{Kind, Session},
     theme::{
         BAR_H, COMPACT_W, FS_BODY, FS_CAPTION, FS_MD, Skin, TAB_CHROME, TAB_CLOSE, TAB_FADE,
         TAB_GAP, TAB_H, TAB_W_MAX, TAB_W_MIN, Tokens, WEIGHT_UI, WIN_BTN, WIN_BTN_GAP,
@@ -24,7 +24,7 @@ use crate::{
     settings::Settings,
     workspace::StopTarget,
 };
-use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Key, Place, Rect, Response, Style, Ui};
+use cpui::{Color, CursorIcon, Gradient, IconName as Icon, Place, Rect, Style, Ui};
 use groups::{DropTarget, Groups};
 use reconsole::{Activity, ActivityKind};
 use std::time::Duration;
@@ -54,10 +54,16 @@ pub(super) struct Chrome {
     departure: Option<(u32, POINT)>,
     button_press: Option<(Hit, Option<TabClick>)>,
     confirming: Option<usize>,
-    // Pane identity and opening time. Each invocation gets fresh menu focus.
-    menu_target: Option<(u32, Duration)>,
+    hover: Option<TabHover>,
     divider: Option<usize>,
     last_frame: Duration,
+}
+
+struct TabHover {
+    pane: u32,
+    hit: Hit,
+    since: Duration,
+    choice: Option<TabClick>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -133,43 +139,10 @@ fn choice_button(ui: &mut Ui<'_>, t: &Tokens, choice: TabClick, over: bool, gap:
         });
 }
 
-// Keep CPUI's menu items for keyboard navigation, shortcuts and check marks.
-// An explicitly anchored overlay supplies its own row highlight.
-fn menu_row(ui: &mut Ui<'_>, draw: impl FnOnce(&mut Ui<'_>) -> Response) -> bool {
-    let theme = ui.theme();
-    let (item, row) = ui
-        .stack()
-        .w_fill()
-        .rounded(theme.radius_sm)
-        .hover(|s| s.bg(theme.muted))
-        .children_with_response(|ui| {
-            let item = draw(ui);
-            if item.focused() {
-                ui.column()
-                    .absolute()
-                    .inset(0.)
-                    .rounded(theme.radius_sm)
-                    .border(1., theme.ring)
-                    .children(|_| {});
-            }
-            item
-        });
-    item.clicked() || row.clicked()
-}
-
-fn menu_command(ui: &mut Ui<'_>, label: &str, icon: Icon) -> bool {
-    menu_row(ui, |ui| ui.menu_item(label).icon(icon).response())
-}
-
 impl Chrome {
     pub fn reset(&mut self) {
-        self.menu_target = None;
         self.strip.reset();
         self.cancel();
-    }
-
-    pub fn menu_open(&self) -> bool {
-        self.menu_target.is_some()
     }
 
     pub fn confirming(&self) -> bool {
@@ -182,6 +155,7 @@ impl Chrome {
 
     pub fn cancel(&mut self) {
         self.strip.cancel();
+        self.hover = None;
         self.departure = None;
         self.button_press = None;
         self.confirming = None;
@@ -308,10 +282,7 @@ impl Chrome {
                 );
             }
             if surface.secondary_clicked() {
-                // The strip is one hit surface. Pin to the pane, not to the
-                // active tab or the index which may shift while the menu is open.
-                self.menu_target = Some((tabs[i].pane.id(), now));
-                return None;
+                return Some(Session::tab(&tabs[i]).actions());
             }
             if input.pressed && (surface.pressed() || surface.clicked()) {
                 match target {
@@ -358,7 +329,7 @@ impl Chrome {
             && surface.clicked()
         {
             if let Hit::Badge(i) = pressed {
-                return Some(tabs[i].badge_action(i));
+                return Some(tabs[i].badge_action());
             }
             return self.close_tab(tabs, pressed.index(), choice, settings.inline_tab_confirm);
         }
@@ -366,197 +337,114 @@ impl Chrome {
     }
 
     fn preview(
-        &self,
-        ui: &mut Ui<'_>,
-        surface: &cpui::Response,
+        &mut self,
+        ui: &Ui<'_>,
         tabs: &[Tab],
         keys: &Keymap,
-        target: Hit,
+        hover: Option<Hit>,
     ) -> Option<TabClick> {
+        let previous = self.hover.take();
+        let hit = hover?;
         if let Some((pressed, choice)) = self.button_press {
-            return if pressed == target { choice } else { None };
+            return if pressed == hit { choice } else { None };
         }
-        let choice = target.choice(
-            ClickKey::current(ui.input()),
-            keys,
-            tabs[target.index()].resident,
-        );
-        if let Some(peer) = tabs[target.index()].pane.shared()
-            && !self.captured()
-        {
-            ui.tooltip(
-                surface,
-                if matches!(target, Hit::Close(_)) {
-                    tr("Close connection")
-                } else {
-                    peer.status()
-                },
-            );
-            return None;
-        }
-        if tabs[target.index()].embedded() && !self.captured() {
-            if matches!(target, Hit::Badge(_) | Hit::Body(_)) {
-                ui.tooltip(
-                    surface,
-                    tr("Temporary russh · click the number for port forwarding"),
-                );
-                return None;
-            }
-            if choice != Some(TabClick::Abort) {
-                ui.tooltip(surface, tr("Disconnect…"));
-                return None;
-            }
-        }
-        if !self.captured() {
-            match (target, choice) {
-                (_, Some(TabClick::Abort)) => ui.tooltip(surface, tr("Abort · End the process")),
-                (_, Some(TabClick::Detach)) => {
-                    ui.tooltip(surface, tr("Detach · Keep running in the background"))
-                }
-                (Hit::Badge(i), _) => {
-                    ui.tooltip(
-                        surface,
-                        if tabs[i].resident {
-                            tr("Click to stop keeping this session in the background")
-                        } else {
-                            tr("Click to keep this session in the background")
-                        },
-                    );
-                }
-                (Hit::Body(i), _) => {
-                    let tab = &tabs[i];
-                    let kind = if tab.resident {
-                        tr("Persistent session")
-                    } else {
-                        tr("Unmarked session")
-                    };
-                    ui.tooltip(
-                        surface,
-                        format_args!(
-                            "{}{} · {kind}: {}",
-                            crate::activity::Label(tab.pane.activity()),
-                            tab.label(),
-                            tab.mark.name
-                        ),
-                    );
-                }
-                _ => ui.tooltip(surface, CloseTip(keys)),
-            }
+        let tab = &tabs[hit.index()];
+        let choice = hit
+            .choice(ClickKey::current(ui.input()), keys, tab.resident)
+            .filter(|c| !tab.shared() && !(tab.embedded() && *c == TabClick::Detach));
+        if !self.captured() && !ui.input().down {
+            let pane = tab.pane.id();
+            let since = previous
+                .filter(|tip| tip.pane == pane)
+                .map_or_else(|| ui.elapsed(), |tip| tip.since);
+            self.hover = Some(TabHover {
+                pane,
+                hit,
+                since,
+                choice,
+            });
         }
         choice
     }
 
-    fn tab_menu(ui: &mut Ui<'_>, tab: &Tab, index: usize, keys: &Keymap) -> Option<Action> {
-        let mut chosen = None;
-        let id = tab.pane.id();
-        let name = &tab.mark.name;
-        if tab.kind().can_duplicate() {
-            let label = if tab.serial.is_some() {
-                tr("Duplicate to another port…")
-            } else {
-                tr("Duplicate tab")
-            };
-            if menu_command(ui, label, Icon::Copy) {
-                chosen = Some(Action::Duplicate(id));
-            }
-        }
-        if menu_command(ui, tr("Move to new window"), Icon::FloatingWindow) {
-            chosen = Some(Action::MoveToWindow(id));
-        }
-        ui.menu_separator();
-        if menu_command(ui, Command::Details.label(), Icon::Info) {
-            chosen = Command::Details.action(Some(tab), &[]);
-        }
-        if tab.shared() {
-            if tab.kind() == Kind::Viewer
-                && menu_command(ui, tr("Connect when free"), Icon::Keyboard)
-            {
-                chosen = Some(Action::Claim(name.clone()));
-            }
-            if menu_command(ui, tr("Close connection"), Icon::Unlink) {
-                chosen = Some(Action::Detach(name.clone()));
-            }
-            return chosen;
-        }
-        if tab.hosted() {
-            if menu_row(ui, |ui| {
-                ui.row().w_fill().pl(8.).gap(0.).children(|ui| {
-                    kit::resident_icon(ui);
-                    ui.menu_item(tr("Keep in background"))
-                        .checked(tab.resident)
-                        .response()
-                })
-            }) {
-                chosen = Some(Action::ToggleResident(index));
-            }
-            if menu_row(ui, |ui| {
-                let mut detach = ui.menu_item(tr("Detach")).icon(Icon::Unlink);
-                if let Some(key) = keys.get(Command::Detach) {
-                    detach = detach.shortcut(key);
-                }
-                detach.response()
-            }) {
-                chosen = Some(Action::Detach(name.clone()));
-            }
-        }
-        ui.menu_separator();
-        let label = if tab.embedded() {
-            tr("Disconnect…")
-        } else {
-            tr("Abort…")
-        };
-        if menu_row(ui, |ui| {
-            ui.menu_item(label).icon(Icon::Stop).danger().response()
-        }) {
-            chosen = Command::CloseTab.action(Some(tab), &[]);
-        }
-        chosen
-    }
-
-    fn menu_anchor(&self, strip: Rect, index: usize) -> Option<Rect> {
+    fn tab_left(&self, index: usize) -> Option<f32> {
         let (left, width) = self.strip.rect(index);
-        let visible = Rect::new(strip.x + left, strip.y, width, strip.h).intersect(strip);
-        (visible.w > 0.).then_some(visible)
+        (left + width > 0. && left < self.strip.width()).then_some(self.strip_left + left.max(0.))
     }
 
-    fn show_tab_menu(
-        &mut self,
-        ui: &mut Ui<'_>,
-        strip: Rect,
-        tabs: &[Tab],
-        keys: &Keymap,
-    ) -> Option<Action> {
-        let target = self.menu_target.take()?;
-        let (index, tab) = tabs
-            .iter()
-            .enumerate()
-            .find(|(_, tab)| tab.pane.id() == target.0)?;
-        let anchor = self.menu_anchor(strip, index)?;
-        if ui.take_key(Key::Escape) {
-            return None;
+    // The strip is a single pointer surface. Anchor to the visible tab, not
+    // the surface or the pointer. Paint last, without adding a hit target.
+    pub(super) fn tab_hint(&self, ui: &mut Ui<'_>, tabs: &[Tab], settings: &Settings) {
+        let Some(tip) = &self.hover else { return };
+        let index = tip.hit.index();
+        let Some(tab) = tabs.get(index).filter(|tab| tab.pane.id() == tip.pane) else {
+            return;
+        };
+        let wait =
+            Duration::from_millis(300).saturating_sub(ui.elapsed().saturating_sub(tip.since));
+        if !wait.is_zero() {
+            ui.request_repaint_after(wait);
+            return;
         }
 
-        let theme = ui.theme();
-        let (chosen, panel) = ui
-            .overlay(Place::Below(anchor))
-            .min_w(192.)
-            .p(4.)
-            .gap(0.)
-            .bg(theme.surface)
-            .border(1., theme.border)
-            .rounded(theme.radius)
-            .shadow(16., 4., theme.shadow)
-            .children_with_response(|ui| ui.key(target, |ui| Self::tab_menu(ui, tab, index, keys)));
-        let outside = ui.input().pressed
-            && ui
-                .pointer()
-                .is_some_and(|(x, y)| !panel.rect().contains(x, y));
-        if chosen.is_none() && !outside {
-            self.menu_target = Some(target);
-        } else {
-            ui.request_repaint();
-        }
-        chosen
+        let Some(x) = self.tab_left(index) else {
+            return;
+        };
+        let y = BAR_H + 4.;
+        let (width, height) = ui.window_size();
+        let card_width = (380. * ui.theme().text_scale).min(width - x - 8.);
+        let t = settings.skin.tokens();
+        ui.column()
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(card_width)
+            .max_h(height - y - 4.)
+            .px(12.)
+            .py(9.)
+            .gap(5.)
+            .bg(t.well)
+            .border(1., t.line_strong)
+            .rounded(t.radius_sm)
+            .shadow(14., 4., t.shadow)
+            .children(|ui| {
+                kit::tab_summary(ui, &t, index + 1, tab, false);
+                let hint = match (tip.hit, tip.choice) {
+                    (Hit::Body(_), _) => {
+                        if let Some(dir) = tab.pane.directory() {
+                            ui.text(dir)
+                                .w_fill()
+                                .font(super::pane::render::CHROME_MONO)
+                                .text_size(FS_CAPTION)
+                                .text_color(t.muted);
+                        }
+                        return;
+                    }
+                    (Hit::Badge(_), _) if tab.shared() => tr("Session details"),
+                    (Hit::Badge(_), _) if tab.embedded() => {
+                        tr("Temporary russh · click the number for port forwarding")
+                    }
+                    (Hit::Badge(_), _) if tab.resident => {
+                        tr("Click to stop keeping this session in the background")
+                    }
+                    (Hit::Badge(_), _) => tr("Click to keep this session in the background"),
+                    (_, Some(TabClick::Abort)) => tr("Abort · End the process"),
+                    (_, Some(TabClick::Detach)) => tr("Detach · Keep running in the background"),
+                    _ if tab.shared() => tr("Close connection"),
+                    _ if tab.embedded() => tr("Disconnect…"),
+                    _ => {
+                        ui.text(CloseTip(&settings.keybindings))
+                            .w_fill()
+                            .text_size(FS_CAPTION)
+                            .text_color(t.chrome_text);
+                        return;
+                    }
+                };
+                ui.text(hint)
+                    .w_fill()
+                    .text_size(FS_CAPTION)
+                    .text_color(t.chrome_text);
+            });
     }
 
     fn tabs(
@@ -600,25 +488,20 @@ impl Chrome {
                 let surface = ui.canvas(width, BAR_H).track_pointer().paint(|_| {});
                 ui.grab(&surface);
                 self.strip_left = surface.rect().x;
-                if !enabled || ui.input().secondary {
-                    self.menu_target = None;
-                }
                 if enabled {
                     action = self.input(ui, &surface, tabs, active, settings);
-                    if let Some(choice) =
-                        self.show_tab_menu(ui, surface.rect(), tabs, &settings.keybindings)
-                    {
-                        action = Some(choice);
-                    }
                 }
                 let moving = self.strip.dragging();
                 let hover = ui
                     .pointer()
                     .filter(|_| enabled && surface.hovered() && !moving)
                     .and_then(|(x, y)| self.hit((x - surface.rect().x, y - surface.rect().y)));
-                let preview = hover
-                    .filter(|_| !self.menu_open())
-                    .and_then(|hit| self.preview(ui, &surface, tabs, &settings.keybindings, hit));
+                let preview = self.preview(
+                    ui,
+                    tabs,
+                    &settings.keybindings,
+                    hover.filter(|_| action.is_none()),
+                );
                 let abort_held = enabled
                     && !self.captured()
                     && settings
@@ -1321,26 +1204,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_follows_the_clicked_tab_through_scrolling_and_clipping() {
+    fn right_click_hit_follows_the_visible_tab_after_scrolling() {
         let mut chrome = Chrome::default();
         chrome
             .strip
             .layout([180.; 4].into_iter(), 4., 460., 36., Some(0));
-        let strip = Rect::new(30., 0., chrome.strip.width(), BAR_H);
-        assert_eq!(
-            chrome.menu_anchor(strip, 1),
-            Some(Rect::new(214., 0., 180., BAR_H))
-        );
+        assert_eq!(chrome.hit((64., 16.)).map(Hit::index), Some(0));
         chrome.strip.wheel(208.);
-        assert_eq!(chrome.menu_anchor(strip, 0), None);
-        assert_eq!(
-            chrome.menu_anchor(strip, 1),
-            Some(Rect::new(30., 0., 156., BAR_H))
-        );
-        assert_eq!(
-            chrome.menu_anchor(strip, 2),
-            Some(Rect::new(190., 0., 180., BAR_H))
-        );
+        assert_eq!(chrome.hit((64., 16.)).map(Hit::index), Some(1));
+        assert_eq!(chrome.hit((200., 16.)).map(Hit::index), Some(2));
+    }
+
+    #[test]
+    fn tab_hint_anchors_to_the_visible_edge_after_scrolling() {
+        let mut chrome = Chrome {
+            strip_left: 30.,
+            ..Default::default()
+        };
+        chrome
+            .strip
+            .layout([180.; 4].into_iter(), 4., 460., 36., Some(0));
+        assert_eq!(chrome.tab_left(1), Some(214.));
+        chrome.strip.wheel(208.);
+        assert_eq!(chrome.tab_left(0), None);
+        assert_eq!(chrome.tab_left(1), Some(30.));
+        assert_eq!(chrome.tab_left(2), Some(190.));
     }
 
     #[test]
@@ -1360,17 +1248,95 @@ mod tests {
     }
 }
 
-pub fn home(ui: &mut Ui<'_>) {
-    let ink = ui.theme().foreground;
-    ui.column().fill().center().gap(0.).children(|ui| {
-        ui.text("TerraTerm")
-            .text_size(72.)
-            .font_weight(WEIGHT_UI)
-            .letter_spacing(4.)
-            .text_color(ink.alpha(0.08));
-        ui.text(crate::VERSION)
-            .text_size(FS_MD)
-            .font_weight(WEIGHT_UI)
-            .text_color(ink.alpha(0.06));
+pub(super) fn home(ui: &mut Ui<'_>, settings: &Settings, interactive: bool) -> Option<Command> {
+    let t = settings.skin.tokens();
+    let scale = ui.theme().text_scale.max(1.);
+    let compact = ui.window_size().1 < 420. * scale;
+    // The pinned sidebar can leave much less room than the window width.
+    let width = (ui.available_width() - 24.).clamp(0., 368. * scale);
+    let stacked = width < 288. * scale;
+    let mut clicked = None;
+
+    ui.scroll().fill().center().gap(0.).py(8.).children(|ui| {
+        ui.row()
+            .items_center()
+            .gap(10.)
+            .pb(if compact { 10. } else { 22. })
+            .children(|ui| {
+                kit::logo(ui, if compact { 30. } else { 40. });
+                if width >= 184. * scale {
+                    ui.text("TerraTerm")
+                        .text_size(if compact { 20. } else { 24. })
+                        .font_weight(WEIGHT_UI)
+                        .text_color(t.text);
+                }
+            });
+
+        for (command, icon) in [
+            (Command::NewTab, Icon::Plus),
+            (Command::Choose, Icon::Terminal),
+            (Command::OpenFolder, Icon::FolderOpen),
+            (Command::Recent, Icon::History),
+            (Command::Sessions, Icon::Layers),
+            (Command::Palette, Icon::Search),
+            (Command::Settings, Icon::Settings),
+        ] {
+            if matches!(command, Command::Recent | Command::Palette) {
+                ui.column()
+                    .w(width)
+                    .px(12.)
+                    .py(if compact { 4. } else { 8. })
+                    .children(|ui| kit::hairline(ui, &t));
+            }
+
+            let draw = |ui: &mut Ui<'_>| {
+                let key = settings.keybindings.label(command);
+                if width >= 224. * scale {
+                    ui.icon(icon).size(17.).text_color(t.muted);
+                }
+                let layout = if stacked {
+                    Style::column().gap(4.)
+                } else {
+                    Style::row().items_center().gap(10.)
+                };
+                ui.container(layout.w_fill()).children(|ui| {
+                    ui.text(command.label())
+                        .w_fill()
+                        .truncate()
+                        .text_size(FS_MD)
+                        .text_color(t.text);
+                    if !key.is_empty() {
+                        kit::kbd(ui, &t, key, None, true);
+                    }
+                });
+                if key.is_empty() {
+                    ui.icon(Icon::ChevronRight).size(14.).text_color(t.muted);
+                }
+            };
+            let row = ui
+                .row()
+                .w(width)
+                .min_h(if compact { 32. } else { 38. })
+                .px(12.)
+                .py(if compact { 5. } else { 7. })
+                .gap(12.)
+                .items_center()
+                .rounded(t.radius_sm);
+            if !interactive {
+                row.children(draw);
+                continue;
+            }
+            let (_, hit) = row
+                .hover(|s| s.bg(t.hover))
+                .active(|s| s.bg(t.text.alpha(0.10)))
+                .children_with_response(draw);
+            if hit.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if hit.clicked() {
+                clicked = Some(command);
+            }
+        }
     });
+    clicked
 }

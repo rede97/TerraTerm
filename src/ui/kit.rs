@@ -8,6 +8,23 @@ use super::theme::{
 use cpui::{Color, Direction, IconName as Icon, Response, Sizing, Style, Ui};
 use std::panic::Location;
 
+/// Same glyph, baseline and type scale as the Android service line.
+pub(super) fn namespace(ui: &mut Ui<'_>, t: &Tokens, service: &str) {
+    ui.row().max_w(170.).items_center().gap(6.).children(|ui| {
+        ui.icon(Icon::Layers).size(14.).text_color(t.muted);
+        let label = ui
+            .text(service)
+            .font(super::pane::render::CHROME_MONO)
+            .font_weight(cpui::FontWeight::NORMAL)
+            .text_size(FS_LABEL)
+            .line_height(16.)
+            .truncate()
+            .text_color(t.muted)
+            .response();
+        ui.tooltip(&label, service);
+    });
+}
+
 pub fn logo(ui: &mut Ui<'_>, side: f32) {
     static LOGO: std::sync::LazyLock<cpui::Bitmap> = std::sync::LazyLock::new(|| {
         cpui::Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/about.png")))
@@ -57,7 +74,16 @@ pub fn notice(ui: &mut Ui<'_>, text: &str, color: Color) {
 /// CPUI already colors the 1px field border on focus. Skip the additional
 /// outer ring on editors, not on buttons that rely on it for keyboard focus.
 pub fn editors<R>(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    editors_on(ui, ui.theme().surface, body)
+}
+
+pub(super) fn editors_on<R>(
+    ui: &mut Ui<'_>,
+    surface: Color,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> R {
     let mut theme = ui.theme();
+    theme.surface = surface;
     // Resolve translucent focus colors once, so a focused select opening
     // on the same edge cannot make it brighter than a text field.
     theme.accent = theme.surface.mix(theme.ring.alpha(1.), theme.ring.a);
@@ -150,29 +176,141 @@ pub fn combobox<V: PartialEq + Clone, T: std::fmt::Display>(
     changed
 }
 
-/// Open a built-in link with the user's browser, without invoking a shell.
-pub fn open_url(ui: &mut Ui<'_>, url: &str) {
+// One NUL-terminated destination, never a command line or a list of arguments.
+fn shell_open(wide: &[u16]) -> bool {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
-    // SAFETY: the null-terminated URL lives through this call. The other
-    // parameters use the default verb, working directory and window owner.
+    // SAFETY: both callers supply a terminated string that outlives the call.
     let result = unsafe {
         ShellExecuteW(
             null_mut(),
-            null(),
+            windows_sys::w!("open"),
             wide.as_ptr(),
             null(),
             null(),
             SW_SHOWNORMAL,
         )
     };
-    if result as isize <= 32 {
+    result as isize > 32
+}
+
+/// Built-in links and validated HTTP(S) destinations only.
+pub fn open_url(ui: &mut Ui<'_>, url: &str) {
+    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+    if !shell_open(&wide) {
         ui.toast(format_args!(
             "{}: {url}",
             crate::i18n::tr("Could not open link")
         ))
         .danger();
+    }
+}
+
+// Do not run programs, installers, scripts or shortcuts printed in a terminal.
+// For unfamiliar associations, show the file in Explorer instead.
+fn open_document(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "txt"
+            | "md"
+            | "log"
+            | "csv"
+            | "json"
+            | "jsonl"
+            | "yml"
+            | "yaml"
+            | "toml"
+            | "ini"
+            | "conf"
+            | "xml"
+            | "html"
+            | "htm"
+            | "css"
+            | "rs"
+            | "go"
+            | "kt"
+            | "java"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "diff"
+            | "patch"
+            | "pdf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "bmp"
+            | "svg"
+    )
+}
+
+pub(super) fn open_file(ui: &mut Ui<'_>, path: &std::path::Path) {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use windows_sys::Win32::{
+        Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+        UI::Shell::{ILCreateFromPathW, ILFree, PathIsNetworkPathW, SHOpenFolderAndSelectItems},
+    };
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: wide is terminated and the PIDL is freed exactly once after use.
+    let ok = unsafe {
+        if PathIsNetworkPathW(wide.as_ptr()) != 0 {
+            false
+        } else if let Ok(meta) = path.symlink_metadata() {
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && (meta.is_dir() || meta.is_file() && open_document(path))
+            {
+                shell_open(&wide)
+            } else {
+                let item = ILCreateFromPathW(wide.as_ptr());
+                if item.is_null() {
+                    false
+                } else {
+                    let result = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+                    ILFree(item);
+                    result >= 0
+                }
+            }
+        } else {
+            false
+        }
+    };
+    if !ok {
+        ui.toast(format_args!(
+            "{}: {}",
+            crate::i18n::tr("Could not open file or folder"),
+            path.display()
+        ))
+        .danger();
+    }
+}
+
+#[test]
+fn terminal_paths_never_auto_execute_disguised_programs_or_shortcuts() {
+    use std::path::Path;
+    assert!(open_document(Path::new(r"C:\Work\README.MD")));
+    for name in [
+        "readme.txt.EXE",
+        "run.cmd",
+        "report.pdf.lnk",
+        "review.url",
+        "setup.msi",
+        "file.ps1",
+        "run.js",
+    ] {
+        assert!(!open_document(Path::new(name)), "{name}");
     }
 }
 
@@ -725,27 +863,6 @@ fn resident_sun(ui: &mut Ui<'_>, border: Color) {
         .children(|_| {});
 }
 
-pub(super) fn resident_icon(ui: &mut Ui<'_>) {
-    let theme = ui.theme();
-    let side = theme.font_size + 2.;
-    ui.stack().size(side, side).children(|ui| {
-        ui.stack()
-            .absolute()
-            .left(3.)
-            .top(2.)
-            .right(0.)
-            .bottom(1.)
-            .children(|ui| {
-                resident_sun(ui, theme.border_strong);
-                ui.column()
-                    .fill()
-                    .rounded(side / 2.)
-                    .bg(RESIDENT_BLUE)
-                    .children(|_| {});
-            });
-    });
-}
-
 fn badge_index(number: usize) -> usize {
     match number {
         0..=9 => 0,
@@ -781,6 +898,95 @@ fn ssh_badge(ui: &mut Ui<'_>, number: usize, fill: Color) {
     ui.canvas(side, side)
         .pointer_events_none()
         .paint(|p| p.fill_path(&HEX[index], cpui::FillRule::NonZero, fill));
+}
+
+/// Use the same live title and badge as the strip. Never inspect a host on hover.
+pub(super) fn tab_summary(
+    ui: &mut Ui<'_>,
+    t: &Tokens,
+    number: usize,
+    tab: &super::Tab,
+    closing: bool,
+) {
+    use super::pane::render::{CHROME_MONO, TAB_FONT};
+    use crate::i18n::tr;
+
+    ui.row().w_fill().gap(4.).items_start().children(|ui| {
+        tab_badge(ui, t, number, tab, false);
+        let title = ui
+            .text(format_args!(
+                "{}{}",
+                crate::activity::Label(tab.pane.activity()),
+                tab.label()
+            ))
+            .w_fill()
+            .font(TAB_FONT)
+            .text_size(FS_BODY)
+            .font_weight(WEIGHT_TITLE)
+            .text_color(t.text);
+        if closing {
+            // Keep the confirmation buttons reachable even for a very long OSC title.
+            title.line_clamp(4).tooltip(tab.label());
+        }
+    });
+    if let Some(peer) = tab.pane.shared() {
+        if tab.remote_target().is_some() {
+            ui.text(format_args!("{} · {}", tab.source_hint(), peer.status()))
+                .w_fill()
+                .text_size(FS_LABEL)
+                .text_color(t.muted);
+        } else {
+            ui.text(tab.source_hint())
+                .w_fill()
+                .text_size(FS_LABEL)
+                .text_color(t.muted);
+        }
+        if let Some((target, name, pid)) = peer.session() {
+            if let Some(target) = target {
+                ui.text(format_args!(
+                    "{} · {}",
+                    target.host.endpoint(),
+                    target.service
+                ))
+                .w_fill()
+                .font(CHROME_MONO)
+                .text_size(FS_CAPTION)
+                .text_color(t.muted);
+            }
+            ui.text(format_args!("{name} · PID\u{a0}{pid}"))
+                .w_fill()
+                .font(CHROME_MONO)
+                .text_size(FS_CAPTION)
+                .text_color(t.muted);
+        }
+    } else if let Some(client) = tab.pane.ssh() {
+        ui.text(format_args!(
+            "{} · {}",
+            tr("Temporary · russh"),
+            client.endpoint
+        ))
+        .w_fill()
+        .text_size(FS_LABEL)
+        .text_color(t.muted);
+    } else {
+        let kind = if tab.resident {
+            tr("Persistent session")
+        } else {
+            tr("Unmarked session")
+        };
+        ui.text(format_args!("{} · {kind}", tab.source_hint()))
+            .w_fill()
+            .text_size(FS_LABEL)
+            .text_color(t.muted);
+        ui.text(format_args!(
+            "{} · PID\u{a0}{}",
+            tab.mark.name, tab.mark.pid
+        ))
+        .w_fill()
+        .font(CHROME_MONO)
+        .text_size(FS_CAPTION)
+        .text_color(t.muted);
+    }
 }
 
 pub(super) fn tab_badge(ui: &mut Ui<'_>, t: &Tokens, number: usize, tab: &super::Tab, over: bool) {

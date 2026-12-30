@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::remote::pins::Source;
-use crate::ui::kit::ButtonKind;
-use crate::ui::pane::render::CHROME_MONO;
 use cpui::Key;
 use std::path::Path;
 
@@ -240,15 +238,12 @@ impl Form {
                             .as_ref()
                             .and_then(|s| s.resolve(settings, &catalog.hosts))
                             .is_none();
-                    let (cancel, accept) = kit::confirm_actions(
-                        ui,
-                        t,
-                        tr("Cancel"),
-                        tr("Add and connect"),
-                        ButtonKind::Primary,
-                        80.,
-                        disabled,
-                    );
+                    let cancel = ui.button(tr("Cancel")).ghost().clicked();
+                    let accept = ui
+                        .button(tr("Add and connect"))
+                        .primary()
+                        .disabled(disabled)
+                        .clicked();
                     if cancel {
                         ui.close_dialog(DIALOG);
                     } else if accept && let Some(source) = &self.selected {

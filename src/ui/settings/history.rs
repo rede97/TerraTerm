@@ -116,25 +116,43 @@ impl<T> Editor<T> {
         }
         let mut save = false;
         ui.row().w_fill().items_center().gap(8.).children(|ui| {
-            read |= kit::square_button(ui, t, Icon::Refresh, 26., tr("Refresh"), busy || read);
-            ui.spacer();
             if let Some(dialog) = self.dialog {
+                // The remote modal needs tab stops for every action.
+                read |= ui
+                    .button(tr("Refresh"))
+                    .icon(Icon::Refresh)
+                    .icon_only()
+                    .small()
+                    .tooltip(tr("Refresh"))
+                    .disabled(busy || read)
+                    .clicked();
+                ui.spacer();
                 let label = if self.saved { tr("Done") } else { tr("Cancel") };
                 let saving = busy && self.loaded.is_some();
-                if kit::button(ui, t, label, ButtonKind::Ghost, 80., None, saving) {
+                if ui.button(label).ghost().disabled(saving).clicked() {
                     ui.close_dialog(dialog);
                 }
-            }
-            if let Some(original) = self.loaded {
-                save = kit::button(
-                    ui,
-                    t,
-                    tr("Save"),
-                    ButtonKind::Primary,
-                    80.,
-                    None,
-                    busy || original == self.draft,
-                );
+                if let Some(original) = self.loaded {
+                    save = ui
+                        .button(tr("Save"))
+                        .primary()
+                        .disabled(busy || original == self.draft)
+                        .clicked();
+                }
+            } else {
+                read |= kit::square_button(ui, t, Icon::Refresh, 26., tr("Refresh"), busy || read);
+                ui.spacer();
+                if let Some(original) = self.loaded {
+                    save = kit::button(
+                        ui,
+                        t,
+                        tr("Save"),
+                        ButtonKind::Primary,
+                        80.,
+                        None,
+                        busy || original == self.draft,
+                    );
+                }
             }
         });
         if read || save {
