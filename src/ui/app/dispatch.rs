@@ -129,6 +129,9 @@ impl Workspace {
         pin: Box<crate::remote::pins::Pin>,
         command: HostCommand,
     ) -> io::Result<()> {
+        if command == HostCommand::Edit {
+            self.load_hosts()?;
+        }
         let state = self
             .dashboard
             .hosts

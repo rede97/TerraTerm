@@ -47,11 +47,6 @@ impl Palette {
             add("Remote sessions", Icon::Layers, HostCommand::Sessions);
         }
         add("Start a new session", Icon::Plus, HostCommand::NewSession);
-        add(
-            "Transfer compression",
-            Icon::Settings,
-            HostCommand::Compression,
-        );
         if state.recent {
             add("Launch history", Icon::History, HostCommand::History);
         }
@@ -74,6 +69,7 @@ impl Palette {
         if state.connected {
             add("Disconnect", Icon::Unlink, HostCommand::Disconnect);
         }
+        add("Edit remote host", Icon::Edit, HostCommand::Edit);
         let source = if pin.source.imported {
             "SSH config"
         } else {

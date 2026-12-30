@@ -5,6 +5,7 @@ use cpui::Key;
 use std::path::Path;
 
 pub(super) struct Form {
+    pub(super) original: Option<Pin>,
     selected: Option<Source>,
     filter: String,
     cursor: usize,
@@ -17,7 +18,7 @@ fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, body: impl FnOnce(&mut Ui<'_>
     kit::field(ui, t, label, 92., FS_LABEL, |ui| kit::editors(ui, body));
 }
 
-pub(super) fn compression(ui: &mut Ui<'_>, t: &Tokens, mode: &mut Compression) {
+fn compression(ui: &mut Ui<'_>, t: &Tokens, mode: &mut Compression) {
     let title = tr("Compression");
     field(ui, t, title, |ui| {
         kit::segmented(ui, t, mode, title, true, |group| {
@@ -39,6 +40,7 @@ pub(super) fn compression(ui: &mut Ui<'_>, t: &Tokens, mode: &mut Compression) {
 impl Form {
     pub fn new(instance: &str) -> Self {
         Self {
+            original: None,
             selected: None,
             filter: String::new(),
             cursor: 0,
@@ -47,9 +49,19 @@ impl Form {
             error: None,
         }
     }
+
+    pub fn edit(pin: &Pin) -> Self {
+        Self {
+            original: Some(pin.clone()),
+            selected: Some(pin.source.clone()),
+            compression: pin.compression,
+            ..Self::new(&pin.service)
+        }
+    }
+
     fn choose_host(&mut self, ui: &mut Ui<'_>, t: &Tokens, settings: &Settings, catalog: &Catalog) {
         let choices = settings.disabled.hosts(&catalog.hosts);
-        if choices.clone().next().is_none() {
+        if self.selected.is_none() && choices.clone().next().is_none() {
             note(
                 ui,
                 t,
@@ -219,10 +231,15 @@ impl Form {
         settings: &Settings,
         catalog: &Catalog,
         path: &Path,
-    ) -> Option<(Vec<Pin>, remote::Target)> {
+    ) -> Option<(Vec<Pin>, Option<remote::Target>)> {
         let mut saved = None;
+        let editing = self.original.is_some();
         ui.dialog(DIALOG)
-            .title(tr("Add remote host"))
+            .title(if editing {
+                tr("Edit remote host")
+            } else {
+                tr("Add remote host")
+            })
             .children(|ui| {
                 ui.column().w_fill().gap(10.).children(|ui| {
                     self.choose_host(ui, t, settings, catalog);
@@ -242,9 +259,11 @@ impl Form {
                         ui.tooltip(&line, name);
                     });
                     compression(ui, t, &mut self.compression);
-                    ui.text(tr(
-                        "Built-in SSH · Verify the host key and sign in when prompted.",
-                    ))
+                    ui.text(if editing {
+                        tr("Saving does not connect to a new destination or move open terminals.")
+                    } else {
+                        tr("Built-in SSH · Verify the host key and sign in when prompted.")
+                    })
                     .text_size(FS_CAPTION)
                     .text_color(t.muted)
                     .w_fill();
@@ -254,27 +273,34 @@ impl Form {
                 });
                 ui.row().w_fill().gap(6.).pt(12.).children(|ui| {
                     ui.spacer();
-                    let disabled = self.service.trim().is_empty()
-                        || self
-                            .selected
-                            .as_ref()
-                            .and_then(|s| s.resolve(settings, &catalog.hosts))
-                            .is_none();
+                    let service = self.service.trim();
+                    let enabled = self.selected.as_ref().is_some_and(|source| {
+                        if let Some(pin) = &self.original
+                            && pin.matches_service(source, service)
+                        {
+                            return self.compression != pin.compression;
+                        }
+                        !service.is_empty() && source.resolve(settings, &catalog.hosts).is_some()
+                    });
                     let cancel = ui.button(tr("Cancel")).ghost().clicked();
                     let accept = ui
-                        .button(tr("Add and connect"))
+                        .button(if editing {
+                            tr("Save")
+                        } else {
+                            tr("Add and connect")
+                        })
                         .primary()
-                        .disabled(disabled)
+                        .disabled(!enabled)
                         .clicked();
                     if cancel {
                         ui.close_dialog(DIALOG);
                     } else if accept && let Some(source) = &self.selected {
                         let pin = Pin {
                             source: source.clone(),
-                            service: self.service.trim().to_ascii_lowercase(),
+                            service: service.to_ascii_lowercase(),
                             compression: self.compression,
                         };
-                        match pin.save(path, settings, &catalog.hosts) {
+                        match pin.save(path, self.original.as_ref(), settings, &catalog.hosts) {
                             Ok(result) => {
                                 saved = Some(result);
                                 ui.close_dialog(DIALOG);

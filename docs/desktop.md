@@ -113,7 +113,9 @@ The **remote computer** needs an SSH server. On Windows, Setup adds the installa
 
 **Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
 
-Set **Transfer compression** when adding a host, or open **Configure host → Transfer compression**. Each pinned host and service has its own setting. It applies the next time you create or attach an interactive terminal, without changing open tabs or requiring a new SSH login.
+Choose **Configure host → Edit remote host** to change the saved SSH host selection, service name or compression in the same form you used to add it. **Save** does not sign in. If you change the host or service, choose **Connect** to view the new destination. Open terminals stay on their original service. Change SSH addresses and credentials in **SSH settings**.
+
+**Compression** is saved per host and service. It applies the next time you create or attach an interactive terminal. Changing only compression keeps your SSH login and session list connected.
 
 - **Auto** (default, including existing entries) uses Zstd if the remote service supports it and SSH has not already negotiated download compression.
 - **Off** never requests Zstd. This is useful on a fast LAN. It does not disable SSH compression.

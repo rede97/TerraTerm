@@ -112,35 +112,50 @@ impl Pin {
         }
         Ok(())
     }
+    pub fn matches_service(&self, source: &Source, service: &str) -> bool {
+        self.source == *source && self.service.eq_ignore_ascii_case(service)
+    }
+
+    /// A local policy change needs no SSH profile. Validate new destinations
+    /// before replacing a pin, but only connect as part of an explicit add.
     pub fn save(
-        self,
+        mut self,
         path: &Path,
+        original: Option<&Pin>,
         settings: &Settings,
         hosts: &[SshHost],
-    ) -> io::Result<(Vec<Pin>, Target)> {
-        let target = self.target(settings, hosts)?;
+    ) -> io::Result<(Vec<Pin>, Option<Target>)> {
+        let connect = match original {
+            None => Some(self.target(settings, hosts)?),
+            Some(old) if old.matches_service(&self.source, &self.service) => {
+                self.service.clone_from(&old.service);
+                None
+            }
+            Some(_) => {
+                self.target(settings, hosts)?;
+                None
+            }
+        };
         let pins = edit(path, |pins| {
             if pins
                 .iter()
-                .any(|p| p.source == self.source && p.service.eq_ignore_ascii_case(&self.service))
+                .any(|p| Some(p) != original && p.matches_service(&self.source, &self.service))
             {
                 return Err(io::Error::other(tr(
                     "This host and service are already pinned",
                 )));
             }
-            pins.push(self);
+            if let Some(old) = original {
+                let slot = pins.iter_mut().find(|p| *p == old).ok_or_else(|| {
+                    io::Error::other(tr("This profile has changed. Reopen it and try again."))
+                })?;
+                *slot = self;
+            } else {
+                pins.push(self);
+            }
             Ok(())
         })?;
-        Ok((pins, target))
-    }
-    pub fn set_compression(&self, path: &Path, mode: Compression) -> io::Result<Vec<Pin>> {
-        edit(path, |pins| {
-            let pin = pins.iter_mut().find(|pin| **pin == *self).ok_or_else(|| {
-                io::Error::other(tr("This profile has changed. Reopen it and try again."))
-            })?;
-            pin.compression = mode;
-            Ok(())
-        })
+        Ok((pins, connect))
     }
     pub fn remove(&self, path: &Path) -> io::Result<Vec<Pin>> {
         edit(path, |pins| {
@@ -221,7 +236,10 @@ mod tests {
             ..pin.clone()
         };
         settings::save(&path, &vec![pin.clone(), other.clone()]).unwrap();
-        pin.set_compression(&path, Compression::On).unwrap();
+        let mut replacement = pin.clone();
+        replacement.compression = Compression::On;
+        let (_, connect) = replacement.save(&path, Some(&pin), &settings, &[]).unwrap();
+        assert!(connect.is_none());
         let saved = load(&path).unwrap();
         let next = saved[0].target(&settings, &hosts).unwrap();
         assert_eq!(next.compression, Compression::On);
@@ -230,8 +248,18 @@ mod tests {
             "compression must not change the active seat identity"
         );
         assert_eq!(saved[1], other);
-        assert!(pin.set_compression(&path, Compression::Off).is_err());
-        saved[0].set_compression(&path, Compression::Off).unwrap();
+        let mut replacement = pin.clone();
+        replacement.compression = Compression::Off;
+        assert!(
+            replacement
+                .clone()
+                .save(&path, Some(&pin), &settings, &hosts)
+                .is_err()
+        );
+        assert_eq!(load(&path).unwrap(), saved);
+        replacement
+            .save(&path, Some(&saved[0]), &settings, &hosts)
+            .unwrap();
         assert_eq!(load(&path).unwrap()[0].compression, Compression::Off);
         assert_eq!(active.host.endpoint(), "builder@build.example.org:2222");
         assert_eq!(active.host.identity_file, r"C:\keys\build");
@@ -242,6 +270,58 @@ mod tests {
         hosts[0].spec.identity_file.clear();
         settings.disabled.openssh.insert("build".into());
         assert!(pin.target(&settings, &hosts).is_err());
+    }
+
+    #[test]
+    fn editing_a_remote_validates_the_destination_and_preserves_other_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pins.json");
+        let settings = Settings::default();
+        let hosts = ["build", "test"].map(|name| {
+            SshHost::new(
+                crate::ssh::Host {
+                    alias: name.into(),
+                    hostname: name.into(),
+                    user: "dev".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+        });
+        let old = Pin {
+            source: Source::from_host(&hosts[0]),
+            service: "lab".into(),
+            compression: Compression::Off,
+        };
+        let (_, connect) = old.clone().save(&path, None, &settings, &hosts).unwrap();
+        assert_eq!(connect.unwrap().compression, Compression::Off);
+        let other = Pin {
+            service: "stable".into(),
+            ..old.clone()
+        };
+        other.clone().save(&path, None, &settings, &hosts).unwrap();
+        let replace = |pin: Pin| pin.save(&path, Some(&old), &settings, &hosts);
+        for name in ["STABLE", "-invalid"] {
+            assert!(
+                replace(Pin {
+                    service: name.into(),
+                    ..old.clone()
+                })
+                .is_err()
+            );
+        }
+        let mut changed = Pin {
+            source: Source::from_host(&hosts[1]),
+            service: "ci".into(),
+            compression: Compression::On,
+        };
+        changed.source.endpoint = "dev@changed:22".into();
+        assert!(replace(changed.clone()).is_err());
+        assert_eq!(load(&path).unwrap(), [old.clone(), other.clone()]);
+        changed.source = Source::from_host(&hosts[1]);
+        let (_, connect) = replace(changed.clone()).unwrap();
+        assert!(connect.is_none());
+        assert_eq!(load(&path).unwrap(), [changed, other]);
     }
 
     #[test]

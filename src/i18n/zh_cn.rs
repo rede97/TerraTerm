@@ -214,6 +214,10 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Connect when free" => "尝试接入",
         "Read only · connect when free" => "正在只读查看 · 对方分离后点击接入",
         "Add remote host" => "添加远程主机",
+        "Edit remote host" => "编辑远程主机",
+        "Saving does not connect to a new destination or move open terminals." => {
+            "保存后不会自动连接新目标，已打开的终端仍留在原主机和服务上。"
+        }
         "Config" => "配置",
         "History" => "历史",
         "Configure host" => "配置主机",

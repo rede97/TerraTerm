@@ -33,7 +33,7 @@ pub(super) enum HostCommand {
     Disconnect,
     Refresh,
     Status,
-    Compression,
+    Edit,
     Scrollback,
     Install,
     Unpin,

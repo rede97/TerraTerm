@@ -87,18 +87,27 @@ impl Trace {
 
     pub fn inspect(&self) -> io::Result<Value> {
         let mut decoder = OutputDecoder::new(&self.caps);
-        let (mut vt, mut commits, mut activity) = (0, 0, 0);
+        let (mut vt, mut commits, mut activity) = (0usize, 0, 0);
+        let (mut previous, mut last_vt, mut steady) = (None, 0, 0);
         let mut from = 0;
         for read in &self.reads {
             decoder.feed(&self.bytes[from..read.end], |record| match record {
                 Output::Bytes(data) => vt += data.len(),
-                Output::Commit(_) => commits += 1,
+                Output::Commit(mark) => {
+                    // Repeated history positions still publish new terminal output.
+                    if previous.replace(mark) == Some(mark) && vt != last_vt {
+                        steady += 1;
+                    }
+                    commits += 1;
+                    last_vt = vt;
+                }
                 Output::Activity(..) => activity += 1,
             })?;
             from = read.end;
         }
         decoder.finish()?;
-        Ok(json!({"vt_bytes":vt,"commits":commits,"activity":activity}))
+        Ok(json!({"vt_bytes":vt,"commits":commits,"activity":activity,
+            "same_history_with_vt":steady}))
     }
 
     /// Coalesce bytes, never overwrite them. Flush at the first deadline,

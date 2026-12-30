@@ -81,7 +81,7 @@ fn every_codec_releases_each_prefix_even_inside_utf8_and_commit_records() {
     }
     assert_eq!(
         t.inspect().unwrap(),
-        json!({"vt_bytes":9,"commits":1,"activity":0})
+        json!({"vt_bytes":9,"commits":1,"activity":0,"same_history_with_vt":0})
     );
     for codec in [Codec::Zstd(1), Codec::Gzip(1), Codec::Brotli(4)] {
         let sample = codec.run(&t.batches(0)).unwrap();
@@ -97,6 +97,59 @@ fn every_codec_releases_each_prefix_even_inside_utf8_and_commit_records() {
 }
 
 #[test]
+fn a_steady_history_can_publish_a_new_screen_but_an_empty_commit_has_no_vt() {
+    let mut input = Vec::new();
+    write_frame(
+        &mut input,
+        br#"{"ok":{"scrollback":{"version":1,"session_id":"0123456789abcdef0123456789abcdef"}}}"#,
+    )
+    .unwrap();
+    for (seq, text) in [(0, "Plan"), (0, "\rDone"), (0, ""), (1, "\r\n")] {
+        if !text.is_empty() {
+            Output::Bytes(text.as_bytes())
+                .append_frame(&mut input)
+                .unwrap();
+        }
+        Output::Commit(Boundary {
+            sequence: seq,
+            ..Default::default()
+        })
+        .append_frame(&mut input)
+        .unwrap();
+    }
+    let records = Trace::from_bridge(&input[..]).unwrap().inspect().unwrap();
+    assert_eq!(records["commits"], 4);
+    assert_eq!(records["same_history_with_vt"], 1);
+}
+
+#[tokio::test]
+async fn ssh_counts_packet_overhead_and_a_separate_zstd_finish_even_after_expansion() {
+    let mut t = trace_at(&[(0, trace::READ_SIZE), (1, trace::READ_SIZE), (2, 1)]);
+    // The second full batch expands past the SSH packet boundary under Zstd.
+    let mut seed = 0x5243_5632_u32;
+    for byte in &mut t.bytes[trace::READ_SIZE..2 * trace::READ_SIZE] {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        *byte = seed as u8;
+    }
+    let samples = ssh::measure(&t.batches(0)).await.unwrap();
+    let [plain, zlib, zstd] = samples.as_slice() else {
+        panic!("missing SSH comparison")
+    };
+    assert_eq!(plain.application_bytes, t.bytes.len());
+    assert_eq!(zlib.application_bytes, t.bytes.len());
+    assert!(plain.sizes[0] > trace::READ_SIZE && plain.sizes[2] > 1);
+    for sample in [zlib, zstd] {
+        assert!(sample.sizes[0] < plain.sizes[0]);
+        assert!(sample.sizes[1] > trace::READ_SIZE);
+        assert!(sample.sizes[2] > 1);
+    }
+    assert_eq!((plain.trailer, zlib.trailer), (0, 0));
+    assert!(zstd.trailer > 0);
+}
+
+#[test]
 fn legacy_bytes_are_not_sniffed_and_an_unknown_ack_is_not_a_downgrade() {
     let mut input = Vec::new();
     write_frame(&mut input, br#"{"ok":true}"#).unwrap();
@@ -104,7 +157,7 @@ fn legacy_bytes_are_not_sniffed_and_an_unknown_ack_is_not_a_downgrade() {
     let trace = Trace::from_bridge(&input[..]).unwrap();
     assert_eq!(
         trace.inspect().unwrap(),
-        json!({"vt_bytes":36,"commits":0,"activity":0})
+        json!({"vt_bytes":36,"commits":0,"activity":0,"same_history_with_vt":0})
     );
     input.clear();
     write_frame(&mut input, br#"{"ok":{"unknown":true}}"#).unwrap();

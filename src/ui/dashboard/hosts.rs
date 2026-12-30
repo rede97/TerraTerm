@@ -42,8 +42,7 @@ impl std::fmt::Display for Age {
 }
 
 enum Editor {
-    Add(enroll::Form),
-    Compression(Pin, Compression),
+    Enroll(Box<enroll::Form>),
     Install(Box<install::Form>),
     History(Box<history::Form>),
     Status(Box<status::Form>),
@@ -53,12 +52,14 @@ enum Editor {
 impl Editor {
     fn check(&self, settings: &Settings, catalog: &Catalog, hosts: &[Host]) -> io::Result<()> {
         let (pin, target) = match self {
-            Self::Add(_) => return Ok(()),
+            Self::Enroll(form) => match &form.original {
+                Some(pin) => (pin, None),
+                None => return Ok(()),
+            },
             Self::Install(form) => (&form.pin, Some(&form.target)),
             Self::History(form) => (&form.pin, Some(&form.target)),
             Self::Status(form) => (&form.pin, Some(&form.target)),
-            // Local pin preferences and removal do not require a live login.
-            Self::Unpin(pin) | Self::Compression(pin, _) => (pin, None),
+            Self::Unpin(pin) => (pin, None),
         };
         if !hosts.iter().any(|h| h.pin == *pin) {
             return Err(io::Error::other(tr(
@@ -558,7 +559,7 @@ impl Board {
         })
     }
     pub(in crate::ui) fn add(&mut self, ui: &mut Ui<'_>, instance: &str) {
-        self.editor = Some(Editor::Add(enroll::Form::new(instance)));
+        self.editor = Some(Editor::Enroll(Box::new(enroll::Form::new(instance))));
         ui.open_dialog(DIALOG);
     }
     pub(in crate::ui) fn apply(
@@ -592,8 +593,8 @@ impl Board {
             HostCommand::Disconnect => {
                 host.watch = None;
             }
-            HostCommand::Compression => {
-                self.editor = Some(Editor::Compression(pin.clone(), pin.compression));
+            HostCommand::Edit => {
+                self.editor = Some(Editor::Enroll(Box::new(enroll::Form::edit(pin))));
                 ui.open_dialog(DIALOG);
             }
             HostCommand::Unpin => {
@@ -735,45 +736,15 @@ impl Board {
             login.prompt(ui, t, Some(DIALOG));
         } else {
             match &mut self.editor {
-                Some(Editor::Add(form)) => {
-                    if let Some((pins, target)) = form.draw(ui, t, settings, catalog, &self.path) {
+                Some(Editor::Enroll(form)) => {
+                    if let Some((pins, connect)) = form.draw(ui, t, settings, catalog, &self.path) {
                         self.update(pins);
-                        // Pin::save appends to the locked, freshly loaded list.
-                        if let Some(host) = self.hosts.last_mut() {
+                        // Only Add and connect appends a pin and starts a new watch.
+                        if let Some(target) = connect
+                            && let Some(host) = self.hosts.last_mut()
+                        {
                             host.watch = Some(Watch::open(target, login.client(ui)));
                         }
-                    }
-                }
-                Some(Editor::Compression(pin, mode)) => {
-                    let save = ui
-                        .dialog(DIALOG)
-                        .title(tr("Transfer compression"))
-                        .children(|ui| {
-                            ui.column().w_fill().gap(10.).children(|ui| {
-                                ui.text(format_args!("{} · {}", pin.source.alias, pin.service))
-                                    .w_fill()
-                                    .truncate()
-                                    .text_color(t.text);
-                                enroll::compression(ui, t, mode);
-                            });
-                            ui.row().w_fill().gap(6.).pt(12.).children(|ui| {
-                                ui.spacer();
-                                if ui.button(tr("Cancel")).ghost().clicked() {
-                                    ui.close_dialog(DIALOG);
-                                }
-                                ui.button(tr("Save"))
-                                    .primary()
-                                    .disabled(*mode == pin.compression)
-                                    .clicked()
-                            })
-                        });
-                    if save == Some(true) {
-                        match pin.set_compression(&self.path, *mode) {
-                            Ok(pins) => self.update(pins),
-                            Err(e) => self.error = Some(e.to_string()),
-                        }
-                        ui.close_dialog(DIALOG);
-                        ui.request_repaint();
                     }
                 }
                 Some(Editor::Unpin(pin)) => {
@@ -843,10 +814,15 @@ mod tests {
         other.service = "default".into();
         let mut board = Board::default();
         board.update(vec![pin.clone(), other.clone()]);
-        let editor = Editor::Unpin(pin.clone());
+        let editors = [
+            Editor::Unpin(pin.clone()),
+            Editor::Enroll(Box::new(enroll::Form::edit(&pin))),
+        ];
         let settings = Settings::default();
         let catalog = Catalog::default();
-        editor.check(&settings, &catalog, &board.hosts).unwrap();
+        for editor in &editors {
+            editor.check(&settings, &catalog, &board.hosts).unwrap();
+        }
 
         // A reload while the confirmation is open must not select another
         // service of the same host, or the same alias in a different source.
@@ -854,7 +830,9 @@ mod tests {
         replacement.source.imported = false;
         board.update(vec![other, replacement]);
         assert!(board.state(&pin).is_none());
-        assert!(editor.check(&settings, &catalog, &board.hosts).is_err());
+        for editor in &editors {
+            assert!(editor.check(&settings, &catalog, &board.hosts).is_err());
+        }
     }
 
     #[test]

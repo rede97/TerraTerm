@@ -29,6 +29,14 @@ pub enum Codec {
     Zstd(i32),
 }
 
+// Match the ReConsole manager's stream settings, including the EOF checksum.
+pub(super) fn zstd_encoder(level: i32) -> io::Result<Encoder<'static, Vec<u8>>> {
+    let mut encoder = Encoder::new(Vec::new(), level)?;
+    encoder.window_log(20)?;
+    encoder.include_checksum(true)?;
+    Ok(encoder)
+}
+
 impl Codec {
     pub fn run(self, batches: &[Batch<'_>]) -> io::Result<Sample> {
         match self {
@@ -52,7 +60,7 @@ impl Codec {
             ),
             Self::Zstd(level) => measure(
                 batches,
-                || Ok((Encoder::new(Vec::new(), level)?, Decoder::new(Vec::new())?)),
+                || Ok((zstd_encoder(level)?, Decoder::new(Vec::new())?)),
                 Encoder::get_mut,
                 Decoder::get_mut,
                 Encoder::finish,
