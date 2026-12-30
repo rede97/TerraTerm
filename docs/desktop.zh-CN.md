@@ -30,12 +30,12 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach ba692eeb78dcebf914c4cf2da80ce5683d063dd3
+git -C console_test checkout --detach ef4e6845a074354c1adbd0876a81d5180ea72ff6
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-以上命令适用于新目录。已有 `../console_test` 时请保留本地改动，对照当前分支的 [Windows 工作流](../.github/workflows/windows.yml) 核对配套提交。Cargo 编译时就需要相邻的 ReConsole SDK，**不会顺带构建宿主和服务**。按 [ReConsole 的 Windows 构建说明](https://github.com/rede97/ReConsole/blob/ba692eeb78dcebf914c4cf2da80ce5683d063dd3/docs/building.md#windows) 生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
+以上命令适用于新目录。已有 `../console_test` 时请保留本地改动，对照当前分支的 [Windows 工作流](../.github/workflows/windows.yml) 核对配套提交。Cargo 编译时就需要相邻的 ReConsole SDK，**不会顺带构建宿主和服务**。按 [ReConsole 的 Windows 构建说明](https://github.com/rede97/ReConsole/blob/ef4e6845a074354c1adbd0876a81d5180ea72ff6/docs/building.md#windows) 生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -115,7 +115,7 @@ Local 和 Remote 的 ReConsole 会话使用同一条时间线，按启动时间�
 
 「传输压缩」按主机和服务实例独立保存，**下次新建或接入交互终端时生效**。仅修改压缩不会断开 SSH 或刷新会话列表。
 
-- **自动**（新旧配置的默认值）：远端支持 Zstd 且 SSH 未压缩下行数据时使用 Zstd，否则保持原样。
+- **自动**（新旧配置的默认值）：SSH 下行已压缩时直接沿用；否则，远端支持 Zstd 就使用 Zstd，不支持就保持原流。不会为了启用 SSH 压缩重新登录。
 - **关闭**：不请求 Zstd，适合高速局域网。不会关闭 SSH 自身的压缩。
 - **开启**：即使 SSH 已在压缩，也要求使用 Zstd。若远端不支持，请更新远端 ReConsole 桥接程序和管理器，或改选「自动」或「关闭」。
 

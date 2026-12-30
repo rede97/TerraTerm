@@ -30,12 +30,12 @@ Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach ba692eeb78dcebf914c4cf2da80ce5683d063dd3
+git -C console_test checkout --detach ef4e6845a074354c1adbd0876a81d5180ea72ff6
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/ba692eeb78dcebf914c4cf2da80ce5683d063dd3/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/ef4e6845a074354c1adbd0876a81d5180ea72ff6/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -117,7 +117,7 @@ Choose **Configure host → Edit remote host** to change the saved SSH host sele
 
 **Compression** is saved per host and service. It applies the next time you create or attach an interactive terminal. Changing only compression keeps your SSH login and session list connected.
 
-- **Auto** (default, including existing entries) uses Zstd if the remote service supports it and SSH has not already negotiated download compression.
+- **Auto** (default, including existing entries) keeps any SSH compression already negotiated. Otherwise it uses Zstd if the service supports it, or the original stream if it does not. It never signs in again to enable SSH compression.
 - **Off** never requests Zstd. This is useful on a fast LAN. It does not disable SSH compression.
 - **On** requires Zstd even if SSH compression is active. If unavailable, update the remote ReConsole service and bridge, or select Auto or Off.
 
