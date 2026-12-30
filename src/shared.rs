@@ -3,7 +3,33 @@
 use crate::{i18n::tr, pages::Pages, remote};
 use cpui::Waker;
 use reconsole::{OutputDecoder, Runtime};
-use std::{io, sync::mpsc, thread, time::Duration};
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+/// One wake per pending burst, never one per packet. The queue still owns
+/// every byte. Clear before draining: a concurrent send either joins this
+/// turn or posts another wake. A bounded drain also reports `Batch::more`.
+#[derive(Default)]
+pub(crate) struct OutputWake(AtomicBool);
+
+impl OutputWake {
+    pub fn notify(&self, wake: &Waker) {
+        if !self.0.swap(true, Ordering::AcqRel) {
+            wake.wake();
+        }
+    }
+
+    pub fn take(&self) -> bool {
+        self.0.load(Ordering::Acquire) && self.0.swap(false, Ordering::AcqRel)
+    }
+}
 
 // The attach acknowledgement and bytes travel through the same bounded FIFO.
 pub(crate) struct Stream {

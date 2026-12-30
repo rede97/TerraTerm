@@ -179,6 +179,13 @@ impl Screen {
         self.surface_revision = self.revision;
     }
 
+    pub(crate) fn invalidate_input_row(&mut self) {
+        if self.offset == 0 {
+            self.revision = self.revision.wrapping_add(1);
+            self.row_revisions[usize::from(self.cursor.row)] = self.revision;
+        }
+    }
+
     fn feed(&mut self, data: &[u8]) {
         if let Some(folder) = &mut self.file_root
             && folder.feed(data)

@@ -177,24 +177,31 @@ fn short_rows_damage_only_their_ink_and_erase_old_tails_on_every_buffer() {
     }
 }
 
-#[test]
-fn cached_edits_match_fresh_layout_across_multiple_commits_and_scrolls() {
-    let (mut live, surface, mut ctx) = fixture(1.5);
-    let (mut reference, mut expected, mut reference_ctx) = fixture(1.5);
+// Compare a streaming, triple-buffered pane against a fresh emulator and
+// full repaint of the complete byte stream at each checkpoint.
+fn replay(scale: f32, initial: &str) -> impl FnMut(&[&str]) -> f32 {
+    let (mut live, surface, mut ctx) = fixture(scale);
+    let (mut reference, mut expected, mut reference_ctx) = fixture(scale);
     let mut surface = surface.with_buffers(3);
-    reference.full = true; // uncached geometry, entire frame repainted
-    let initial = "\x1b[?25l\x1b[3;1H001 reported: \x1b[44m中文 e\u{301} and some padding          \x1b[m\
-                   \x1b[10;1Hunchanged row; right edge\x1b[53G\x1b[31m最后\x1b[m\
-                   \x1b[19;1H001 \x1b[7mterminal status                           \x1b[m";
-    for c in [&mut live, &mut reference] {
-        c.screen = Screen::preview(c.layout.size, Default::default(), initial);
-    }
-    let mut compare = |edits: &[&str]| {
+    reference.full = true;
+    let mut transcript = initial.to_owned();
+    live.screen = Screen::preview(live.layout.size, Default::default(), initial);
+    move |edits: &[&str]| {
         for text in edits {
             live.screen.feed_frame(text.as_bytes());
-            reference.screen.feed_frame(text.as_bytes());
+            transcript.push_str(text);
         }
         let result = ctx.frame(&mut surface, &mut live);
+        reference.screen = Screen::preview(reference.layout.size, Default::default(), &transcript);
+        assert_eq!(live.screen.range(), reference.screen.range(), "{edits:?}");
+        assert_eq!(live.screen.cursor, reference.screen.cursor, "{edits:?}");
+        for row in 0..live.screen.visible_rows() {
+            assert_eq!(
+                live.screen.line(row),
+                reference.screen.line(row),
+                "{edits:?}, row={row}"
+            );
+        }
         expected.invalidate();
         reference_ctx.frame(&mut expected, &mut reference);
         let diff = surface
@@ -203,9 +210,17 @@ fn cached_edits_match_fresh_layout_across_multiple_commits_and_scrolls() {
             .iter()
             .zip(&expected.snapshot().pixels)
             .position(|(a, b)| a != b);
-        assert_eq!(diff, None, "edits: {edits:?}");
+        assert_eq!(diff, None, "scale={scale}, edits: {edits:?}");
         result.damaged
-    };
+    }
+}
+
+#[test]
+fn cached_edits_match_fresh_layout_across_multiple_commits_and_scrolls() {
+    let initial = "\x1b[?25l\x1b[3;1H001 reported: \x1b[44m中文 e\u{301} and some padding          \x1b[m\
+                   \x1b[10;1Hunchanged row; right edge\x1b[53G\x1b[31m最后\x1b[m\
+                   \x1b[19;1H001 \x1b[7mterminal status                           \x1b[m";
+    let mut compare = replay(1.5, initial);
     compare(&[]);
     compare(&["\x1b[3;1H002\x1b[19;1H002"]);
     let small = compare(&["\x1b[3;1H003\x1b[19;1H003"]);
@@ -223,6 +238,30 @@ fn cached_edits_match_fresh_layout_across_multiple_commits_and_scrolls() {
     compare(&["\x1b[?1049h\x1b[H\x1b[33mALT\x1b[m"]);
     compare(&["\x1b[?1049l\x1b[?5h"]);
     compare(&["\x1b[?5l"]);
+}
+
+#[test]
+fn shell_and_fullscreen_vt_replay_survives_fragmentation_and_screen_switches() {
+    for scale in [1., 1.25, 1.5] {
+        let mut compare = replay(scale, "PS C:\\work> ");
+        compare(&[
+            "\x1b[33mGet-ChildItem\x1b[m\r\n",
+            "目录: 中文\r\nPS C:\\work> ",
+        ]);
+        // An SSH read can stop inside a control sequence or before an accent.
+        compare(&["ssh example\r\n\x1b[?200", "4hremote $ e", "\u{301}\x1b[1D"]);
+        // Vim-style alternate grid with a scrolling region and inverse status line.
+        compare(&[
+            "\x1b[?1049h\x1b[2J\x1b[Hone\r\ntwo\r\nthree",
+            "\x1b[6;1H\x1b[7m NORMAL  main.rs \x1b[m",
+        ]);
+        compare(&["\x1b[1;5r\x1b[5;1H\r\n新行", "\x1b[r\x1b[3;2H\x1b[6 q"]);
+        compare(&["\x1b[?1049l\x1b[?2004l\r\nexit\r\nPS C:\\work> omp\r\n"]);
+        // OMP-style synchronized cards, repeated edits and a shorter result.
+        compare(&["\x1b[?2026h\x1b[?25l╭─ 工具 ─╮\r\n│ 000   │\r\n╰───────╯\x1b[?2026l"]);
+        compare(&["\x1b[1A\r\x1b[2C001", "\r\x1b[2C002"]);
+        compare(&["\r\x1b[J\x1b[32mdone\x1b[m\x1b[?25h"]);
+    }
 }
 
 #[test]

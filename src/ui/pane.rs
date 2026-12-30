@@ -246,6 +246,12 @@ impl Pane {
             screen.invalidate();
         }
 
+        // CPUI 0.4.3 presents the whole Windows buffer on a native key
+        // redraw with no damage. Repaint the input row while awaiting echo,
+        // even for a TUI with a hidden cursor. Never echo locally.
+        if self.focused && self.controls.find.is_none() && input::has_keyboard_input(ui.input()) {
+            screen.invalidate_input_row();
+        }
         // The tag remains valid if a drop changes the tab order before paint.
         let revision = screen.revision;
         let mut dropped = false;

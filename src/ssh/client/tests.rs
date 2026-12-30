@@ -11,10 +11,12 @@ fn connection() -> (Connection, mpsc::Receiver<Command>, Output, Arc<Notify>) {
     let output = Output {
         tx,
         wake: Waker::new(move || signal.notify_one()),
+        pending: Default::default(),
     };
     let connection = Connection {
         commands,
         events,
+        pending: output.pending.clone(),
         _cancel: oneshot::channel().0,
         endpoint: "test.invalid".into(),
         started: std::time::Instant::now(),
@@ -26,6 +28,82 @@ fn connection() -> (Connection, mpsc::Receiver<Command>, Output, Arc<Notify>) {
         ready: true,
     };
     (connection, input, output, wake)
+}
+
+#[tokio::test]
+async fn a_burst_wakes_once_and_output_after_a_drain_wakes_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (mut connection, _commands, mut output, _) = connection();
+    let count = Arc::new(AtomicUsize::new(0));
+    let wakes = count.clone();
+    output.wake = Waker::new(move || {
+        wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    for chunk in [b"one\xe7".as_slice(), b"\x95", b"\x8ctwo"] {
+        output
+            .send(Event::Data(Bytes::from_static(chunk)))
+            .await
+            .unwrap();
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    let mut received = Vec::new();
+    connection
+        .drain(|data| received.extend_from_slice(data))
+        .unwrap();
+    assert_eq!(received, "one界two".as_bytes());
+    output
+        .send(Event::Data(Bytes::from_static(b"last")))
+        .await
+        .unwrap();
+    output.send(Event::Closed(None)).await.unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    let batch = connection
+        .drain(|data| received.extend_from_slice(data))
+        .unwrap();
+    assert!(batch.closed);
+    assert_eq!(received, "one界twolast".as_bytes());
+}
+
+#[tokio::test]
+async fn one_wake_across_a_batch_boundary_preserves_sync_cursor_and_history() {
+    use crate::{
+        shared::Batch,
+        terminal::{Screen, Terminal},
+    };
+    use winc_pty::protocol::Size;
+    let (connection, _input, output, wake) = connection();
+    let size = Size {
+        cols: 16,
+        rows: 3,
+        width: 160,
+        height: 60,
+    };
+    let mut live = Terminal::embedded(connection, size, 32);
+    let mut expected = Screen::with_history(size, false, 32);
+    let text = "\x1b[?2026hfirst\r\nsecond\r\nthird\r\n\x1b[44m界e\u{301}\x1b[m\x1b[?2026l";
+    let split = text.find('界').unwrap() + 1;
+    let mut first = vec![0; Batch::LIMIT - split];
+    first.extend_from_slice(&text.as_bytes()[..split]);
+    output.send(Event::Data(first.into())).await.unwrap();
+    output
+        .send(Event::Data(Bytes::from_static(&text.as_bytes()[split..])))
+        .await
+        .unwrap();
+    wake.notified().await;
+    assert_eq!(live.update().unwrap(), Some(Duration::ZERO));
+    assert_eq!(live.screen.line(0).text, "");
+    assert_eq!(live.update().unwrap(), None);
+    expected.feed_frame(text.as_bytes());
+    assert_eq!(live.screen.cursor, expected.cursor);
+    assert_eq!(live.screen.range(), expected.range());
+    for scroll in [0, i32::MAX, i32::MIN] {
+        live.screen.scroll(scroll);
+        expected.scroll(scroll);
+        assert_eq!(live.screen.first_visible(), expected.first_visible());
+        for row in 0..usize::from(size.rows) {
+            assert_eq!(live.screen.line(row), expected.line(row));
+        }
+    }
 }
 
 #[tokio::test]

@@ -589,20 +589,14 @@ impl Layout {
                 let invert = block
                     .then_some(at)
                     .filter(|r| r.x >= span.x && r.x < span.right());
-                if part.single && invert.is_none() {
-                    // cell_ascii_run also dispatches non-ASCII scalars to
-                    // cell_char. Only ASCII permits slicing at byte offsets.
-                    let (skip, run) = if part.text.len() == part.end - part.start {
-                        let skip = left.saturating_sub(part.start);
-                        (skip, &part.text[skip..part.end.min(right) - part.start])
-                    } else {
-                        (0, part.text)
-                    };
+                // Only ASCII has a guaranteed one-byte, one-cell mapping.
+                if invert.is_none() && part.text.is_ascii() {
+                    let skip = left.saturating_sub(part.start);
                     frame.cell_ascii_run(
                         font,
                         (span.x + skip as f32 * self.width, span.y + self.baseline),
                         self.width,
-                        run,
+                        &part.text[skip..part.end.min(right) - part.start],
                         text,
                         clip,
                     );
@@ -725,10 +719,6 @@ impl Layout {
         invert: Option<(f32, Color)>,
     ) {
         let baseline = span.y + self.baseline;
-        if invert.is_none() && text.is_ascii() {
-            frame.cell_ascii_run(font, (span.x, baseline), self.width, text, ink, clip);
-            return;
-        }
         let mut chars = cells(text).peekable();
         let mut pos = 0;
         let mut col = 0;
@@ -1078,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn batched_box_and_latin_runs_match_the_cluster_path() {
+    fn styled_box_and_latin_runs_match_individual_cells() {
         let fonts = fonts(&[DEFAULT_FONT.into()]);
         let bounds = Rect::new(0., 0., 560., 60.);
         let mut renderer =
@@ -1105,15 +1095,17 @@ mod tests {
             let fg = ink(screen.theme.fg);
             let mut span = layout.grid;
             let clip = layout.view().intersect(bounds);
-            layout.draw_text(
-                frame,
-                layout.font.bold().italic(),
-                span,
-                text,
-                fg,
-                clip,
-                None,
-            );
+            for (col, ch) in text.chars().enumerate() {
+                frame.cell_char(
+                    layout.font.bold().italic(),
+                    (span.x + col as f32 * layout.width, span.y + layout.baseline),
+                    layout.width,
+                    1,
+                    ch,
+                    fg,
+                    clip,
+                );
+            }
             span.x += columns(text) as f32 * layout.width;
             layout.draw_text(frame, layout.font, span, "中e\u{301}█", fg, clip, None);
         });

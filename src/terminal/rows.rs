@@ -14,8 +14,7 @@ pub(crate) struct LineLayout {
     pub blink: bool,
     pub paper: bool,
     // The last run ends at (columns, text.len()). ASCII needs no table.
-    breaks: Vec<(usize, usize, bool)>,
-    last_single: bool,
+    breaks: Vec<(usize, usize)>,
 }
 
 pub(crate) struct Span<'a> {
@@ -23,7 +22,6 @@ pub(crate) struct Span<'a> {
     pub end: usize,
     pub text: &'a str,
     pub style: Style,
-    pub single: bool,
 }
 
 impl LineLayout {
@@ -35,7 +33,6 @@ impl LineLayout {
             self.paper |= run.style.bg != Color::Default || run.style.attrs.has(Attrs::INVERSE);
         }
         self.breaks.clear();
-        self.last_single = true;
         if line.text.is_ascii() {
             self.columns = line.text.len();
             return;
@@ -43,48 +40,36 @@ impl LineLayout {
         // A zero-width tail stays with its base even at a style boundary.
         let mut iter = cells(&line.text).peekable();
         let (mut col, mut byte) = (0, 0);
-        // One scalar per cell, including arrows and box drawing. Leave
-        // clusters, blocks, private-use icons and emoji to the full shaper.
-        let single = |ch: char, width| {
-            width == 1 && (ch < winc_emoji::ZWJ || matches!(ch, '\u{2100}'..='\u{257f}'))
-        };
         for run in line.runs.iter().skip(1) {
-            let mut simple = true;
             while let Some(&(ch, n)) = iter.peek() {
                 if n > 0 && col >= usize::from(run.start) {
                     break;
                 }
-                simple &= single(ch, n);
                 col += n;
                 byte += ch.len_utf8();
                 iter.next();
             }
-            self.breaks.push((col, byte, simple));
+            self.breaks.push((col, byte));
         }
-        for (ch, n) in iter {
-            self.last_single &= single(ch, n);
-            col += n;
-        }
-        self.columns = col;
+        self.columns = col + iter.map(|(_, width)| width).sum::<usize>();
     }
 
     pub fn spans<'a>(&'a self, line: &'a Line) -> impl Iterator<Item = Span<'a>> {
         let (mut start, mut from) = (0, 0);
         (0..line.runs.len().max(1)).map(move |i| {
-            let (end, to, single) = if let Some(&split) = self.breaks.get(i) {
+            let (end, to) = if let Some(&split) = self.breaks.get(i) {
                 split
             } else if let Some(next) = line.runs.get(i + 1) {
                 let offset = usize::from(next.start).min(line.text.len());
-                (offset, offset, true)
+                (offset, offset)
             } else {
-                (self.columns, line.text.len(), self.last_single)
+                (self.columns, line.text.len())
             };
             let span = Span {
                 start,
                 end,
                 text: &line.text[from..to],
                 style: line.runs.get(i).map_or(Style::default(), |r| r.style),
-                single,
             };
             (start, from) = (end, to);
             span

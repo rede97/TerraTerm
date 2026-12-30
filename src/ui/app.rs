@@ -75,7 +75,7 @@ struct Workspace {
     worker: Option<Worker>,
     writer_pool: WriterPool,
     tabs: Vec<Tab>,
-    next_background: usize,
+    turns: schedule::Turns,
     groups: Groups,
     cards: Vec<Rect>,
     chrome: chrome::Chrome,
@@ -190,7 +190,7 @@ impl Workspace {
             discovery: Default::default(),
             worker: None,
             tabs: Vec::new(),
-            next_background: 0,
+            turns: Default::default(),
             groups: Groups::default(),
             cards: Vec::new(),
             chrome: chrome::Chrome::default(),
@@ -698,7 +698,7 @@ impl Workspace {
                 }
             }
         }
-        if let Some(d) = self.update_tabs() {
+        if let Some(d) = self.update_tabs(Some(ui)) {
             ui.request_repaint_after(d);
         }
         if let Some(message) = self.message.take() {
@@ -1110,7 +1110,7 @@ impl App for TerraTerm {
                 w.dashboard.hosts.suspend_status();
                 // No UI repaint runs while minimized. A coalesced wake may be
                 // the last event for output still queued behind this turn.
-                if w.update_tabs() == Some(Duration::ZERO) {
+                if w.update_tabs(None) == Some(Duration::ZERO) {
                     app.waker().wake();
                 }
             }

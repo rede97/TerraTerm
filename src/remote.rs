@@ -15,7 +15,7 @@ pub(crate) use pool::{Client, Pool, Prompt};
 use crate::{
     i18n::tr,
     pages::{Pages, Server},
-    shared::{Batch, Frame, Stream},
+    shared::{Batch, Frame, OutputWake, Stream},
     ssh::Host,
 };
 use bridge::Bridge;
@@ -135,6 +135,7 @@ fn attached(caps: &Capabilities) -> (Event, Option<Server>) {
 
 struct Output {
     tx: mpsc::Sender<Event>,
+    pending: Arc<OutputWake>,
     client: Client,
 }
 
@@ -144,7 +145,7 @@ impl Output {
             .send(event)
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.client.wake.wake();
+        self.pending.notify(&self.client.wake);
         Ok(())
     }
 }
@@ -157,6 +158,7 @@ pub struct Connection {
     pub ready: bool,
     commands: Option<mpsc::Sender<Vec<u8>>>,
     events: mpsc::Receiver<Event>,
+    pending: Arc<OutputWake>,
 }
 
 impl Connection {
@@ -192,9 +194,13 @@ impl Connection {
         let (tx, events) = mpsc::channel(if read_only { 1 } else { 64 });
         let mut destination = target.clone();
         destination.service.make_ascii_lowercase();
-        let client = client.clone();
+        let pending = Arc::new(OutputWake::default());
+        let output = Output {
+            tx,
+            pending: pending.clone(),
+            client: client.clone(),
+        };
         spawn(async move {
-            let output = Output { tx, client };
             let result = run(&destination, launch, cols, rows, input, &output).await;
             let _ = output.send(Event::Closed(result)).await;
         })?;
@@ -206,6 +212,7 @@ impl Connection {
             ready: false,
             commands,
             events,
+            pending,
         })
     }
 
@@ -213,6 +220,7 @@ impl Connection {
         &mut self,
         mut feed: impl FnMut(Frame<'_>) -> io::Result<()>,
     ) -> io::Result<Batch> {
+        self.pending.take();
         let mut batch = Batch::default();
         for _ in 0..64 {
             match self.events.try_recv() {
@@ -507,6 +515,7 @@ mod tests {
             ready: false,
             commands: Some(commands),
             events,
+            pending: Default::default(),
         };
         let terminal = Terminal::participant(
             shared::Connection::Remote(connection),
@@ -589,6 +598,121 @@ mod tests {
             Input::decode(&payload(&mut input)).unwrap(),
             Input::Bytes(b"\x1b[200~ok\n\x1b[201~")
         );
+    }
+
+    #[test]
+    fn ime_focus_and_key_bursts_reach_only_the_focused_session_in_order() {
+        use cpui::{Key, Shortcut};
+        let (mut terminal, tx, mut input) = participant(32);
+        tx.try_send(Event::Ready(None)).unwrap();
+        terminal.update().unwrap();
+        let mut app = Window {
+            pane: Pane::new(terminal, INITIAL_SIZE),
+            settings: Settings::default(),
+            interactive: true,
+        };
+        let mut ctx = Context::new(app.settings.skin.ui());
+        let mut surface = Offscreen::new(640., 340., 1.).unwrap();
+        ctx.frame(&mut surface, &mut app);
+        let _ = input.try_recv(); // initial resize
+        tx.try_send(Event::Data(b"\x1b[?1004hready".to_vec()))
+            .unwrap();
+        app.pane.update().unwrap();
+        ctx.input.preedit = "nihao".into();
+        ctx.input.push_shortcut(Shortcut::new(Key::Left));
+        ctx.frame(&mut surface, &mut app);
+        assert!(input.try_recv().is_err());
+
+        ctx.set_window_focused(false);
+        ctx.input.preedit.clear();
+        ctx.input.text.push_str("ignored");
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"\x1b[O")
+        );
+        ctx.input.push_shortcut(Shortcut::new(Key::F7));
+        ctx.frame(&mut surface, &mut app);
+        assert!(input.try_recv().is_err());
+
+        ctx.set_window_focused(true);
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"\x1b[I")
+        );
+        ctx.input.text.push_str("你好");
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes("你好".as_bytes())
+        );
+        for i in 0..8 {
+            tx.try_send(Event::Data(format!("\rprogress {i}").into_bytes()))
+                .unwrap();
+            app.pane.update().unwrap();
+            for _ in 0..16 {
+                ctx.input.push_shortcut(Shortcut::new(Key::F7));
+            }
+            ctx.frame(&mut surface, &mut app);
+            assert_eq!(
+                Input::decode(&payload(&mut input)).unwrap(),
+                Input::Bytes(&b"\x1b[18~".repeat(16))
+            );
+        }
+        ctx.frame(&mut surface, &mut app);
+        assert!(input.try_recv().is_err());
+    }
+
+    #[test]
+    fn typing_without_echo_redraws_only_the_input_row_and_keeps_pixels_intact() {
+        let (mut terminal, tx, mut input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        terminal.update().unwrap();
+        let mut app = Window {
+            pane: Pane::new(terminal, INITIAL_SIZE),
+            settings: Settings::default(),
+            interactive: true,
+        };
+        let mut ctx = Context::new(app.settings.skin.ui());
+        let mut surface = Offscreen::new(640., 340., 1.5).unwrap().with_buffers(3);
+        ctx.frame(&mut surface, &mut app);
+        let _ = input.try_recv(); // initial grid
+        for cursor in ["\x1b[?25h", "\x1b[?25l"] {
+            let text = format!("{cursor}\x1b[2J\x1b[4;1H\x1b[44m中文 e\u{301}\x1b[m $ ");
+            tx.try_send(Event::Data(text.into_bytes())).unwrap();
+            app.pane.update().unwrap();
+            ctx.frame(&mut surface, &mut app);
+            let before = surface.snapshot().pixels.clone();
+            for key in ['a', '界', 'c', 'd'] {
+                ctx.input.text.push(key);
+                let frame = ctx.frame(&mut surface, &mut app);
+                assert!(
+                    frame.damaged > 0. && frame.damaged < 640. * 40.,
+                    "{}",
+                    frame.damaged
+                );
+                assert_eq!(
+                    Input::decode(&payload(&mut input)).unwrap(),
+                    Input::Bytes(key.to_string().as_bytes())
+                );
+                assert!(input.try_recv().is_err());
+                assert!(
+                    surface.snapshot().pixels == before,
+                    "local echo or stale buffer"
+                );
+            }
+            assert_eq!(ctx.frame(&mut surface, &mut app).damaged, 0.);
+            tx.try_send(Event::Data(b"\r\nacknowledged".to_vec()))
+                .unwrap();
+            app.pane.update().unwrap();
+            ctx.frame(&mut surface, &mut app);
+            let after = surface.snapshot().pixels.clone();
+            assert!(after != before);
+            surface.invalidate();
+            ctx.frame(&mut surface, &mut app);
+            assert!(surface.snapshot().pixels == after);
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use crate::{
     diagnostics::ViewLog,
     pages::Pages,
-    shared::{Batch, Frame, Stream},
+    shared::{Batch, Frame, OutputWake, Stream},
 };
 use cpui::Waker;
 use reconsole::View;
@@ -155,7 +155,7 @@ impl Queue {
 #[derive(Default)]
 struct State {
     stop: AtomicBool,
-    wake_pending: AtomicBool,
+    output: OutputWake,
     queue: Mutex<Queue>,
     failure: OnceLock<(&'static str, io::Error)>,
 }
@@ -267,13 +267,10 @@ impl Hosted {
                     if send.send(Ok((buf, n))).is_err() {
                         return;
                     }
-                    if !signal.wake_pending.swap(true, Ordering::AcqRel) {
-                        waker.wake();
-                    }
+                    signal.output.notify(&waker);
                 }
                 drop(send);
-                signal.wake_pending.store(true, Ordering::Release);
-                waker.wake();
+                signal.output.notify(&waker);
             })?;
         let hosted = Self {
             log: ViewLog::new(stream.target().1),
@@ -321,13 +318,10 @@ impl Hosted {
         &mut self,
         mut receive: impl FnMut(Frame<'_>) -> io::Result<()>,
     ) -> io::Result<Batch> {
-        // Rearm before receiving so a concurrent enqueue either belongs to
-        // this bounded batch or leaves a wake for the next.
         let mut batch = Batch::default();
-        if !self.state.wake_pending.load(Ordering::Acquire) {
+        if !self.state.output.take() {
             return Ok(batch);
         }
-        self.state.wake_pending.swap(false, Ordering::AcqRel);
         for _ in 0..BUFFERS {
             match self.output.try_recv() {
                 Ok(result) => {

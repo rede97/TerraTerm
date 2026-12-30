@@ -182,6 +182,50 @@ mod tests {
     }
 
     #[test]
+    fn paging_through_a_large_history_keeps_visible_ids_and_bounds_storage() {
+        let mut archive = Archive::default();
+        let mark = Boundary {
+            next: 100_000,
+            ..Default::default()
+        };
+        archive.advance(mark);
+        let mut before = mark.next;
+        while before > 0 {
+            let visible = before.saturating_sub(24)..before;
+            let (end, rows) = archive.request(visible.clone()).unwrap();
+            assert_eq!(end, before);
+            let start = end - rows as u64;
+            // Long rows exercise the byte limit before the row limit.
+            let width = if end > 99_000 { 4096 } else { 8 };
+            let lines = (start..end)
+                .map(|id| {
+                    (
+                        id,
+                        Line {
+                            text: format!("{id:width$}"),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            archive.pending = Some((mark.generation, end, mark.sequence));
+            archive.accept(
+                Ok(Page {
+                    boundary: mark,
+                    lines,
+                }),
+                visible.clone(),
+            );
+            assert!(archive.rows.len() <= LIMIT && archive.bytes <= TEXT_LIMIT);
+            for id in visible {
+                assert_eq!(archive.line(id).text.trim(), id.to_string());
+            }
+            before = start;
+        }
+        assert!(archive.request(99_976..100_000).is_some());
+    }
+
+    #[test]
     fn cache_evicts_distant_pages_and_refuses_a_late_generation() {
         let mut a = Archive::default();
         let mark = Boundary {

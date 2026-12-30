@@ -5,7 +5,7 @@ use super::{
     Forward, Host,
     forward::{Forwards, Routes},
 };
-use crate::i18n::tr;
+use crate::{i18n::tr, shared::OutputWake};
 use bytes::Bytes;
 use cpui::Waker;
 use russh::{
@@ -59,6 +59,7 @@ enum Command {
 struct Output {
     tx: mpsc::Sender<Event>,
     wake: Waker,
+    pending: Arc<OutputWake>,
 }
 impl Output {
     async fn send(&self, event: Event) -> Result<()> {
@@ -66,7 +67,7 @@ impl Output {
             .send(event)
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        self.wake.wake();
+        self.pending.notify(&self.wake);
         Ok(())
     }
 }
@@ -74,6 +75,7 @@ impl Output {
 pub struct Connection {
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
+    pending: Arc<OutputWake>,
     _cancel: oneshot::Sender<()>,
     pub endpoint: String,
     pub started: std::time::Instant,
@@ -106,9 +108,14 @@ impl Connection {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let pending = Arc::new(OutputWake::default());
+        let output = Output {
+            tx,
+            wake,
+            pending: pending.clone(),
+        };
         std::thread::Builder::new().name("TerraTerm russh".into()).spawn(move || {
             runtime.block_on(async move {
-                let output = Output {tx,wake};
                 tokio::select! {
                     _ = stopped => crate::diagnostics::event("ssh.cancelled"),
                     result = run(&host,forwards,known,cols,rows,input,&output) => {
@@ -120,6 +127,7 @@ impl Connection {
         Ok(Self {
             commands,
             events,
+            pending,
             _cancel: cancel,
             endpoint,
             started: std::time::Instant::now(),
@@ -133,6 +141,7 @@ impl Connection {
     }
 
     pub fn drain(&mut self, mut feed: impl FnMut(&[u8])) -> io::Result<crate::shared::Batch> {
+        self.pending.take();
         let mut batch = crate::shared::Batch::default();
         for _ in 0..64 {
             match self.events.try_recv() {

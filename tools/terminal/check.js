@@ -2,7 +2,7 @@
 // Opt-in terminal checks. Inspect only the process launched here.
 import { strict as assert } from "node:assert";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -135,16 +135,13 @@ function animation(hwnd) {
   });
 }
 
-function testFonts() {
-  // Redirecting LOCALAPPDATA also hides per-user fonts from font discovery.
-  // Resolve their paths before launching the isolated instance.
-  const dir = join(process.env.LOCALAPPDATA, "Microsoft/Windows/Fonts");
-  const local = ["JetBrainsMonoNerdFontMono-Regular.ttf", "SymbolsNerdFontMono-Regular.ttf"]
-    .map(name => join(dir, name)).filter(existsSync);
-  return [...local, "JetBrainsMono NFM", "JetBrains Mono", "Symbols Nerd Font Mono"];
-}
-
-const fonts = testFonts();
+// The parent harness may already have redirected LOCALAPPDATA. Resolve
+// font files before launching the application with isolated preferences.
+const roots = [process.env.LOCALAPPDATA, join(homedir(), "AppData/Local")].filter(Boolean);
+const fontFiles = ["JetBrainsMonoNerdFontMono-Regular.ttf", "SymbolsNerdFontMono-Regular.ttf"]
+  .map(name => roots.map(root => join(root, "Microsoft/Windows/Fonts", name)).find(existsSync))
+  .filter(Boolean);
+const fonts = [...fontFiles, "JetBrainsMono NFM", "JetBrains Mono", "Symbols Nerd Font Mono"];
 const root = mkdtempSync(join(tmpdir(), "terraterm-check-"));
 const control = join(root, "phase");
 const instance = `check-${process.pid}`;
@@ -191,10 +188,11 @@ async function checkTitles() {
     writeFileSync(control, `title-${i}`);
     await until(`title ${name}`, () => title(hwnd).startsWith(`[42%]  ${name}  · `));
     // The two Deploy labels differ only by their private-use glyph.
-    if (i === 2 && !fonts.some(existsSync)) {
+    if (i === 2 && !fontFiles.length) {
       console.log("SKIP distinct icon pixels: no per-user Nerd Font fixture found");
     } else {
       await until(`tab rendering ${name}`, () => tabInk() !== ink);
+      if (i === 2) console.log("PASS distinct Nerd Font icon pixels");
     }
     ink = tabInk();
     console.log(`PASS tab title: ${name} + progress`);

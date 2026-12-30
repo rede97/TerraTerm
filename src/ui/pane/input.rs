@@ -23,6 +23,10 @@ pub const KEYS: &[Key] = &[
     Key::F12,
 ];
 
+pub(crate) fn has_keyboard_input(input: &Input) -> bool {
+    !input.keys.is_empty() || !input.shortcuts.is_empty() || !input.text.is_empty()
+}
+
 pub fn collect(ui: &mut Ui<'_>, response: &Response, mode: Modes, keyboard: u8, out: &mut Vec<u8>) {
     let Some(ime) = ui.ime_on(response) else {
         return;

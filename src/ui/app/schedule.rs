@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pump the foreground first, then rotate through the other live panes. A
 //! budget boundary is between updates, never inside a VT record or a resize.
-use super::{Workspace, activity, io, tr};
+use super::{Workspace, activity, io, pane, tr};
 use std::time::{Duration, Instant};
 
 const TURN_BUDGET: Duration = Duration::from_millis(4);
+const INPUT_BUDGET: Duration = Duration::from_millis(1);
+
+#[derive(Default)]
+pub(super) struct Turns {
+    next_background: usize,
+    frame: Option<Duration>,
+    delay: Option<Duration>,
+}
 
 // The visitor removes a closed tab immediately and returns false. Keep indices
 // relative to the surviving strip. Always give one background tab a turn even
@@ -49,7 +57,19 @@ fn sweep(
 }
 
 impl Workspace {
-    pub(super) fn update_tabs(&mut self) -> Option<Duration> {
+    pub(super) fn update_tabs(&mut self, ui: Option<&cpui::Ui<'_>>) -> Option<Duration> {
+        // CPUI may lay out a frame several times and clears its timer on
+        // each pass. Spend one output budget, but repeat the wake request.
+        // Hidden windows have no frame clock: service every explicit wake.
+        let frame = ui.map(|ui| ui.elapsed());
+        if frame.is_some() && self.turns.frame == frame {
+            return self.turns.delay;
+        }
+        let budget = if ui.is_some_and(|ui| pane::input::has_keyboard_input(ui.input())) {
+            INPUT_BUDGET
+        } else {
+            TURN_BUDGET
+        };
         let mut delay: Option<Duration> = None;
         let mut notify = false;
         let count = self.tabs.len();
@@ -57,8 +77,8 @@ impl Workspace {
         let (next, remaining) = sweep(
             count,
             self.current(),
-            self.next_background,
-            || started.elapsed() >= TURN_BUDGET,
+            self.turns.next_background,
+            || started.elapsed() >= budget,
             |index| {
                 let t = &mut self.tabs[index];
                 match t.pane.update() {
@@ -94,7 +114,6 @@ impl Workspace {
                 true
             },
         );
-        self.next_background = next;
         let activity = self
             .current()
             .map(|i| self.tabs[i].pane.activity())
@@ -103,10 +122,14 @@ impl Workspace {
         #[cfg(terra_perf)]
         crate::perf::turn(count - remaining, remaining != 0, started.elapsed());
         if remaining != 0 {
-            Some(Duration::ZERO)
-        } else {
-            delay
+            delay = Some(Duration::ZERO);
         }
+        self.turns = Turns {
+            next_background: next,
+            frame,
+            delay,
+        };
+        delay
     }
 }
 
