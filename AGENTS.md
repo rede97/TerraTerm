@@ -26,7 +26,9 @@ TerraTerm 是会话客户端，不是 Shell 宿主。关窗后接回的是原进
 4. **历史与渲染**：分页连接以宿主为历史来源；未分页连接才用本地回滚。不要把历史重新喂给模拟器，避免在任意读取边界发布半帧。保持提交边界、同步输出超时、历史代次、绝对行号和视口锚点一致。搜索和复制不跨未加载的缺口。保留行级失效和损伤裁剪。
 5. **状态与隐私**：`--new` 等显式启动不能覆盖待恢复的标签。新加本地偏好时同时维护 `Settings::merge` 和旧快照合并测试；锁内重读，只有明确编辑的字段覆盖磁盘值。终端标题、目录和活动仅作提示；不把远端路径当本机文件打开。日志只记事件、错误类型与汇总指标，不记终端内容、路径、主机、按键或凭据。
 
-Remote 传输压缩按主机和服务配置，每条 SSH 通道重新协商。桌面端入口 `src/remote/bridge.rs`、`src/remote/download.rs`；Android 入口 `ReConsole.kt`、`TerminalWire.kt`。`hello` 宣告支持不是选择压缩，`Auto` 以目的端 SSH 实际协商的下行算法为准。两个独立能力不能相互推断：
+**Remote 的压缩策略由 TerraTerm 客户端决定。** Desktop 和 Android 的标准实现只请求 ReConsole 的应用层 Zstd，不主动开启 SSH zlib，也不为压缩重新登录。`Auto` 以目的端 SSH 实际协商的下行算法为准，避免重复压缩。ReConsole 不感知 SSH 压缩，第三方客户端可以只用 SSH zlib，也可以不压缩。
+
+按主机和服务保存偏好，每条 SSH 通道重新协商。桌面端入口 `src/remote/bridge.rs`、`src/remote/download.rs`；Android 入口 `ReConsole.kt`、`TerminalWire.kt`。`hello` 宣告支持不是选择压缩，两个独立能力不能相互推断：
 
 - `zstd`：仅 `attach_for` 主动选择并收到明文确认后，持续解压终端下行到 EOF，原 VT / 视图记录解析器不变。
 - `zstd_frames`：仅大数据操作显式带 `accept_zstd:true` 时允许带标记的独立压缩帧。长度、解压上限、校验和、帧结束都要验证，不能预读下一帧。订阅 ACK、心跳、主机状态和控制请求不使用压缩帧。缺少此能力不阻止连接。改动同步更新相邻 SDK、双端测试和协议说明。

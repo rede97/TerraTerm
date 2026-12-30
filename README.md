@@ -49,4 +49,6 @@ flowchart LR
 
 **Compatibility:** Android 0.1.0 and desktop Remote require the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. Upgrading from the Android beta? Update both the remote bridge and the running manager. Plain SSH on Windows needs only an SSH server.
 
+**Remote compression:** TerraTerm Desktop and Android use ReConsole’s optional application-level Zstd compression. You do not need to enable SSH zlib. The default **Auto** setting avoids double compression when SSH already compresses downloads.
+
 [Windows guide](docs/desktop.md) · [Android guide (中文)](docs/ANDROID_CN.md) · [Shortcuts](docs/desktop.md#keyboard-shortcuts) · [Build](docs/desktop.md#build-and-package) · [GPL-3.0-or-later](LICENSE) · [Notices](NOTICE)

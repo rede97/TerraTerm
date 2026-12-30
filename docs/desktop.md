@@ -115,7 +115,9 @@ The **remote computer** needs an SSH server. On Windows, Setup adds the installa
 
 Choose **Configure host → Edit remote host** to change the saved SSH host selection, service name or compression in the same form you used to add it. **Save** does not sign in. If you change the host or service, choose **Connect** to view the new destination. Open terminals stay on their original service. Change SSH addresses and credentials in **SSH settings**.
 
-**Compression** is saved per host and service. **New connections use the new setting.** Existing terminals and subscriptions stay connected. To apply a change to the current session list immediately, disconnect and reconnect that host.
+**Compression** controls whether TerraTerm requests Zstd from ReConsole. This is the standard Remote compression method on Desktop and Android. It does not turn on SSH zlib or require changes to the SSH server.
+
+The setting is saved per host and service. **New connections use the new setting.** Existing terminals and subscriptions stay connected. To apply a change to the current session list immediately, disconnect and reconnect that host.
 
 - **Auto** (default, including existing entries) keeps any SSH compression already negotiated. Otherwise it uses Zstd if the service supports it, or the original stream if it does not. It never signs in again to enable SSH compression.
 - **Off** never requests Zstd. This is useful on a fast LAN. It does not disable SSH compression.

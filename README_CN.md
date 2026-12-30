@@ -49,4 +49,6 @@ flowchart LR
 
 **兼容性：** Android 0.1.0 和桌面端 Remote 都通过 SSH 进行 [ReConsole v2 握手](docs/desktop.zh-CN.md#远程-reconsole)，无需额外开放端口。从 Android Beta 升级时，请同时更新远程桥接程序和正在运行的管理器。Windows 桌面端的普通 SSH 连接只需 SSH 服务。
 
+**Remote 压缩：** TerraTerm 桌面端和 Android 端的标准方案是使用 ReConsole 提供的应用层 Zstd，无需开启 SSH zlib。默认的「自动」模式会在 SSH 已压缩下行数据时避免重复压缩。
+
 [Windows 指南](docs/desktop.zh-CN.md) · [Android 指南](docs/ANDROID_CN.md) · [快捷键](docs/desktop.zh-CN.md#快捷键) · [从源码构建](docs/desktop.zh-CN.md#构建与打包) · [GPL-3.0-or-later](LICENSE) · [第三方声明](NOTICE)

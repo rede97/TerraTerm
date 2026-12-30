@@ -51,6 +51,8 @@ adb shell am broadcast --user current -p io.github.rede97.terraterm.debug -a io.
 
 ### 下行压缩
 
+Android 与桌面端使用相同的标准方案：由 TerraTerm 决定是否向 ReConsole 请求应用层 Zstd。此设置不控制 SSH zlib，也不要求 SSH 服务端启用压缩。
+
 添加主机时，或在「主机详情 → 连接配置」中，找到「下行压缩（Zstd）」并保存。每个主机和服务实例可单独设置，**对新通道生效**。不必断开 SSH，已接入的终端和正在进行的会话订阅保持原样，下一次读取历史页会使用新设置。
 
 - **自动**（新旧配置的默认值）：远端支持 Zstd 且 SSH 未压缩下行数据时使用 Zstd，否则按原样接收。旧服务不会仅因缺少 Zstd 而显示「协议受限」。
