@@ -2,12 +2,12 @@
     <string name="host_help">Tap a host to see its details, edit the connection or manage security and trust.</string>
     <string name="host_connection">Connection</string>
     <string name="host_advanced">Advanced · ReConsole</string>
-    <string name="download_compression">Terminal download compression (Zstd)</string>
+    <string name="download_compression">Download compression (Zstd)</string>
     <string name="compression_auto">Auto</string>
     <string name="compression_off">Off</string>
     <string name="compression_on">On</string>
-    <string name="download_compression_hint">Applies the next time you attach a terminal. Auto uses Zstd when supported and SSH compression is off. On requires Zstd.</string>
-    <string name="no_zstd_support">This service does not support Zstd. Upgrade ReConsole on the host or set Terminal download compression to Auto or Off in Configuration.</string>
+    <string name="download_compression_hint">Applies to new channels. Auto uses Zstd when supported and SSH compression is off. On requires Zstd for interactive terminals only. Large session updates and history pages can still arrive uncompressed.</string>
+    <string name="no_zstd_support">This service does not support terminal Zstd compression. Upgrade ReConsole on the host or set Download compression to Auto or Off in Configuration.</string>
     <string name="automatic_path">Automatic path</string>
     <string name="host_security">Security and trust</string>
     <string name="remote_program">ReConsole path (optional)</string>

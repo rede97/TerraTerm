@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.reconsole
 
+import com.github.luben.zstd.ZstdCompressCtx
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.ByteArrayInputStream
@@ -27,7 +28,7 @@ internal fun ByteBuffer.readObject(): JsonObject {
 
 internal fun ByteBuffer.expectHello(name: String, app: String = "terraterm", platform: String = "android") {
     val expected = """{"op":"hello","client":{"name":"$name","app":"$app","platform":"$platform"},
-        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key","status","zstd"]}"""
+        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key","status","zstd","zstd_frames"]}"""
     assertEquals(JsonParser.parseString(expected), readObject())
 }
 
@@ -218,6 +219,7 @@ class ReConsoleTest {
         val linux = peer("linux", common)
         assertFalse(linux.limited)
         assertTrue(linux.missing(Feature.Zstd))
+        assertFalse(linux.missing(Feature.ZstdFrames))
         assertFalse(linux.missing(Feature.Observe))
         assertTrue(peer("linux", """["recent","install_key","status"]""").limited)
         assertTrue(peer("linux", """["scrollback","recent","status"]""").limited)
@@ -348,6 +350,109 @@ class ReConsoleTest {
             fails(Failure.Protocol) { service.recent(Channel("""{"ok":[$bad]}""")) }
         }
         fails(Failure.Protocol) { service.recent(Channel(tail = length(8 * 1024 * 1024 + 8))) }
+    }
+
+    private val framesHello = serverHello(features = """["scrollback","status","zstd_frames"]""")
+    private fun zstd(bytes: ByteArray, checksum: Boolean = true) = ZstdCompressCtx().use {
+        it.setLevel(1).setChecksum(checksum).compress(bytes)
+    }
+
+    private fun flagged(size: Int, encoded: ByteArray) =
+        length(Int.MIN_VALUE or (encoded.size + 4)) + length(size) + encoded
+
+    private fun compressed(json: String): ByteArray {
+        val bytes = json.encodeToByteArray()
+        return flagged(bytes.size, zstd(bytes))
+    }
+
+    @Test fun frameOptInUsesThisChannelsHelloAndPolicyAndAllowsPlainReplies() {
+        val plain = """{"ok":[]}"""
+        val wire = compressed(plain.padEnd(1024))
+        val terminalOnly = serverHello(features = """["zstd"]""")
+        for (hello in listOf(terminalOnly, framesHello)) {
+            for (mode in Compression.entries) for (ssh in listOf(false, true)) {
+                val enabled = hello == framesHello && (mode == Compression.On || mode == Compression.Auto && !ssh)
+                val channel = Channel(plain, hello = hello)
+                assertTrue(service.labels(channel, mode, ssh).isEmpty())
+                val request = channel.request("list")
+                if (enabled) assertEquals(true, request["accept_zstd"].asBoolean)
+                else assertFalse(request.has("accept_zstd"))
+
+                val flagged = Channel(tail = wire, hello = hello)
+                if (enabled) assertTrue(service.labels(flagged, mode, ssh).isEmpty())
+                else fails(Failure.Protocol) { service.labels(flagged, mode, ssh) }
+                assertEquals(request, flagged.request("list"))
+            }
+        }
+    }
+
+    @Test fun watchMixesIndependentCompressedEventsPlainChangesAndHeartbeats() {
+        val initial = """{"event":"initial","sessions":[{"name":"one","status":"exited"}],"removed":[]}"""
+        val remove = """{"event":"change","sessions":[],"removed":["one"]}""".encodeToByteArray()
+        val channel = Channel(ack, hello = framesHello, tail =
+            compressed(initial.padEnd(16384)) + length(0) + length(remove.size) + remove + compressed(initial.padEnd(1024)))
+        val names = mutableListOf<List<String>>()
+        var pulses = 0
+        assertThrows(EOFException::class.java) {
+            service.watch(channel, { rows, _, _ -> names.add(rows.map { it.name }) }, { pulses++ },
+                compression = Compression.On, sshCompressed = true)
+        }
+        assertTrue(channel.request("watch")["accept_zstd"].asBoolean)
+        assertEquals(listOf(listOf("one"), emptyList(), listOf("one")), names)
+        assertEquals(4, pulses)
+    }
+
+    @Test fun historyDecompressesBeforeValidatingTheRowsAndUsesThePageLimit() {
+        val session = "a".repeat(32)
+        val query = HistoryQuery(session, 3uL, 9uL)
+        val target = SessionRef("job", 7)
+        val text = "界x".repeat(5000)
+        val page = """{"ok":{"session_id":"$session","sequence":7,"generation":3,
+            "oldest_line_id":5,"next_line_id":12,"lines":[{"line_id":8,"text":"$text","wrapped":false}]}}"""
+        val channel = Channel(tail = compressed(page), hello = framesHello)
+        assertEquals(text, service.historyPage(channel, target, query, Compression.On).single().text)
+        assertTrue(channel.request("history.page")["accept_zstd"].asBoolean)
+        val legacy = Channel(page)
+        assertEquals(text, service.historyPage(legacy, target, query, Compression.On).single().text)
+        assertFalse(legacy.request("history.page").has("accept_zstd"))
+        val invalid = compressed(page.replace(session, "f".repeat(32)))
+        val oversized = length(Int.MIN_VALUE or 5) + length(4 * 1024 * 1024 + 8)
+        for (wire in listOf(invalid, oversized)) {
+            fails(Failure.Protocol) { service.historyPage(Channel(tail = wire, hello = framesHello), target, query) }
+        }
+    }
+
+    @Test fun helloStreamAcknowledgmentsAndHostStatusNeverAcceptFlaggedFrames() {
+        val hello = Channel(tail = compressed(framesHello.padEnd(1024)), hello = null)
+        fails(Failure.InvalidHello) { service.labels(hello) }
+        hello.helloOnly()
+        val watch = Channel(tail = compressed(ack.padEnd(1024)), hello = framesHello)
+        fails(Failure.Protocol) { watchWithoutUpdates(watch) }
+        val status = Channel(ack, tail = compressed(sample.padEnd(1024)), hello = framesHello)
+        fails(Failure.Protocol) { service.watchStatus(status) { error("Unexpected status") } }
+        assertFalse(status.request("status.watch").has("accept_zstd"))
+    }
+
+    @Test fun badFrameSizesHeadersChecksumsAndTrailersDoNotPublishOrRetry() {
+        val bytes = baseline.padEnd(2048).encodeToByteArray()
+        val good = zstd(bytes)
+        val badCheck = good.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+        val oversizedWindow = byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte(), 4, 81)
+        val truncated = flagged(bytes.size, good).dropLast(1).toByteArray()
+        for (wire in listOf(
+            length(Int.MIN_VALUE), length(Int.MIN_VALUE or 4), length(Int.MIN_VALUE or (16 * 1024 * 1024)),
+            length(Int.MIN_VALUE or 5), length(Int.MIN_VALUE or 1024) + length(1024),
+            length(Int.MIN_VALUE or 5) + length(16 * 1024 * 1024 + 1),
+            compressed(baseline.padEnd(1023)), flagged(bytes.size - 1, good), flagged(bytes.size + 1, good),
+            flagged(bytes.size, good.copyOf(3)), flagged(bytes.size, oversizedWindow), flagged(bytes.size, badCheck),
+            flagged(bytes.size, zstd(bytes, checksum = false)), flagged(bytes.size, good + good),
+            flagged(bytes.size, good + 0.toByte()), truncated,
+            length(Int.MIN_VALUE or (good.size + 5)) + length(bytes.size) + good,
+        )) {
+            val channel = Channel(ack, tail = wire, hello = framesHello)
+            fails(Failure.Protocol) { watchWithoutUpdates(channel) }
+            channel.request("watch")
+        }
     }
 
     @Test fun watchPublishesOnlySnapshotsAndReplacesWholeRows() {

@@ -6,7 +6,7 @@
 
 1. 从 [Android 0.1.0 正式版](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0) 下载 `terraterm-android.apk` 和 `terraterm-android.apk.sha256`。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
 2. 正式版与 Beta 使用相同包名 `io.github.rede97.terraterm` 和签名。从 Beta 升级时请直接覆盖安装，**不要先卸载**，以保留主机配置和本机密钥。Debug 版可与正式版并存，数据和密钥互不共享。
-3. 远程电脑必须支持 **ReConsole 协议 v2 握手**。独立发布的 ReConsole v0.2.0 尚不支持，软件版本号不等于协议版本号。Windows x64 可使用 [TerraTerm 桌面版 0.2.0](https://github.com/rede97/TerraTerm/releases/tag/v0.2.0) 随附的 ReConsole；Linux 请参见[配套版本的构建说明](https://github.com/rede97/ReConsole/blob/ef4e6845a074354c1adbd0876a81d5180ea72ff6/docs/building.md)。
+3. 远程电脑必须支持 **ReConsole 协议 v2 握手**。独立发布的 ReConsole v0.2.0 尚不支持，软件版本号不等于协议版本号。Windows x64 可使用 [TerraTerm 桌面版 0.2.0](https://github.com/rede97/TerraTerm/releases/tag/v0.2.0) 随附的 ReConsole；Linux 请参见[配套版本的构建说明](https://github.com/rede97/ReConsole/blob/da8bb405a25112ba05851fa513b7b3e5c2605513/docs/building.md)。
 4. 从旧协议升级时，请同时更新远端桥接程序和管理器，重启管理器后再连接。重启会断开客户端连接，但不会结束已托管的终端进程。
 
 ## 打开 Android 工程
@@ -30,7 +30,7 @@ adb shell am broadcast --user current -p io.github.rede97.terraterm.debug -a io.
 
 客户端负责协议握手、会话订阅与启动、终端读写和历史分页。调用方负责验证 SSH 主机、登录、管理密钥，并为每次操作提供一条独立的无 PTY `Bridge`。除 `catalog` 自行打开并关闭通道外，调用方负责关闭通道。阻塞读写不要放在主线程。
 
-向 `launch` 或 `replay` 和随后的 `attach` 传入相同的 `compression`（默认 `Compression.Auto`），以便在强制压缩但服务不支持时阻止启动。`attach` 的 `sshCompressed` 表示 SSH 是否已对下行数据启用压缩。用 `use` 关闭返回的 `TerminalReader`，以释放解码资源；取消阻塞读取时仍需关闭 `Bridge`。
+向 `launch` 或 `replay` 和随后的 `attach` 传入相同的 `compression`（默认 `Compression.Auto`），以便在强制压缩但服务不支持时阻止启动。`attach`、`labels`、`watch`、`historyPage` 的 `sshCompressed` 表示 SSH 是否已对下行数据启用压缩。后三者按各自通道的 `zstd_frames` 能力和 `compression` 请求压缩，即使选用 `Compression.On` 也能接收普通帧。用 `use` 关闭 `attach` 返回的 `TerminalReader`，以释放解码资源；取消阻塞读取时仍需关闭 `Bridge`。
 
 「设置 → 关于」显示应用和客户端库的独立版本；「本机身份」显示本机支持的协议。库版本 `CLIENT_VERSION` 由模块版本生成，`ProtocolVersion.CURRENT` 和 `Feature.entries` 决定握手提议，实际能力以每条通道的协商结果为准。
 
@@ -49,15 +49,15 @@ adb shell am broadcast --user current -p io.github.rede97.terraterm.debug -a io.
 5. 禁用密码的主机：点「设置」顶部的本机身份卡，复制 OpenSSH 公钥，请管理员将这一整行加入目标账户的 `~/.ssh/authorized_keys`。
 6. 如果已能登录，进入「主机详情 → 安全与信任 → 安装本机公钥」。确认账户并选择「安装并使用」后，安装成功才会将该主机的默认登录方式改为本机密钥。**这会授权手机登录整个 SSH 账户，不限于 ReConsole。** 移除主机不会删除本机共用密钥，也不会撤销远端授权。撤销权限请在远端移除相应公钥。
 
-### 终端下行压缩
+### 下行压缩
 
-添加主机时，或在「主机详情 → 连接配置」中，找到「终端下行压缩（Zstd）」并保存。每个主机和服务实例可单独设置，**下次新建或接入终端时生效**。不必断开 SSH，已接入的终端保持原样。
+添加主机时，或在「主机详情 → 连接配置」中，找到「下行压缩（Zstd）」并保存。每个主机和服务实例可单独设置，**对新通道生效**。不必断开 SSH，已接入的终端和正在进行的会话订阅保持原样，下一次读取历史页会使用新设置。
 
 - **自动**（新旧配置的默认值）：远端支持 Zstd 且 SSH 未压缩下行数据时使用 Zstd，否则按原样接收。旧服务不会仅因缺少 Zstd 而显示「协议受限」。
 - **关闭**：不请求 Zstd。
-- **开启**：必须使用 Zstd。若远端不支持，请升级主机上的 ReConsole，或改为「自动」或「关闭」。新建和从历史启动前也会检查支持情况。
+- **开启**：即使 SSH 已压缩，也请求 Zstd。交互终端必须支持 Zstd，新建和从历史启动前也会检查。若不支持，请升级主机上的 ReConsole，或改为「自动」或「关闭」。
 
-压缩只影响交互终端发往手机的输出，不改变键盘输入、粘贴、历史翻页或主机监控。若协商应答异常或压缩数据损坏，本次接入会中止，不会自动重试或切换到未压缩输出。
+会话列表、会话变更和终端历史页可单独压缩。仅当远端支持、数据达到 1 KiB 且压缩后更小时才使用；不支持这项优化不会显示「协议受限」。键盘输入、粘贴和主机监控不变。若协商应答异常或压缩数据损坏，本次操作会中止，不会自动重试或切换到未压缩传输。
 
 ## 查看版本与排查兼容性
 

@@ -457,6 +457,7 @@ async fn control_seat(
     mut input: mpsc::Receiver<Vec<u8>>,
     output: &Output,
 ) -> io::Result<()> {
+    let compressed = bridge.terminal_zstd();
     tokio::select! {
         result = async {
             while let Some(frame) = input.recv().await {
@@ -471,7 +472,7 @@ async fn control_seat(
             bridge.io.input.data_bytes(bytes::Bytes::from_static(&[0; 4])).await.map_err(|_|bridge::disconnected())
         } => result,
         result = async {
-            let mut download = download::Download::new(&mut bridge.io.output, bridge.zstd).await?;
+            let mut download = download::Download::new(&mut bridge.io.output, compressed).await?;
             while let Some(data) = download.next().await? {
                 // Keep draining the peer until the writer releases the seat.
                 if !output.tx.is_closed() {

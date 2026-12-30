@@ -30,12 +30,12 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach ef4e6845a074354c1adbd0876a81d5180ea72ff6
+git -C console_test checkout --detach da8bb405a25112ba05851fa513b7b3e5c2605513
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-以上命令适用于新目录。已有 `../console_test` 时请保留本地改动，对照当前分支的 [Windows 工作流](../.github/workflows/windows.yml) 核对配套提交。Cargo 编译时就需要相邻的 ReConsole SDK，**不会顺带构建宿主和服务**。按 [ReConsole 的 Windows 构建说明](https://github.com/rede97/ReConsole/blob/ef4e6845a074354c1adbd0876a81d5180ea72ff6/docs/building.md#windows) 生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
+以上命令适用于新目录。已有 `../console_test` 时请保留本地改动，对照当前分支的 [Windows 工作流](../.github/workflows/windows.yml) 核对配套提交。Cargo 编译时就需要相邻的 ReConsole SDK，**不会顺带构建宿主和服务**。按 [ReConsole 的 Windows 构建说明](https://github.com/rede97/ReConsole/blob/da8bb405a25112ba05851fa513b7b3e5c2605513/docs/building.md#windows) 生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -113,13 +113,15 @@ Local 和 Remote 的 ReConsole 会话使用同一条时间线，按启动时间�
 
 选择「配置主机 → 编辑远程主机」可修改已保存的 SSH 主机选择、服务名和传输压缩，与添加时使用同一张表单。编辑后点击「保存」不会主动登录。切换主机或服务后，点击「连接」查看新目标，原有终端仍留在原处。要修改 SSH 登录地址或凭据，请使用「SSH 设置」。
 
-「传输压缩」按主机和服务实例独立保存，**下次新建或接入交互终端时生效**。仅修改压缩不会断开 SSH 或刷新会话列表。
+「传输压缩」按主机和服务实例独立保存。**新连接使用新设置**，已接入的终端和订阅不会重连。要让常驻会话列表立即使用新设置，请断开并重新连接该主机。
 
 - **自动**（新旧配置的默认值）：SSH 下行已压缩时直接沿用；否则，远端支持 Zstd 就使用 Zstd，不支持就保持原流。不会为了启用 SSH 压缩重新登录。
 - **关闭**：不请求 Zstd，适合高速局域网。不会关闭 SSH 自身的压缩。
-- **开启**：即使 SSH 已在压缩，也要求使用 Zstd。若远端不支持，请更新远端 ReConsole 桥接程序和管理器，或改选「自动」或「关闭」。
+- **开启**：即使 SSH 已在压缩，也要求交互终端使用 Zstd。若远端不支持，请更新远端 ReConsole 桥接程序和管理器，或改选「自动」或「关闭」。
 
-只压缩交互终端下行输出，不改变输入、粘贴、历史翻页、只读旁观和主机监控。数据损坏时中止本次接入，不切换格式或重放命令。系统 OpenSSH 标签仍使用自己的 `Compression` 设置（`ssh -C`），Remote 不调用 `ssh.exe`。
+交互终端按流压缩，收到输出就发送。「自动」和「开启」还可以压缩历史页、会话列表及其更新、只读旁观快照。远端须单独支持大响应压缩；不支持时仍可使用这些功能。每条响应独立判断：正文至少 1 KiB 且压缩后更小才使用 Zstd。输入、粘贴、控制命令、心跳和主机状态不做应用层压缩。
+
+数据损坏时中止对应请求或通道，不切换格式或重放命令。系统 OpenSSH 标签仍使用自己的 `Compression` 设置（`ssh -C`），Remote 不调用 `ssh.exe`。
 
 桌面端和 Android 的主机列表按主机名、SSH 地址、状态和实例名分三行显示。「协议受限」表示已连接，但部分功能不可用。桌面端将鼠标悬停在主机行上，Android 打开「主机详情」，即可查看软件版本、协商协议和受限原因。
 

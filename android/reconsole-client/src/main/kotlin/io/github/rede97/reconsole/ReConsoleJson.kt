@@ -20,7 +20,8 @@ internal object ReConsoleJson {
     private const val MAX_CATALOG_ARGS = 128 * 1024
     private const val MAX_ARGS = 4096
     private const val MAX_STRING_BYTES = 256 * 1024
-    const val MAX_HISTORY_PAGE = 4 * 1024 * 1024
+    private const val MAX_HISTORY_PAGE = 4 * 1024 * 1024
+    const val MAX_HISTORY_REPLY = MAX_HISTORY_PAGE + 7 // {"ok":...}
 
     private fun invalid(): Nothing = throw RemoteError(Failure.Protocol)
 

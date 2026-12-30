@@ -223,6 +223,7 @@ internal class Connection(
             stage = Stage.Checking
             pulse.set(SystemClock.elapsedRealtime())
             labelJob = scope.launch { followLabels(transport) }
+            val compression = host.compression
             withContext(Dispatchers.IO) {
                 transport.openBridge().use { bridge ->
                     service.watch(bridge, onRows = { rows, platform, negotiated ->
@@ -238,7 +239,8 @@ internal class Connection(
                             }
                             stage = Stage.Online
                         }
-                    }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) }, platformHint = transport.platformHint)
+                    }, onPulse = { pulse.set(SystemClock.elapsedRealtime()) }, platformHint = transport.platformHint,
+                        compression = compression, sshCompressed = transport.downloadCompressed)
                 }
             }
         }
@@ -251,12 +253,13 @@ internal class Connection(
             labels = labels.filterKeys { it in targets }
             labelFailure = null
             if (labels.size == targets.size) return@collect
+            val compression = host.compression
             val fetched = try {
                 withContext(Dispatchers.IO) {
                     link.openBridge().use { bridge ->
                         val timeout = launch { delay(20_000); bridge.close() }
                         try {
-                            service.labels(bridge)
+                            service.labels(bridge, compression, sshCompressed = link.downloadCompressed)
                         } finally {
                             timeout.cancel()
                         }

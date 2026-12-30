@@ -41,10 +41,13 @@ class HostTest {
 
     @Test fun optionalCompressionDoesNotMakeOlderHostsLookLimited() {
         val supported = Negotiated("test", "windows", ProtocolVersion.CURRENT, Feature.entries.toSet())
-        val older = supported.copy(features = supported.features - Feature.Zstd)
+        val terminalOnly = supported.copy(features = supported.features - Feature.ZstdFrames)
+        val older = terminalOnly.copy(features = terminalOnly.features - Feature.Zstd)
         for (mode in Compression.entries) {
             val host = lab.copy(compression = mode)
             assertFalse(supported.limitedFor(host))
+            assertFalse(terminalOnly.limitedFor(host))
+            assertFalse(terminalOnly.missingFor(host, Feature.ZstdFrames))
             assertEquals(mode == Compression.On, older.limitedFor(host))
             assertEquals(mode == Compression.On, older.missingFor(host, Feature.Zstd))
             assertTrue(older.copy(features = older.features - Feature.Recent).limitedFor(host))

@@ -260,7 +260,7 @@ impl server::Handler for Server {
                         b"reconsole bridge identity" => {
                             assert_eq!(
                                 receive(&mut reader, reconsole_protocol::MAX_REQUEST).await,
-                                json!({"op":"list"})
+                                json!({"op":"list","accept_zstd":true})
                             );
                             json!({"ok":greeting["client"]})
                         }
@@ -514,6 +514,7 @@ async fn each_channel_negotiates_with_the_current_client_identity() {
         let (client, mut prompts) = pool.client(Waker::new(|| {}));
         let target = &mut fixture.target;
         target.service = "identity".into();
+        target.compression = crate::remote::Compression::Auto;
         let identify =
             || crate::remote::Bridge::call(&client, target, serde_json::json!({"op":"list"}));
         let first = answering(
@@ -564,9 +565,9 @@ async fn auto_respects_negotiated_ssh_compression_and_each_new_channel_policy() 
                 .await
                 .unwrap();
                 assert_eq!(bridge.io.ssh_compressed, ssh);
-                assert_eq!(bridge.zstd, expected);
+                assert_eq!(bridge.terminal_zstd(), expected);
                 assert!(!caps.activity() && caps.session_id().is_none());
-                let mut stream = Download::new(&mut bridge.io.output, bridge.zstd)
+                let mut stream = Download::new(&mut bridge.io.output, expected)
                     .await
                     .unwrap();
                 let mut text = Vec::new();

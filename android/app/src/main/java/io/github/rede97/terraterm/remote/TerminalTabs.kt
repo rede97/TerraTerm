@@ -63,7 +63,7 @@ internal class TerminalTabs(private val scope: CoroutineScope, private val setti
             find(client.host.id, target)?.let { select(it); return }
             tabs.removeAll { it.hostId == client.host.id && it.target == target && !it.live }
         }
-        val tab = ShellTab(scope, client.host, label, client.service, transport, settings.fallbackRows, target, launch)
+        val tab = ShellTab(scope, client.host, label, client.service, transport, settings, target, launch)
         tabs.add(tab)
         current = tab
     }
@@ -92,7 +92,7 @@ internal class ShellTab(
     private val initial: SessionLabel,
     private val service: ReConsole,
     private val transport: SshLink,
-    fallbackRows: Int,
+    private val settings: LocalSettings,
     target: SessionRef?,
     private var launchShell: ((Bridge, Compression) -> SessionRef)?,
 ) : TerminalOutput() {
@@ -148,7 +148,7 @@ internal class ShellTab(
 
     private var pageJob: Job? = null
     private var pageChannel: Bridge? = null
-    val scrollback = Scrollback(fallbackRows, ::loadPage)
+    val scrollback = Scrollback(settings.fallbackRows, ::loadPage)
     private var cellWidth = 8
     private var cellHeight = 16
     // Termux's capacity includes the screen. Reserve the largest supported grid, not a second
@@ -161,6 +161,8 @@ internal class ShellTab(
 
     private fun loadPage(query: HistoryQuery) {
         val id = checkNotNull(target)
+        // Each page opens a new channel; the attached terminal keeps its original policy.
+        val compression = settings.hosts.first { it.id == hostId }.compression
         pageJob = scope.launch {
             val page = try {
                 withContext(Dispatchers.IO) {
@@ -168,7 +170,7 @@ internal class ShellTab(
                         withContext(Dispatchers.Main.immediate) { pageChannel = bridge }
                         val deadline = launch { delay(20_000); bridge.close() }
                         try {
-                            service.historyPage(bridge, id, query)
+                            service.historyPage(bridge, id, query, compression, sshCompressed = transport.downloadCompressed)
                         } finally {
                             deadline.cancel()
                         }

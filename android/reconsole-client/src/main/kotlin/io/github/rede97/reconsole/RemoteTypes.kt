@@ -19,7 +19,7 @@ enum class Compression { Off, Auto, On }
 
 enum class Feature(val wire: String) {
     Scrollback("scrollback"), Observe("observe"), Recent("recent"), InstallKey("install_key"), Status("status"),
-    Zstd("zstd");
+    Zstd("zstd"), ZstdFrames("zstd_frames");
 
     internal fun appliesTo(platform: String) = this != Observe || platform == "windows"
 }
@@ -31,7 +31,7 @@ data class Negotiated(
     val features: Set<Feature>,
 ) {
     val protocol = if (remote.minor < ProtocolVersion.CURRENT.minor) remote else ProtocolVersion.CURRENT
-    fun missing(feature: Feature) = feature.appliesTo(platform) && feature !in features
+    fun missing(feature: Feature) = feature != Feature.ZstdFrames && feature.appliesTo(platform) && feature !in features
     val limited get() = protocol.minor < ProtocolVersion.CURRENT.minor ||
         Feature.entries.any { it != Feature.Zstd && missing(it) }
 }

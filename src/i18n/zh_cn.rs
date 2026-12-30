@@ -226,8 +226,8 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Off" => "关闭",
         "Auto" => "自动",
         "On" => "开启",
-        "For new terminal connections. Auto uses Zstd if available and SSH compression is off. On requires Zstd." => {
-            "下次接入终端时生效。「自动」在远端支持且 SSH 未压缩时使用 Zstd；「开启」要求远端支持 Zstd。"
+        "Auto avoids double compression. On requires Zstd for terminals. Both can compress large history pages, session lists and read-only views." => {
+            "「自动」避免重复压缩；「开启」要求交互终端支持 Zstd。两种模式都可按需压缩较大的历史页、会话列表和旁观画面。"
         }
         "This service does not support Zstd. Update ReConsole or set transfer compression to Auto." => {
             "此服务不支持 Zstd。请升级远端 ReConsole，或将传输压缩改为「自动」。"

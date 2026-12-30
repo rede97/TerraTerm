@@ -31,7 +31,7 @@ fn compression(ui: &mut Ui<'_>, t: &Tokens, mode: &mut Compression) {
         ui,
         t,
         tr(
-            "For new terminal connections. Auto uses Zstd if available and SSH compression is off. On requires Zstd.",
+            "Auto avoids double compression. On requires Zstd for terminals. Both can compress large history pages, session lists and read-only views.",
         ),
         false,
     );

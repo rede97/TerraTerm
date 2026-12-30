@@ -118,7 +118,7 @@ internal val Feature.unavailable: Int get() = when (this) {
     Feature.Observe -> R.string.no_observe
     Feature.Recent -> R.string.no_recent_support
     Feature.Status -> R.string.no_status_support
-    Feature.Zstd -> R.string.no_zstd_support
+    Feature.Zstd, Feature.ZstdFrames -> R.string.no_zstd_support
 }
 
 @Composable

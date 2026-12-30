@@ -30,12 +30,12 @@ Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach ef4e6845a074354c1adbd0876a81d5180ea72ff6
+git -C console_test checkout --detach da8bb405a25112ba05851fa513b7b3e5c2605513
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/ef4e6845a074354c1adbd0876a81d5180ea72ff6/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/da8bb405a25112ba05851fa513b7b3e5c2605513/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -115,13 +115,15 @@ The **remote computer** needs an SSH server. On Windows, Setup adds the installa
 
 Choose **Configure host → Edit remote host** to change the saved SSH host selection, service name or compression in the same form you used to add it. **Save** does not sign in. If you change the host or service, choose **Connect** to view the new destination. Open terminals stay on their original service. Change SSH addresses and credentials in **SSH settings**.
 
-**Compression** is saved per host and service. It applies the next time you create or attach an interactive terminal. Changing only compression keeps your SSH login and session list connected.
+**Compression** is saved per host and service. **New connections use the new setting.** Existing terminals and subscriptions stay connected. To apply a change to the current session list immediately, disconnect and reconnect that host.
 
 - **Auto** (default, including existing entries) keeps any SSH compression already negotiated. Otherwise it uses Zstd if the service supports it, or the original stream if it does not. It never signs in again to enable SSH compression.
 - **Off** never requests Zstd. This is useful on a fast LAN. It does not disable SSH compression.
-- **On** requires Zstd even if SSH compression is active. If unavailable, update the remote ReConsole service and bridge, or select Auto or Off.
+- **On** requires Zstd for interactive terminals even if SSH compression is active. If unavailable, update the remote ReConsole service and bridge, or select Auto or Off.
 
-Only terminal output is compressed. Keystrokes, pastes, history pages, read-only views and host monitoring are unchanged. A damaged stream stops that attachment instead of switching formats or replaying commands. System OpenSSH tabs still use their own `Compression` setting (`ssh -C`); Remote does not run `ssh.exe`.
+Interactive output is streamed without waiting to fill a buffer. **Auto** and **On** can also compress history pages, session lists and their updates, and read-only screen snapshots. These work uncompressed on services without the separate large-reply capability. Each reply is independent: only bodies of at least 1 KiB that get smaller are compressed. Keystrokes, pastes, control commands, heartbeats and host status never use application compression.
+
+Damaged data stops the affected request or channel rather than switching formats or replaying commands. System OpenSSH tabs still use their own `Compression` setting (`ssh -C`); Remote does not run `ssh.exe`.
 
 Desktop and Android show the host name, SSH address, and connection status next to the service name on three lines. **Limit** means the host is connected with reduced functionality. Hover over the host on Desktop or open Host details on Android to see the software release, negotiated protocol and limitations.
 

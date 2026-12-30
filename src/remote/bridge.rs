@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One hello and one operation on the same authenticated SSH exec channel.
-use super::{Client, Compression, Target, bad_reply, exec::Exec, invalid};
+use super::{Client, Compression, Target, bad_reply, download, exec::Exec, invalid};
 use crate::{i18n::tr, pages::Request};
 use reconsole::{Capabilities, HistoryPage};
 use reconsole_protocol::{
-    MAX_REPLY, MAX_REQUEST,
+    MAX_REPLY, MAX_REQUEST, ZSTD_FRAME_FLAG, ZSTD_FRAME_MIN,
     hello::{self, Negotiated},
-    status, valid_name,
+    status, supports_zstd_frame, valid_name,
 };
 use serde_json::{Value, json};
 use std::{
@@ -75,8 +75,23 @@ fn service_error(reply: &Value, op: Option<&str>) -> io::Error {
     }
 }
 
-async fn read_frame(input: &mut (impl AsyncRead + Unpin), limit: usize) -> io::Result<Vec<u8>> {
-    let len = input.read_u32_le().await.map_err(|_| disconnected())? as usize;
+async fn read_frame(
+    input: &mut (impl AsyncRead + Unpin),
+    limit: usize,
+    accept_zstd: bool,
+) -> io::Result<Vec<u8>> {
+    let prefix = input.read_u32_le().await.map_err(|_| disconnected())?;
+    let len = (prefix & !ZSTD_FRAME_FLAG) as usize;
+    if prefix & ZSTD_FRAME_FLAG != 0 {
+        if !accept_zstd || len <= 4 || len >= limit {
+            return Err(bad_reply());
+        }
+        let decoded = input.read_u32_le().await.map_err(|_| disconnected())? as usize;
+        if !(ZSTD_FRAME_MIN..=limit).contains(&decoded) || len >= decoded {
+            return Err(bad_reply());
+        }
+        return download::frame(input, len - 4, decoded).await;
+    }
     if len > limit {
         return Err(bad_reply());
     }
@@ -159,7 +174,7 @@ async fn handshake(io: &mut Exec, client: &Client) -> io::Result<Negotiated> {
         .data_bytes(frame(&greeting)?)
         .await
         .map_err(|_| disconnected())?;
-    let bytes = read_frame(&mut io.output, hello::MAX_HELLO).await.map_err(|e| {
+    let bytes = read_frame(&mut io.output, hello::MAX_HELLO, false).await.map_err(|e| {
         if e.kind() == ErrorKind::NotConnected {
             io::Error::new(e.kind(), tr("No ReConsole handshake after SSH login. Check the service name and SSH PATH, or upgrade the remote bridge and service."))
         } else {
@@ -173,12 +188,20 @@ async fn handshake(io: &mut Exec, client: &Client) -> io::Result<Negotiated> {
     Ok(peer)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Encoding {
+    Plain,
+    Terminal,
+    Reply,
+    Events,
+}
+
 fn prepare(
     request: &mut Value,
     peer: &Negotiated,
     policy: Compression,
     ssh_compressed: bool,
-) -> io::Result<bool> {
+) -> io::Result<Encoding> {
     // Refuse before creating a new process when the service is known not to
     // support the required format. The attach channel negotiates again.
     if policy == Compression::On
@@ -195,15 +218,26 @@ fn prepare(
             ),
         ));
     }
-    let zstd = request["op"] == "attach_for"
-        && peer.capabilities.zstd
-        && match policy {
-            Compression::Off => false,
-            Compression::Auto => !ssh_compressed,
-            Compression::On => true,
-        };
-    if zstd {
+    let enabled = match policy {
+        Compression::Off => false,
+        Compression::Auto => !ssh_compressed,
+        Compression::On => true,
+    };
+    let mut encoding = Encoding::Plain;
+    if enabled && request["op"] == "attach_for" && peer.capabilities.zstd {
         request["compression"] = "zstd".into();
+        encoding = Encoding::Terminal;
+    } else if enabled
+        && peer.capabilities.zstd_frames
+        && let Some(op) = request["op"].as_str().filter(|op| supports_zstd_frame(op))
+    {
+        // Subscriptions always start with a plain ACK, even if events can be compressed.
+        encoding = if matches!(op, "watch" | "observe") {
+            Encoding::Events
+        } else {
+            Encoding::Reply
+        };
+        request["accept_zstd"] = true.into();
     }
     // The raw interactive seat is part of the base protocol. Never retry
     // a failed attach or weaken its PID guard to select this mode.
@@ -224,7 +258,7 @@ fn prepare(
             format!("{}: {what}", tr("Unavailable on this service")),
         ));
     }
-    Ok(zstd)
+    Ok(encoding)
 }
 
 fn view_capabilities(reply: &Value, view: bool, zstd: bool) -> io::Result<Capabilities> {
@@ -246,10 +280,14 @@ fn view_capabilities(reply: &Value, view: bool, zstd: bool) -> io::Result<Capabi
 
 pub(super) struct Bridge {
     pub(super) io: Exec,
-    pub(super) zstd: bool,
+    encoding: Encoding,
 }
 
 impl Bridge {
+    pub(super) fn terminal_zstd(&self) -> bool {
+        self.encoding == Encoding::Terminal
+    }
+
     async fn request(
         client: &Client,
         target: &Target,
@@ -261,15 +299,15 @@ impl Bridge {
         let mut io = Exec::open(target, client).await?;
         timeout(CONNECT, async {
             let peer = handshake(&mut io, client).await?;
-            let zstd = prepare(&mut request, &peer, target.compression, io.ssh_compressed)?;
+            let encoding = prepare(&mut request, &peer, target.compression, io.ssh_compressed)?;
             io.input
                 .data_bytes(frame(&request)?)
                 .await
                 .map_err(|_| disconnected())?;
-            let bytes = read_frame(&mut io.output, limit).await?;
+            let bytes = read_frame(&mut io.output, limit, encoding == Encoding::Reply).await?;
             let mut response = decode(&bytes, request["op"].as_str())?;
             let result = response.get_mut("ok").ok_or_else(bad_reply)?.take();
-            Ok((Self { io, zstd }, result, peer))
+            Ok((Self { io, encoding }, result, peer))
         })
         .await
         .map_err(timed_out)?
@@ -298,7 +336,7 @@ impl Bridge {
             "op":"attach_for", "name":name, "pid":pid, "cols":cols, "rows":rows, "view":1
         });
         let (bridge, reply, peer) = Self::request(client, target, request, MAX_REQUEST).await?;
-        let caps = view_capabilities(&reply, peer.capabilities.scrollback, bridge.zstd)?;
+        let caps = view_capabilities(&reply, peer.capabilities.scrollback, bridge.terminal_zstd())?;
         Ok((bridge, caps))
     }
 
@@ -344,7 +382,7 @@ impl Bridge {
         // Unlike session watch, every status frame must contain a full sample.
         let bytes = timeout(
             Duration::from_secs(6),
-            read_frame(&mut self.io.output, status::MAX_FRAME),
+            read_frame(&mut self.io.output, status::MAX_FRAME, false),
         )
         .await
         .map_err(timed_out)??;
@@ -353,9 +391,16 @@ impl Bridge {
 
     pub(super) async fn event(&mut self) -> io::Result<Value> {
         loop {
-            let frame = timeout(HEARTBEAT, read_frame(&mut self.io.output, MAX_REPLY))
-                .await
-                .map_err(timed_out)??;
+            let frame = timeout(
+                HEARTBEAT,
+                read_frame(
+                    &mut self.io.output,
+                    MAX_REPLY,
+                    self.encoding == Encoding::Events,
+                ),
+            )
+            .await
+            .map_err(timed_out)??;
             if !frame.is_empty() {
                 return decode(&frame, None);
             }
@@ -465,7 +510,15 @@ mod tests {
             (On, true, true),
         ] {
             let mut request = json!({"op":"attach_for","view":1,"pid":7});
-            assert_eq!(prepare(&mut request, &peer, policy, ssh).unwrap(), selected);
+            let encoding = prepare(&mut request, &peer, policy, ssh).unwrap();
+            assert_eq!(
+                encoding,
+                if selected {
+                    Encoding::Terminal
+                } else {
+                    Encoding::Plain
+                }
+            );
             assert_eq!(
                 request.get("compression").and_then(Value::as_str),
                 selected.then_some("zstd")
@@ -475,7 +528,10 @@ mod tests {
         }
         peer.capabilities.zstd = false;
         let mut attach = json!({"op":"attach_for"});
-        assert!(!prepare(&mut attach, &peer, Auto, false).unwrap());
+        assert_eq!(
+            prepare(&mut attach, &peer, Auto, false).unwrap(),
+            Encoding::Plain
+        );
         assert_eq!(attach, json!({"op":"attach_for"}));
         for op in ["attach_for", "start", "profile.start", "recent.start"] {
             assert_eq!(
@@ -487,15 +543,161 @@ mod tests {
         }
         for op in ["list", "watch", "profile.list"] {
             let mut request = json!({"op":op});
-            assert!(!prepare(&mut request, &peer, On, false).unwrap());
+            assert_eq!(
+                prepare(&mut request, &peer, On, false).unwrap(),
+                Encoding::Plain
+            );
             assert_eq!(request, json!({"op":op}));
+        }
+    }
+
+    #[test]
+    fn bulk_downloads_are_optional_and_independent_of_terminal_compression() {
+        let mut peer = hello::negotiate(&json!({"ok":{"protocol":{"major":2,"minor":0},
+            "platform":"windows","version":"0.2.0",
+            "capabilities":["scrollback","observe","status","zstd_frames"]}}))
+        .unwrap();
+        for (op, kind) in [
+            ("history.page", Encoding::Reply),
+            ("list", Encoding::Reply),
+            ("snapshot", Encoding::Reply),
+            ("observe", Encoding::Events),
+            ("watch", Encoding::Events),
+        ] {
+            for (mode, ssh, selected) in [
+                (Compression::Off, false, false),
+                (Compression::Auto, false, true),
+                (Compression::Auto, true, false),
+                (Compression::On, true, true),
+            ] {
+                let mut req = json!({"op":op});
+                let encoding = prepare(&mut req, &peer, mode, ssh).unwrap();
+                assert_eq!(encoding, if selected { kind } else { Encoding::Plain });
+                assert_eq!(
+                    req.get("accept_zstd"),
+                    selected.then_some(&Value::Bool(true))
+                );
+                assert!(req.get("compression").is_none());
+            }
+        }
+        for op in [
+            "attach_for",
+            "status.watch",
+            "history.get",
+            "kill_for",
+            "info",
+        ] {
+            let mut req = json!({"op":op});
+            assert_eq!(
+                prepare(&mut req, &peer, Compression::Auto, false).unwrap(),
+                Encoding::Plain
+            );
+            assert_eq!(req, json!({"op":op}));
+        }
+        peer.capabilities.zstd_frames = false;
+        let mut page = json!({"op":"history.page","pid":42});
+        assert_eq!(
+            prepare(&mut page, &peer, Compression::On, false).unwrap(),
+            Encoding::Plain
+        );
+        assert_eq!(page, json!({"op":"history.page","pid":42}));
+    }
+
+    fn compressed_frame(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = zstd::Encoder::new(vec![0; 8], 1).unwrap();
+        encoder.window_log(20).unwrap();
+        encoder.include_checksum(true).unwrap();
+        encoder.write_all(data).unwrap();
+        let mut frame = encoder.finish().unwrap();
+        let body = (frame.len() - 4) as u32;
+        frame[..4].copy_from_slice(&(body | ZSTD_FRAME_FLAG).to_le_bytes());
+        frame[4..8].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        frame
+    }
+
+    #[tokio::test]
+    async fn compressed_events_stop_before_heartbeats_and_plain_replacements() {
+        use std::fmt::Write;
+        use tokio::io::AsyncWriteExt;
+        let mut page = String::new();
+        for i in 0..45_000 {
+            write!(page, "{i}:中文 e\u{301} 终端输出\r\n").unwrap();
+        }
+        let mut wire = compressed_frame(page.as_bytes());
+        reconsole_protocol::write_frame(&mut wire, &[]).unwrap();
+        reconsole_protocol::write_frame(&mut wire, b"small").unwrap();
+        let (mut tx, mut rx) = tokio::io::duplex(457);
+        let send = async { tx.write_all(&wire).await.unwrap() };
+        let receive = async {
+            assert_eq!(
+                read_frame(&mut rx, PAGE_REPLY, true).await.unwrap(),
+                page.as_bytes()
+            );
+            assert!(
+                read_frame(&mut rx, MAX_REPLY, true)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                read_frame(&mut rx, MAX_REPLY, true).await.unwrap(),
+                b"small"
+            );
+        };
+        // Do not wait for EOF on a live subscription.
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(send, receive)
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_or_unsolicited_compressed_replies_never_become_json() {
+        let valid = compressed_frame(&[b'x'; 2048]);
+        let reject = async |wire: &[u8], allowed| {
+            assert!(
+                read_frame(&mut &wire[..], PAGE_REPLY, allowed)
+                    .await
+                    .is_err()
+            );
+        };
+        reject(&valid, false).await;
+        for end in 0..valid.len() {
+            reject(&valid[..end], true).await;
+        }
+        for len in [1023, 2047, 2049, PAGE_REPLY + 1] {
+            let mut wrong = valid.clone();
+            wrong[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+            reject(&wrong, true).await;
+        }
+        let mut corrupt = valid.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        reject(&corrupt, true).await;
+        let mut extra = valid.clone();
+        extra.extend_from_slice(&valid[8..]);
+        let body = (extra.len() - 4) as u32;
+        extra[..4].copy_from_slice(&(body | ZSTD_FRAME_FLAG).to_le_bytes());
+        reject(&extra, true).await;
+        for body in [0, 4, PAGE_REPLY as u32] {
+            let header = (body | ZSTD_FRAME_FLAG).to_le_bytes();
+            assert_eq!(
+                read_frame(&mut &header[..], PAGE_REPLY, true)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidData
+            );
         }
     }
 
     #[tokio::test]
     async fn oversized_history_reply_is_rejected_before_reading_its_body() {
         let prefix = ((PAGE_REPLY + 1) as u32).to_le_bytes();
-        let err = read_frame(&mut &prefix[..], PAGE_REPLY).await.unwrap_err();
+        let err = read_frame(&mut &prefix[..], PAGE_REPLY, true)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
     }
 

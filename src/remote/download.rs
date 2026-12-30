@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The SSH worker decodes one independent stream after the plain attach ACK.
-//! The UI still gets ordinary, bounded chunks for the negotiated view decoder.
+//! Zstd is negotiated before reading bytes. Terminal output streams until EOF;
+//! a framed JSON reply must finish exactly at its own wire boundary.
 use super::bad_reply;
 use std::io;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
@@ -18,25 +18,63 @@ pub(super) enum Download<R> {
     },
 }
 
+async fn decoder(source: &mut (impl AsyncRead + Unpin)) -> io::Result<Decoder<'static>> {
+    let mut header = [0; 5];
+    source.read_exact(&mut header).await?;
+    // A standard frame, no dictionary ID, checksum required, reserved bit clear.
+    if header[..4] != [0x28, 0xb5, 0x2f, 0xfd] || header[4] & 0x0f != 0x04 {
+        return Err(bad_reply());
+    }
+    let mut decoder = Decoder::new()?;
+    decoder.set_parameter(DParameter::WindowLogMax(20))?;
+    decoder
+        .run_on_buffers(&header, &mut [])
+        .map_err(|_| bad_reply())?;
+    Ok(decoder)
+}
+
+/// Both lengths have already been checked against the operation's budget.
+/// Limit the reader before buffering: another event may follow in the same packet.
+pub(super) async fn frame(
+    input: &mut (impl AsyncRead + Unpin),
+    encoded: usize,
+    decoded: usize,
+) -> io::Result<Vec<u8>> {
+    let mut source = BufReader::with_capacity(encoded.min(CHUNK), input.take(encoded as u64));
+    let mut decoder = decoder(&mut source).await?;
+    let mut data = Vec::with_capacity(decoded);
+    let mut output = OutBuffer::around(&mut data);
+    loop {
+        let mut input = InBuffer::around(source.fill_buf().await?);
+        let start = output.pos();
+        let done = decoder
+            .run(&mut input, &mut output)
+            .map_err(|_| bad_reply())?
+            == 0;
+        let consumed = input.pos();
+        source.consume(consumed);
+        if done {
+            if output.pos() != decoded
+                || !source.buffer().is_empty()
+                || source.get_ref().limit() != 0
+            {
+                return Err(bad_reply());
+            }
+            return Ok(data);
+        }
+        if consumed == 0 && start == output.pos() {
+            return Err(bad_reply());
+        }
+    }
+}
+
 impl<R: AsyncRead + Unpin> Download<R> {
     pub async fn new(reader: R, compressed: bool) -> io::Result<Self> {
         if !compressed {
             return Ok(Self::Plain(reader));
         }
         let mut source = BufReader::with_capacity(CHUNK, reader);
-        let mut decoder = Decoder::new()?;
-        decoder.set_parameter(DParameter::WindowLogMax(20))?;
-        // The format was already negotiated. Require a normal frame, not a
-        // skippable frame (also accepted by the general Zstd decoder).
-        let mut header = [0; 5];
-        source.read_exact(&mut header).await?;
-        // RFC 8878: no dictionary ID, content checksum required, reserved bit clear.
-        if header[..4] != [0x28, 0xb5, 0x2f, 0xfd] || header[4] & 0x0f != 0x04 {
-            return Err(bad_reply());
-        }
-        decoder
-            .run_on_buffers(&header, &mut [])
-            .map_err(|_| bad_reply())?;
+        let decoder = decoder(&mut source).await?;
         Ok(Self::Zstd {
             source,
             decoder,

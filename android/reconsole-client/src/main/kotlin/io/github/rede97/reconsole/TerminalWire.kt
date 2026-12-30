@@ -142,10 +142,16 @@ fun ReConsole.attach(
     return TerminalReader(reply.input, view, compressed)
 }
 
-fun ReConsole.historyPage(bridge: Bridge, target: SessionRef, query: HistoryQuery): List<HistoryLine> {
+fun ReConsole.historyPage(
+    bridge: Bridge,
+    target: SessionRef,
+    query: HistoryQuery,
+    compression: Compression = Compression.Auto,
+    sshCompressed: Boolean = false,
+): List<HistoryLine> {
     target.validate()
     require(ReConsoleJson.validSessionId(query.sessionId))
-    val reply = request(bridge, "history.page") {
+    val reply = request(bridge, "history.page", compression, sshCompressed) {
         addProperty("name", target.name)
         addProperty("pid", target.pid)
         addProperty("session_id", query.sessionId)
@@ -153,7 +159,7 @@ fun ReConsole.historyPage(bridge: Bridge, target: SessionRef, query: HistoryQuer
         addProperty("before", query.before.toString().toBigInteger())
         addProperty("rows", PAGE_ROWS)
     }
-    return ReConsoleJson.history(reply.input.frame(ReConsoleJson.MAX_HISTORY_PAGE), query)
+    return ReConsoleJson.history(reply.dataFrame(ReConsoleJson.MAX_HISTORY_REPLY), query)
 }
 
 /** Single writer for an attached channel. The 64 KiB frame limit includes the input tag. */
