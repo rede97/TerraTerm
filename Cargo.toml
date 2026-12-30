@@ -56,6 +56,16 @@ windows-sys = { version = "0.61.2", features = [
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
+# The transport experiment is not part of the packaged client.
+[[example]]
+name = "terminal-link"
+path = "tools/terminal/link/main.rs"
+
+[dev-dependencies]
+brotli = "9.1.6"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+zstd = { version = "0.14", default-features = false }
+
 [profile.release]
 opt-level = "s"
 debug = "limited"
