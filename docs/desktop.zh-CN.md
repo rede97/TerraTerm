@@ -29,11 +29,13 @@ TerraTerm 把本地 Shell、SSH 和串口放在同一个工作区。界面用 Ru
 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
+git clone https://github.com/rede97/ReConsole.git console_test
+git -C console_test checkout --detach 7b10d8820beeec5e12c8fe0cb6653c89936dff4d
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-当前开发版需要相邻的 `../console_test` 中配套的 ReConsole SDK、服务和宿主。构建 TerraTerm **不会构建这些程序**。按 ReConsole 的构建说明生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
+以上命令适用于新目录。已有 `../console_test` 时请保留本地改动，对照当前分支的 [Windows 工作流](../.github/workflows/windows.yml) 核对配套提交。Cargo 编译时就需要相邻的 ReConsole SDK，**不会顺带构建宿主和服务**。按 [ReConsole 的 Windows 构建说明](https://github.com/rede97/ReConsole/blob/7b10d8820beeec5e12c8fe0cb6653c89936dff4d/docs/building.md#windows) 生成持久版 `OpenConsole.exe`、`reconsole.exe` 和 `luncher.exe`，将它们与 `LICENSE-Microsoft-Terminal` 放到 `target\debug\`，与 `terraterm.exe` 同目录。不要使用或替换系统同名文件。
 
 ```powershell
 .\target\debug\terraterm.exe
@@ -129,6 +131,8 @@ SSH config 只作为配置来源。TerraTerm 读取 `HostName`、`User`、`Port`
 
 远程交互标签优先显示程序设置的标题。重连直接恢复当前画面和标题，不重放旧命令。升级前已运行的会话仍使用原宿主。
 
+Remote 或内建 SSH 标签提示「输入未发送」时，本次输入整批未发送，标签仍保留。请等队列腾出空间或分小段粘贴；程序不会自动重发被拒绝的输入。
+
 若希望今后免输 SSH 登录密码，在已连接的主机上选择「配置主机 → 安装 SSH 公钥」，核对目标账户和指纹后确认。只发送公钥，私钥留在本机。**公钥可用于登录整个 SSH 账户，不限于 ReConsole。** 之后由 SSH 使用对应私钥认证。要撤销访问，请从主机账户的 `authorized_keys` 删除该公钥并关闭已有连接。
 
 按住 Shift 点击空闲会话可只读查看，不占用输入。移除主机不会删除 SSH 公钥。
@@ -191,7 +195,7 @@ flowchart TD
 
 ## 会话与标签
 
-除内建 russh 外，新终端由 ReConsole 托管，默认未标记。点击**标签数字**设为常驻，方框会变成左上带白色太阳的灰蓝色地球。再点一次取消常驻。切换状态不会重启进程或改变启动历史。
+本地 Shell、本机 OpenSSH 和串口由本机 ReConsole 托管，新建时默认未标记。点击**标签数字**设为常驻，再点一次取消。切换状态不会重启进程或改变启动历史。以下关窗和恢复规则针对这些本地托管标签。内建直连 SSH 关闭即断开；Remote 和只读标签关闭只断开当前连接，不终止宿主，也不加入本机常驻布局。
 
 悬停标签可查看完整标题和会话信息，无需切换标签。关闭确认框会在会话 ID 和宿主 PID 上方显示要关闭的标签编号和标题。
 
@@ -202,11 +206,11 @@ flowchart TD
 | 操作 | 进程 | 下次启动 |
 | --- | --- | --- |
 | 关闭只有常驻标签的窗口 | 留在后台 | 默认自动重连，并恢复标签顺序和活动标签 |
-| 关闭含未标记标签的窗口 | 「终止未标记会话」只结束未标记的进程；「全部分离」将所有会话设为常驻 | 默认重连保留下来的会话 |
-| 点击常驻标签的断链图标、按 `Ctrl+]` 或选择「分离」 | 自动设为常驻，移除标签 | 从会话列表手动重连 |
+| 关闭含未标记标签的窗口 | 「终止未标记会话」只结束未标记的本地托管进程；「全部分离」保留所有本地托管标签 | 默认重连保留下来的会话 |
+| 点击常驻标签的断链图标、按 `Ctrl+]` 或选择「分离」 | 进程继续运行，标签从窗口及其恢复列表移除 | 从会话列表手动重连 |
 | 按住 `Alt`，断链变为红色 `×` 后点击，或选择「终止」 | 终止 | 不恢复 |
 
-自动重连可以在「设置 → 通用」关闭。它只连接仍在运行、身份匹配且未被其他窗口占用的会话，不重新执行已退出的命令，也不能让进程跨系统重启存活。
+自动重连可以在「设置 → 通用」关闭。无参数启动时优先选择当前实例中未被占用、含常驻标签的窗口布局。只连接仍在运行、身份匹配且未被其他窗口占用的会话，不重新执行已退出的命令，也不能让进程跨系统重启存活。
 
 「设置 → 通用 → 启动时打开默认终端」是独立开关。关闭后，若没有恢复任何标签，启动时会显示快捷操作页。`--new`、`--cwd`、`--profile` 等显式启动仍然有效。没有打开标签时，可以点击页面上的操作，或按当前绑定的快捷键选择终端、查看最近启动与会话、搜索命令。
 
@@ -251,7 +255,9 @@ flowchart TD
 | `Ctrl+Shift+B` | 展开或收起侧边栏 |
 | `Ctrl+Shift+R` | 运行中的会话 |
 | `Ctrl+Shift+H` | 最近启动 |
-| `Ctrl+Shift+F` | 查找终端内容 |
+| `Ctrl+Shift+F` | 在连续已加载的终端内容中查找 |
+| `Ctrl+Shift+C` / `Ctrl+Shift+A` | 复制选区 / 全选已加载的连续内容 |
+| `Ctrl+Shift+N` / `Ctrl+Shift+Tab` | 新建窗口 / 切换到最久未使用的标签 |
 | `Ctrl+Shift+L` | 当前内建 russh 连接的端口转发 |
 | `Ctrl+W` / `Ctrl+]` | 选择终止或分离 / 直接分离 |
 | `Ctrl+,` | 打开独立设置窗口 |
@@ -274,9 +280,11 @@ flowchart TD
 
 `-- PROGRAM ...` 和 `--ssh` 打开的标签也可随时设为常驻。ReConsole 会保存启动参数，请勿把密码、令牌或私钥内容写入命令行。SSH 认证交给 OpenSSH 处理。
 
-设置与窗口布局保存在 `%LOCALAPPDATA%\TerraTerm\`。
+设置与窗口布局保存在 `%LOCALAPPDATA%\TerraTerm\`。`--instance` 隔离会话和窗口布局，不隔离偏好设置。独立进程分别修改不同偏好时，保存会合并这些改动；修改同一项时，以最后一次成功保存的修改为准。
 
 ## 构建与打包
+
+先按[快速开始](#快速开始)中的「从源码构建」准备相邻 SDK。开发导航见 [AGENTS.md](../AGENTS.md)，设计路线见 [PLAN.md](../PLAN.md)。
 
 ```powershell
 cargo check --locked --all-targets
@@ -284,7 +292,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-运行 Release 版本时，把相同的运行文件放入 `target\release\`。在 Git Bash 中执行 `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer`，传入可信的宿主包及其 SHA-256。脚本从同一份 ReConsole 源码构建管理器，并下载和校验固定版本的便携 Inno Setup 编译器。安装包和便携 ZIP 均生成在 `target/dist/`，省略 `--installer` 只生成 ZIP。CI 使用路径依赖发布时须提供配套的 `reconsole_rev` 完整提交号，并用 `core_rev` 指定支持控制台标题的 Core SDK 提交。
+运行 Release 版本时，把相同的运行文件放入 `target\release\`。在 Git Bash 中执行 `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer`，传入可信的宿主包及其 SHA-256。脚本从同一份 ReConsole 源码构建管理器和启动器，并下载和校验固定版本的便携 Inno Setup 编译器。安装包和便携 ZIP 均生成在 `target/dist/`，省略 `--installer` 只生成 ZIP。CI 使用路径依赖发布时须提供配套的 `reconsole_rev` 完整提交号。`core_rev` 可选，留空使用工作流固定的 Core SDK 提交。
 
 ### 发布前终端测试（按需运行）
 

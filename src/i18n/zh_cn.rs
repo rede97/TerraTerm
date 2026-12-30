@@ -322,6 +322,9 @@ pub(super) fn translate(text: &'static str) -> &'static str {
             "无法输入这些路径。请拖入有效的文件或文件夹，路径中不能包含控制字符。"
         }
         "The input queue is full. No paths were inserted." => "输入队列已满，未输入路径。",
+        "Input not sent. Wait for the queue to clear or paste less text." => {
+            "输入未发送。请等队列腾出空间，或减少单次粘贴的内容。"
+        }
         "Select all" => "全选",
         "Find" => "查找",
         "Scrolled back" => "向上回溯",

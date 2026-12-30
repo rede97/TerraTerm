@@ -109,13 +109,11 @@ impl TerraTerm {
             backend,
             crate::workspace::legacy::generated,
         )?;
-        let store = Store::open(&instance, matches!(options.launch, Launch::Restore))?;
-        let mut settings = store.settings()?;
+        let (store, mut settings) =
+            Store::startup(&instance, matches!(options.launch, Launch::Restore), |s| {
+                profiles::shared::migrate(&runtime, s)
+            })?;
         i18n::set(settings.language);
-        if !settings.profiles.is_empty() || settings.legacy_serial.is_some() {
-            profiles::shared::migrate(&runtime, &mut settings)?;
-            store.configure(&settings)?;
-        }
         settings.replace_profiles(profiles::shared::load(&runtime)?);
         let pool = crate::remote::Pool::new(
             store.directory().join("ssh_known_hosts"),
@@ -655,25 +653,24 @@ impl Workspace {
             self.send(Job::Local)?;
             return Err(e);
         }
-        if let Err(e) = self.store.configure(&settings) {
-            if profiles_changed {
-                self.send(Job::Local)?;
-            }
-            if let Some(page) = &mut self.page {
-                page.sync(&self.settings);
-            }
-            return Err(e);
-        }
-        if settings.fonts != self.settings.fonts {
-            if let Err(error) = pane::render::apply_fonts(ui.font_system(), &settings.font_list()) {
+        let result = self.store.configure(&self.settings, settings, |merged| {
+            pane::render::apply_fonts(ui.font_system(), &merged.font_list())
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            ui.waker().wake();
+            Ok(())
+        });
+        let settings = match result {
+            Ok(settings) => settings,
+            Err(e) => {
                 if let Some(page) = &mut self.page {
                     page.sync(&self.settings);
                 }
-                self.store.configure(&self.settings)?;
-                return Err(io::Error::other(error.to_string()));
+                if profiles_changed {
+                    self.send(Job::Local)?;
+                }
+                return Err(e);
             }
-            ui.waker().wake();
-        }
+        };
         if settings.language != self.settings.language {
             i18n::set(settings.language);
             ui.set_locale(i18n::locale());
@@ -726,9 +723,8 @@ impl Workspace {
             self.remote.pool.set_name(settings.device_name());
         }
         self.settings = settings;
-        if ui.window() != settings_window(self.window)
-            && let Some(page) = &mut self.page
-        {
+        // A local edit can also bring in fields saved by another process.
+        if let Some(page) = &mut self.page {
             page.sync(&self.settings);
         }
         if profiles_changed {

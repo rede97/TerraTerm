@@ -293,17 +293,18 @@ fn queue_error(error: mpsc::error::TrySendError<()>) -> io::Error {
     }
 }
 
+pub(crate) const INPUT_CHUNK: usize = MAX_REQUEST - 1;
+
 fn queue_input(tx: &mpsc::Sender<Vec<u8>>, bytes: &[u8]) -> io::Result<()> {
-    const CHUNK: usize = MAX_REQUEST - 1;
     if bytes.is_empty() {
         return Ok(());
     }
     // Reserve the entire paste before sending its first frame. Backpressure
     // must not turn a failed paste into a partial command on the remote host.
     let permits = tx
-        .try_reserve_many(bytes.len().div_ceil(CHUNK))
+        .try_reserve_many(bytes.len().div_ceil(INPUT_CHUNK))
         .map_err(queue_error)?;
-    for (part, permit) in bytes.chunks(CHUNK).zip(permits) {
+    for (part, permit) in bytes.chunks(INPUT_CHUNK).zip(permits) {
         let mut frame = Vec::with_capacity(5 + part.len());
         frame.extend_from_slice(&(1 + part.len() as u32).to_le_bytes());
         frame.push(0);
@@ -430,6 +431,10 @@ async fn control_seat(
         result = async {
             while let Some(frame) = input.recv().await {
                 if input.is_closed() { break; }
+                // Retry blocked replies and resize even in a minimized window.
+                if input.capacity() == 1 {
+                    output.client.wake.wake();
+                }
                 bridge.io.input.data_bytes(frame).await.map_err(|_|bridge::disconnected())?;
             }
             // ReConsole detach is an empty length-prefixed frame, not SSH EOF.
@@ -453,10 +458,23 @@ async fn control_seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{shared, terminal::Terminal};
+    use crate::{
+        settings::Settings,
+        shared,
+        terminal::Terminal,
+        ui::pane::{Pane, render::Layout},
+    };
+    use cpui::{App, Context, Offscreen, Rect, Ui};
     use reconsole::{Activity, ActivityKind, Boundary, HistoryLine, HistoryPage, Output as Record};
     use reconsole_protocol::{Input, read_frame};
     use winc_pty::protocol::Size;
+
+    const INITIAL_SIZE: Size = Size {
+        cols: 8,
+        rows: 2,
+        width: 80,
+        height: 32,
+    };
 
     fn participant(
         scrollback_rows: u32,
@@ -483,56 +501,154 @@ mod tests {
             commands: Some(commands),
             events,
         };
-        let size = Size {
-            cols: 8,
-            rows: 2,
-            width: 80,
-            height: 32,
-        };
         let terminal = Terminal::participant(
             shared::Connection::Remote(connection),
-            size,
+            INITIAL_SIZE,
             scrollback_rows,
         );
         (terminal, tx, input)
     }
 
+    struct Window {
+        pane: Pane,
+        settings: Settings,
+        interactive: bool,
+    }
+
+    impl App for Window {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let layout = Layout::new(ui, Rect::new(0., 40., 640., 300.), &self.settings);
+            ui.column().fill().gap(0.).children(|ui| {
+                ui.column().h(40.).children(|_| {});
+                ui.column().fill().children(|ui| {
+                    self.pane
+                        .ui(
+                            ui,
+                            layout,
+                            &self.settings,
+                            true,
+                            self.interactive,
+                            &mut String::new(),
+                        )
+                        .unwrap();
+                });
+            });
+        }
+        fn paint(&mut self, tag: u32, frame: &mut cpui::Frame<'_>, rect: Rect) {
+            self.pane.paint(tag, frame, rect);
+        }
+    }
+
+    fn payload(input: &mut mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+        read_frame(&mut &input.try_recv().unwrap()[..], MAX_REQUEST).unwrap()
+    }
+
+    #[test]
+    fn refused_paste_keeps_the_pane_interactive_without_replaying_input() {
+        let (mut terminal, tx, mut input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        tx.try_send(Event::Data(b"\x1b[?2004h".to_vec())).unwrap();
+        terminal.update().unwrap();
+        let mut app = Window {
+            pane: Pane::new(terminal, INITIAL_SIZE),
+            settings: Settings::default(),
+            interactive: true,
+        };
+        let mut ctx = Context::new(app.settings.skin.ui());
+        let mut surface = Offscreen::new(640., 340., 1.).unwrap();
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut app);
+            let _ = input.try_recv();
+        }
+
+        // Only one slot: too large even on an empty queue, then temporarily full.
+        ctx.input.text = "x".repeat(INPUT_CHUNK);
+        ctx.input.text.push('\n');
+        ctx.frame(&mut surface, &mut app);
+        assert!(input.try_recv().is_err());
+        ctx.input.text.push('a');
+        ctx.frame(&mut surface, &mut app);
+        ctx.input.text.push_str("refused\n");
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"a")
+        );
+        ctx.input.text.push_str("ok\n");
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"\x1b[200~ok\n\x1b[201~")
+        );
+    }
+
+    #[test]
+    fn stalled_input_preserves_vt_replies_and_only_the_latest_grid() {
+        let (mut terminal, tx, mut input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        terminal.update().unwrap();
+        terminal.input(b"first").unwrap();
+        let mid = Size {
+            cols: 11,
+            ..INITIAL_SIZE
+        };
+        let last = Size {
+            cols: 12,
+            ..INITIAL_SIZE
+        };
+        terminal.resize(mid, INITIAL_SIZE).unwrap();
+        tx.try_send(Event::Data(b"hi\x1b[6n".to_vec())).unwrap();
+        terminal.update().unwrap();
+        terminal.resize(last, mid).unwrap();
+        assert_eq!(terminal.screen.line(0).text, "hi");
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"first")
+        );
+        // A later keystroke cannot jump ahead of an unsent reply.
+        assert_eq!(
+            terminal.input(b"x").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        terminal.update().unwrap();
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Bytes(b"\x1b[1;3R")
+        );
+        terminal.update().unwrap();
+        assert_eq!(
+            Input::decode(&payload(&mut input)).unwrap(),
+            Input::Resize(12, 2)
+        );
+        terminal.update().unwrap();
+        assert!(input.try_recv().is_err());
+        drop(input);
+        assert_eq!(
+            terminal.input(b"x").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[test]
+    fn replies_larger_than_the_queue_resume_at_the_first_unsent_byte() {
+        let (mut terminal, tx, mut input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        let count = INPUT_CHUNK / 6 + 1;
+        tx.try_send(Event::Data(b"\x1b[6n".repeat(count))).unwrap();
+        terminal.update().unwrap();
+        let first = payload(&mut input);
+        terminal.update().unwrap();
+        let second = payload(&mut input);
+        assert_eq!(
+            [&first[1..], &second[1..]].concat(),
+            b"\x1b[1;1R".repeat(count)
+        );
+        terminal.update().unwrap();
+        assert!(input.try_recv().is_err());
+    }
+
     #[test]
     fn a_file_drop_targets_only_the_unobstructed_writable_pane() {
-        use crate::{
-            settings::Settings,
-            ui::pane::{Pane, render::Layout},
-        };
-        use cpui::{App, Context, Offscreen, Rect, Ui};
-
-        struct Window {
-            pane: Pane,
-            settings: Settings,
-            interactive: bool,
-        }
-        impl App for Window {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                let layout = Layout::new(ui, Rect::new(0., 40., 640., 300.), &self.settings);
-                ui.column().fill().gap(0.).children(|ui| {
-                    ui.column().h(40.).children(|_| {});
-                    ui.column().fill().children(|ui| {
-                        self.pane
-                            .ui(
-                                ui,
-                                layout,
-                                &self.settings,
-                                true,
-                                self.interactive,
-                                &mut String::new(),
-                            )
-                            .unwrap();
-                    });
-                });
-            }
-            fn paint(&mut self, tag: u32, frame: &mut cpui::Frame<'_>, rect: Rect) {
-                self.pane.paint(tag, frame, rect);
-            }
-        }
         for read_only in [false, true] {
             let (mut terminal, tx, mut input) = participant_mode(0, read_only);
             let settings = Settings::default();
@@ -542,15 +658,7 @@ mod tests {
             tx.try_send(Event::Data(b"\x1b[?2004h".to_vec())).unwrap();
             terminal.update().unwrap();
             let mut app = Window {
-                pane: Pane::new(
-                    terminal,
-                    Size {
-                        cols: 8,
-                        rows: 2,
-                        width: 80,
-                        height: 32,
-                    },
-                ),
+                pane: Pane::new(terminal, INITIAL_SIZE),
                 settings,
                 interactive: true,
             };

@@ -184,6 +184,11 @@ pub fn output(bytes: usize, chunks: usize, commits: usize, elapsed: Duration) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn output_bytes() -> u64 {
+    COUNTERS.with_borrow(|c| c.sample.out_bytes)
+}
+
 pub fn publish(changed_rows: usize) {
     COUNTERS.with_borrow_mut(|c| {
         c.sample.publishes += 1;

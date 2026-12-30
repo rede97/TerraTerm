@@ -178,6 +178,53 @@ pub(crate) fn computer_name() -> &'static str {
 }
 
 impl Settings {
+    fn needs_migration(&self) -> bool {
+        !self.profiles.is_empty() || self.legacy_serial.is_some()
+    }
+
+    // Only the fields edited in this window win over the latest disk values.
+    // Compare typed values so removing an optional override is an edit too.
+    fn merge(&mut self, before: &Self, edit: Self) {
+        macro_rules! apply {
+            ($($($field:ident).+),+ $(,)?) => {
+                $(if edit.$($field).+ != before.$($field).+ {
+                    self.$($field).+ = edit.$($field).+;
+                })+
+            };
+        }
+        apply!(
+            language,
+            device_name,
+            skin,
+            color_scheme,
+            custom_schemes,
+            ui_font_size,
+            fonts,
+            size,
+            terminal_layout.padding,
+            terminal_layout.alignment,
+            terminal_layout.partial_history,
+            scrollback_rows,
+            ime,
+            restore,
+            open_default_on_startup,
+            sidebar_width,
+            inline_tab_confirm,
+            show_terminal_source,
+            default_profile,
+            disabled.shells,
+            disabled.ssh,
+            disabled.openssh,
+            show_serial,
+            serial_profile.mode,
+            serial_profile.raw,
+            keybindings,
+        );
+        // These are the live ReConsole snapshot, never local preferences.
+        self.profiles = edit.profiles;
+        self.serials = edit.serials;
+    }
+
     pub fn device_name(&self) -> &str {
         static DEFAULT: std::sync::LazyLock<String> =
             std::sync::LazyLock::new(|| desktop_name(computer_name()));
@@ -306,67 +353,187 @@ pub(crate) fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
-impl Store {
-    pub fn directory(&self) -> &Path {
-        &self.dir
-    }
+// Keep fields written by newer clients without carrying them in UI snapshots.
+#[derive(Default, Deserialize, Serialize)]
+struct Preferences {
+    #[serde(flatten)]
+    settings: Settings,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
 
-    pub fn open(instance: &str, restore: bool) -> io::Result<Self> {
-        let dir = PathBuf::from(
-            env::var_os("LOCALAPPDATA")
-                .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?,
-        )
-        .join("TerraTerm");
-        Self::in_dir(dir, instance, restore)
-    }
-
-    fn in_dir(dir: PathBuf, instance: &str, restore: bool) -> io::Result<Self> {
-        // Runtime::open has already validated the namespace. Separate window slots
-        // prevent a second window from replacing the first window's tab list.
-        fs::create_dir_all(&dir)?;
-        for index in 0u32.. {
-            let layout = dir.join(format!("tabs-{instance}-{index}.json"));
-            let file = File::options()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(layout.with_extension("lock"))?;
-            match file.try_lock() {
-                Ok(()) => {
-                    // A one-off command or --new must not replace a closed
-                    // window's layout just because its lease is now free.
-                    let startup = load::<Layout>(&layout)
-                        .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
-                    if !restore && !startup.tabs.is_empty() {
-                        continue;
-                    }
-                    return Ok(Self {
-                        startup,
-                        dir,
-                        layout,
-                        _lease: file,
-                    });
-                }
-                Err(fs::TryLockError::WouldBlock) => continue,
-                Err(fs::TryLockError::Error(e)) => return Err(e),
-            }
-        }
-        unreachable!()
-    }
-
-    pub fn settings(&self) -> io::Result<Settings> {
-        let mut s: Settings = load(&self.dir.join("settings.json"))?;
+impl Preferences {
+    fn read(dir: &Path) -> io::Result<Self> {
+        let mut prefs: Self = load(&dir.join("settings.json"))?;
+        prefs.extra.remove("history_mib");
+        prefs.extra.remove("serials");
+        let s = &mut prefs.settings;
         if let Some(size) = &mut s.ui_font_size {
             *size = (*size).clamp(*UI_FONT_SIZES.start(), *UI_FONT_SIZES.end());
         }
         s.size = s.size.clamp(8, 36);
         s.terminal_layout.padding = s.terminal_layout.padding.min(MAX_PADDING);
         s.scrollback_rows = s.scrollback_rows.min(reconsole::MAX_HISTORY_ROWS);
-        Ok(s)
+        Ok(prefs)
     }
 
-    pub fn configure(&self, settings: &Settings) -> io::Result<()> {
-        save(&self.dir.join("settings.json"), settings)
+    fn lock(dir: &Path) -> io::Result<File> {
+        // Renaming settings.json must not replace the lock. Never wait on the UI thread.
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("settings.json.lock"))?;
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    fn save(&self, dir: &Path) -> io::Result<()> {
+        save(&dir.join("settings.json"), self)
+    }
+}
+
+impl Store {
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
+
+    fn app_dir() -> io::Result<PathBuf> {
+        let local = env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?;
+        Ok(PathBuf::from(local).join("TerraTerm"))
+    }
+
+    pub fn open(instance: &str, restore: bool) -> io::Result<Self> {
+        Self::in_dir(Self::app_dir()?, instance, restore)
+    }
+
+    pub fn startup(
+        instance: &str,
+        restore: bool,
+        migrate: impl FnOnce(&mut Settings) -> io::Result<()>,
+    ) -> io::Result<(Self, Settings)> {
+        let dir = Self::app_dir()?;
+        let settings = Self::preferences(&dir, migrate)?;
+        let store = Self::in_dir(dir, instance, restore && settings.restore)?;
+        Ok((store, settings))
+    }
+
+    fn preferences(
+        dir: &Path,
+        migrate: impl FnOnce(&mut Settings) -> io::Result<()>,
+    ) -> io::Result<Settings> {
+        let prefs = Preferences::read(dir)?;
+        if !prefs.settings.needs_migration() {
+            return Ok(prefs.settings);
+        }
+        // Another instance may have completed the import since our first read.
+        let _lock = Preferences::lock(dir)?;
+        let mut prefs = Preferences::read(dir)?;
+        if prefs.settings.needs_migration() {
+            migrate(&mut prefs.settings)?;
+            prefs.save(dir)?;
+        }
+        Ok(prefs.settings)
+    }
+
+    fn lease(layout: &Path) -> io::Result<Option<(File, Layout)>> {
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(layout.with_extension("lock"))?;
+        match file.try_lock() {
+            Ok(()) => {
+                let startup = load(layout)
+                    .inspect_err(|e| crate::diagnostics::error("layout.read", e.kind()))?;
+                Ok(Some((file, startup)))
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    fn saved_slots(dir: &Path, instance: &str, after: u32) -> io::Result<Vec<u32>> {
+        let prefix = format!("tabs-{instance}-");
+        let mut slots = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            if let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(&prefix))
+                && let Some(number) = suffix.strip_suffix(".json")
+                && matches!(number.as_bytes().first(), Some(b'1'..=b'9'))
+                && let Ok(index) = number.parse::<u32>()
+                && index > after
+            {
+                slots.push(index);
+            }
+        }
+        slots.sort_unstable();
+        Ok(slots)
+    }
+
+    fn in_dir(dir: PathBuf, instance: &str, restore: bool) -> io::Result<Self> {
+        // Runtime::open has already validated the namespace. Separate window slots
+        // prevent a second window from replacing the first window's tab list.
+        fs::create_dir_all(&dir)?;
+        for index in 0..=u32::MAX {
+            let mut layout = dir.join(format!("tabs-{instance}-{index}.json"));
+            let Some((mut lease, mut startup)) = Self::lease(&layout)? else {
+                continue;
+            };
+            if !restore && !startup.tabs.is_empty() {
+                continue;
+            }
+            if restore && startup.tabs.is_empty() {
+                // Keep this placement leased as a fallback. Only probe actual saved
+                // layouts beyond it, not every hole up to the largest slot number.
+                for next in Self::saved_slots(&dir, instance, index)? {
+                    let path = dir.join(format!("tabs-{instance}-{next}.json"));
+                    if let Some((file, saved)) = Self::lease(&path)?
+                        && !saved.tabs.is_empty()
+                    {
+                        (layout, lease, startup) = (path, file, saved);
+                        break;
+                    }
+                }
+            }
+            return Ok(Self {
+                startup,
+                dir,
+                layout,
+                _lease: lease,
+            });
+        }
+        Err(ErrorKind::ResourceBusy.into())
+    }
+
+    pub fn configure(
+        &self,
+        before: &Settings,
+        edit: Settings,
+        apply_fonts: impl FnOnce(&Settings) -> io::Result<()>,
+    ) -> io::Result<Settings> {
+        let _lock = Preferences::lock(&self.dir)?;
+        let mut prefs = Preferences::read(&self.dir)?;
+        if prefs.settings.needs_migration() {
+            // A running client cannot silently discard newly supplied templates.
+            return Err(io::Error::other(crate::i18n::tr(
+                "This profile has changed. Reopen it and try again.",
+            )));
+        }
+        let rollback = (edit.fonts != before.fonts || prefs.settings.fonts != before.fonts)
+            .then(|| prefs.settings.clone());
+        prefs.settings.merge(before, edit);
+        prefs.save(&self.dir)?;
+        if let Some(previous) = rollback
+            && let Err(error) = apply_fonts(&prefs.settings)
+        {
+            // Still under the same lease: restore the disk version, not the UI snapshot.
+            prefs.settings = previous;
+            prefs.save(&self.dir)?;
+            return Err(error);
+        }
+        Ok(prefs.settings)
     }
 
     pub fn remember(&self, layout: &Layout) -> io::Result<()> {
@@ -379,22 +546,144 @@ mod tests {
     use super::*;
     #[test]
     fn fallback_scrollback_does_not_reinterpret_old_host_budgets() {
-        let dir = env::temp_dir().join(format!("terraterm-scrollback-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let store = Store::in_dir(dir.clone(), "default", false).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let store = Store::in_dir(dir.to_owned(), "default", false).unwrap();
         let path = dir.join("settings.json");
         fs::write(&path, r#"{"history_mib":0}"#).unwrap();
-        let mut settings = store.settings().unwrap();
-        assert_eq!(settings.scrollback_rows, 10_000);
+        let before = Preferences::read(dir).unwrap().settings;
+        assert_eq!(before.scrollback_rows, 10_000);
+        let mut settings = before.clone();
         settings.scrollback_rows = 0;
-        store.configure(&settings).unwrap();
-        assert_eq!(store.settings().unwrap().scrollback_rows, 0);
+        store.configure(&before, settings, |_| Ok(())).unwrap();
+        assert_eq!(Preferences::read(dir).unwrap().settings.scrollback_rows, 0);
         let json: serde_json::Value = load(&path).unwrap();
         assert!(json.get("history_mib").is_none());
         fs::write(path, r#"{"scrollback_rows":100001}"#).unwrap();
-        assert_eq!(store.settings().unwrap().scrollback_rows, 100_000);
-        drop(store);
-        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            Preferences::read(dir).unwrap().settings.scrollback_rows,
+            100_000
+        );
+    }
+
+    #[test]
+    fn stale_preferences_merge_only_the_edit_and_apply_the_merged_fonts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let a = Store::in_dir(dir.path().to_owned(), "first", false).unwrap();
+        let b = Store::in_dir(dir.path().to_owned(), "second", false).unwrap();
+        fs::write(&path, r#"{"ui_font_size":14,"device_name":"old"}"#).unwrap();
+        let first = Preferences::read(a.directory()).unwrap().settings;
+        let second = Preferences::read(b.directory()).unwrap().settings;
+        let mut edit = first.clone();
+        edit.fonts = "Consolas".into();
+        edit.size = 19;
+        edit.terminal_layout.padding = 6;
+        edit.ui_font_size = None;
+        edit.device_name.clear();
+        a.configure(&first, edit, |_| Ok(())).unwrap();
+
+        let mut edit = second.clone();
+        edit.sidebar_width = Some(314);
+        edit.terminal_layout.alignment = Alignment::Top;
+        edit.replace_profiles(vec![Profile {
+            name: "shared".into(),
+            command: vec!["cmd.exe".into()],
+            cwd: None,
+        }]);
+        let mut applied = String::new();
+        let merged = b
+            .configure(&second, edit, |s| {
+                applied.clone_from(&s.fonts);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(applied, "Consolas");
+        assert_eq!(merged.profiles[0].name, "shared");
+        assert_eq!(merged.size, 19);
+        assert_eq!(merged.ui_font_size, None);
+        let saved = Preferences::read(dir.path()).unwrap().settings;
+        assert_eq!(saved.fonts, "Consolas");
+        assert_eq!(saved.sidebar_width, Some(314));
+        assert_eq!(saved.terminal_layout.padding, 6);
+        assert_eq!(saved.terminal_layout.alignment, Alignment::Top);
+        let json: serde_json::Value = load(&path).unwrap();
+        for key in ["profiles", "serials", "device_name", "ui_font_size"] {
+            assert!(json.get(key).is_none(), "{key}");
+        }
+
+        // A deliberate edit of the same field wins, even from an older snapshot.
+        let mut edit = first.clone();
+        edit.size = 22;
+        let merged = a.configure(&first, edit, |_| Ok(())).unwrap();
+        assert_eq!(merged.size, 22);
+        assert_eq!(merged.sidebar_width, Some(314));
+    }
+
+    #[test]
+    fn failed_font_change_rolls_back_to_disk_not_the_stale_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::in_dir(dir.path().to_owned(), "demo", false).unwrap();
+        let before = Preferences::read(dir.path()).unwrap().settings;
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"fonts":"Consolas","sidebar_width":350,"future":{"enabled":true}}"#,
+        )
+        .unwrap();
+        let mut edit = before.clone();
+        edit.fonts = "Unavailable".into();
+        edit.sidebar_width = Some(400);
+        let result = store.configure(&before, edit, |_| Err(io::Error::other("font error")));
+        assert_eq!(result.err().unwrap().to_string(), "font error");
+        let saved: serde_json::Value = load(&path).unwrap();
+        assert_eq!(saved["fonts"], "Consolas");
+        assert_eq!(saved["sidebar_width"], 350);
+        assert_eq!(saved["future"]["enabled"], true);
+    }
+
+    #[test]
+    fn busy_or_malformed_preferences_are_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::in_dir(dir.path().to_owned(), "demo", false).unwrap();
+        let before = Settings::default();
+        let update = || {
+            let mut edit = before.clone();
+            edit.sidebar_width = Some(311);
+            store.configure(&before, edit, |_| Ok(()))
+        };
+        let path = dir.path().join("settings.json");
+        let lock = Preferences::lock(dir.path()).unwrap();
+        assert_eq!(update().err().unwrap().kind(), ErrorKind::WouldBlock);
+        assert!(!path.exists());
+        drop(lock);
+        fs::write(&path, r#"{"size":"invalid"}"#).unwrap();
+        assert_eq!(update().err().unwrap().kind(), ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(path).unwrap(), r#"{"size":"invalid"}"#);
+    }
+
+    #[test]
+    fn only_successful_migration_can_remove_legacy_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::in_dir(dir.path().to_owned(), "demo", false).unwrap();
+        let before = Preferences::read(dir.path()).unwrap().settings;
+        let path = dir.path().join("settings.json");
+        let legacy = r#"{"profiles":[{"name":"old","command":["cmd.exe"]}],"size":17}"#;
+        fs::write(&path, legacy).unwrap();
+        let mut edit = before.clone();
+        edit.sidebar_width = Some(320);
+        assert!(store.configure(&before, edit, |_| Ok(())).is_err());
+        assert!(Store::preferences(dir.path(), |_| Err(io::Error::other("offline"))).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        Store::preferences(dir.path(), |s| {
+            s.default_profile.clone_from(&s.profiles[0].name);
+            Ok(())
+        })
+        .unwrap();
+        let saved: serde_json::Value = load(&path).unwrap();
+        assert!(saved.get("profiles").is_none());
+        assert_eq!(saved["default_profile"], "old");
+        assert_eq!(saved["size"], 17);
     }
 
     #[test]
@@ -491,17 +780,78 @@ mod tests {
                 ..Layout::default()
             })
             .unwrap();
-        let mut settings = store.settings().unwrap();
+        let before = Settings::default();
+        let mut settings = before.clone();
         settings.restore = false;
         settings.sidebar_width = Some(355);
-        store.configure(&settings).unwrap();
+        store.configure(&before, settings, |_| Ok(())).unwrap();
         let second = open();
         assert!(second.startup.window.is_none() && !second.startup.sidebar_pinned);
         drop(store);
         let again = open();
         assert_eq!(again.startup.window, Some(normal));
         assert!(again.startup.sidebar_pinned);
-        assert_eq!(again.settings().unwrap().sidebar_width, Some(355));
+        assert_eq!(
+            Preferences::read(dir.path())
+                .unwrap()
+                .settings
+                .sidebar_width,
+            Some(355)
+        );
+    }
+
+    #[test]
+    fn restore_prefers_unleased_resident_tabs_then_the_first_free_placement() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |restore| Store::in_dir(dir.path().to_owned(), "demo", restore).unwrap();
+        let source = open(false);
+        let destination = open(false);
+        let empty = Layout {
+            window: Some(WindowPlacement {
+                x: 25.,
+                y: 50.,
+                width: 850.,
+                height: 600.,
+                maximized: false,
+            }),
+            ..Layout::default()
+        };
+        let moved = Layout {
+            tabs: vec![Bookmark {
+                name: "resident".into(),
+                label: "cmd".into(),
+                pid: 72,
+                session_id: None,
+            }],
+            ..Layout::default()
+        };
+        source.remember(&empty).unwrap();
+        destination.remember(&moved).unwrap();
+        drop((source, destination));
+
+        let restored = open(true);
+        assert_eq!(restored.startup.tabs, moved.tabs);
+        let fallback = open(true);
+        assert!(fallback.startup.tabs.is_empty());
+        assert_eq!(fallback.startup.window, empty.window);
+        drop((restored, fallback));
+
+        let explicit = open(false);
+        assert_eq!(explicit.startup.window, empty.window);
+        assert!(explicit.startup.tabs.is_empty());
+        assert_eq!(open(true).startup.tabs, moved.tabs);
+        drop(explicit);
+
+        // A sparse high slot must not create leases for the gap. A longer
+        // instance name sharing the prefix is not part of this namespace.
+        let path = dir.path().join("tabs-demo-1.json");
+        fs::rename(path, dir.path().join("tabs-demo-900000.json")).unwrap();
+        save(&dir.path().join("tabs-demo-other-2.json"), &moved).unwrap();
+        let sparse = open(true);
+        assert_eq!(sparse.startup.tabs, moved.tabs);
+        assert_eq!(sparse.layout, dir.path().join("tabs-demo-900000.json"));
+        assert!(!dir.path().join("tabs-demo-2.lock").exists());
+        assert_eq!(open(true).startup.window, empty.window);
     }
 
     #[test]

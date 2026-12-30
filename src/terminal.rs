@@ -1,3 +1,5 @@
+mod outbound;
+
 use crate::i18n::tr;
 use cpui::Waker;
 use reconsole::{
@@ -616,6 +618,7 @@ pub(crate) fn window_title(text: &str) -> Option<&str> {
 
 pub struct Terminal {
     transport: Transport,
+    outbound: outbound::Outbound,
     stream: Stream,
     scrollback_rows: u32,
     pub screen: Screen,
@@ -746,6 +749,7 @@ impl Terminal {
         Self {
             screen: Screen::with_history(size, stream.pages.is_some(), rows),
             transport,
+            outbound: Default::default(),
             stream,
             scrollback_rows,
             activity: activity::IDLE,
@@ -772,24 +776,23 @@ impl Terminal {
     pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
         #[cfg(terra_perf)]
         let start = Instant::now();
-        let result = match &self.transport {
-            Transport::Hosted(host) => host.stream.input(bytes),
-            Transport::Ssh(client) => client.input(bytes),
-            Transport::Shared(client) => client.input(bytes),
-        };
+        self.outbound
+            .input(&self.transport, bytes)
+            .inspect_err(|e| {
+                if e.kind() != io::ErrorKind::WouldBlock {
+                    crate::diagnostics::error("terminal.input", e.kind());
+                }
+            })?;
         #[cfg(terra_perf)]
         crate::perf::input(bytes.len(), start.elapsed());
-        result.inspect_err(|e| crate::diagnostics::error("terminal.input", e.kind()))
+        Ok(())
     }
 
     pub fn resize(&mut self, size: Size, old: Size) -> io::Result<()> {
         if !self.screen.closed && (size.cols != old.cols || size.rows != old.rows) {
-            match &self.transport {
-                Transport::Hosted(host) => host.stream.resize(size.cols, size.rows),
-                Transport::Ssh(client) => client.resize(size.cols, size.rows),
-                Transport::Shared(client) => client.resize(size.cols, size.rows),
-            }
-            .inspect_err(|e| crate::diagnostics::error("terminal.resize", e.kind()))?;
+            self.outbound
+                .resize(&self.transport, size.cols, size.rows)
+                .inspect_err(|e| crate::diagnostics::error("terminal.resize", e.kind()))?;
         }
         self.screen.resize(size);
         Ok(())
@@ -802,6 +805,7 @@ impl Terminal {
         }
         #[cfg(terra_perf)]
         let (started, mut bytes, mut commits) = (Instant::now(), 0, 0);
+        let can_read = self.outbound.flush(&self.transport)?;
         // Rearm before receiving: a concurrent enqueue either belongs to this
         // bounded batch or leaves a wake for the next, even when minimized.
         let mut received = 0;
@@ -841,8 +845,15 @@ impl Terminal {
             result
         };
         match &mut self.transport {
+            _ if !can_read => {}
             Transport::Ssh(client) => {
-                (received, screen.closed) = client.drain(|data| screen.feed(data))?;
+                (received, screen.closed) = client.drain(|data| {
+                    #[cfg(terra_perf)]
+                    {
+                        bytes += data.len();
+                    }
+                    screen.feed(data);
+                })?;
             }
             Transport::Shared(client) => {
                 (received, screen.closed) = client.drain(receive)?;
@@ -909,15 +920,10 @@ impl Terminal {
         }
         // Don't wait for a synchronized frame or another read: changing the
         // palette can itself enqueue a light/dark notification (mode 2031).
-        let responses = screen.term.take_responses();
-        if !responses.is_empty() && !screen.closed {
-            match &self.transport {
-                Transport::Hosted(host) => host
-                    .stream
-                    .input(&responses)
-                    .inspect_err(|e| host.log.end("reply", Some(e)))?,
-                Transport::Ssh(client) => client.input(&responses)?,
-                Transport::Shared(client) => client.input(&responses)?,
+        if can_read && !screen.closed {
+            let responses = screen.term.take_responses();
+            if !responses.is_empty() {
+                self.outbound.reply(&self.transport, responses)?;
             }
         }
         #[cfg(terra_perf)]

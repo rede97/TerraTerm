@@ -170,10 +170,11 @@ impl Pane {
 
     fn send(&mut self) -> io::Result<()> {
         if !self.input.is_empty() && !self.closed() {
-            self.terminal.input(&self.input)?;
+            let result = self.terminal.input(&self.input);
             if self.input.capacity() > 65536 {
                 self.input = Vec::new();
             }
+            return result;
         }
         Ok(())
     }
@@ -275,10 +276,14 @@ impl Pane {
             ui.request_repaint();
         }
         match self.send() {
-            Err(e) if dropped && e.kind() == io::ErrorKind::WouldBlock => {
-                // A remote paste reserves the entire input queue atomically.
-                ui.toast(tr("The input queue is full. No paths were inserted."))
-                    .danger();
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // Rejected user input must not replay later in another prompt.
+                ui.toast(if dropped {
+                    tr("The input queue is full. No paths were inserted.")
+                } else {
+                    tr("Input not sent. Wait for the queue to clear or paste less text.")
+                })
+                .danger();
                 Ok(())
             }
             result => result,

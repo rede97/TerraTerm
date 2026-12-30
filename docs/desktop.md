@@ -29,11 +29,13 @@ Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop 
 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
+git clone https://github.com/rede97/ReConsole.git console_test
+git -C console_test checkout --detach 7b10d8820beeec5e12c8fe0cb6653c89936dff4d
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-This development build needs the matching ReConsole checkout at `../console_test`. Building TerraTerm **does not build the host or service**. Follow ReConsole's build instructions and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/7b10d8820beeec5e12c8fe0cb6653c89936dff4d/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -131,6 +133,8 @@ Windows, tabs and lists using the same login and route share a connection. It di
 
 Interactive remote tabs use the title set by the running program. Reconnecting restores the current screen and title without replaying old commands. Existing sessions keep the host they started with.
 
+If a Remote or built-in SSH tab reports **Input not sent**, that input was rejected as a whole. The tab stays connected. Wait for the queue to drain or paste a smaller block; TerraTerm does not resend rejected input automatically.
+
 For future logins, choose **Configure host → Install SSH public key** on the connected host. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
 
 Shift-click a free session to view it without taking input. Unpinning a host does not remove SSH keys.
@@ -192,7 +196,7 @@ ReConsole merges launches with identical arguments and initial directory, or ser
 
 ## Sessions and tabs
 
-Except for built-in russh, new terminals start as unmarked ReConsole sessions. Click the **tab number** to keep it running in the background. The square turns into a blue-gray planet with a white sun. Click again to unmark it. Neither action restarts the process or changes launch history.
+Local shells, local OpenSSH and serial terminals start as unmarked sessions hosted by the local ReConsole. Click the **tab number** to mark a tab persistent; click again to unmark it. Neither action restarts the process or changes launch history. The close and restore rules below apply to these locally hosted tabs. Closing a direct russh tab ends its SSH connection. Closing a Remote or read-only tab disconnects only that client, not the host. Neither kind is saved in the local restore list.
 
 Hover over a tab to see its full title and session information without switching tabs. The close dialog shows the number and title of the tab you clicked above its session ID and host PID.
 
@@ -203,11 +207,11 @@ Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **
 | Action | What happens to the process | Next launch |
 | --- | --- | --- |
 | Close a window with only persistent tabs | Keeps running in the background | By default, reconnects in tab order with the active tab restored. |
-| Close a window with unmarked tabs | **End unmarked** stops only those tabs. **Detach all** makes all tabs persistent. | Reconnects to the tabs kept running by default. |
-| Click the unlink icon, press `Ctrl+]` or choose **Detach** | Makes the session persistent and removes its tab | Reconnect manually from Sessions. |
+| Close a window with unmarked tabs | **End unmarked** stops only unmarked local hosted sessions. **Detach all** keeps all locally hosted tabs. | Reconnects to the tabs kept running by default. |
+| Click the unlink icon, press `Ctrl+]` or choose **Detach** | Leaves the process running but removes the tab from the window and its restore list. | Reconnect manually from Sessions. |
 | Hold `Alt` and click the red `×` instead of unlink, or choose **Abort** | Terminates | The tab stays closed. |
 
-To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. TerraTerm only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
+To turn off automatic reconnection, go to **Settings → General → Reconnect tabs on startup**. Without launch arguments, TerraTerm prefers a free window layout with saved tabs in the current instance. It only reconnects to a matching, running session that no other window is using. It never reruns an exited command. Processes do not survive a system reboot.
 
 **Open default terminal on startup** is a separate General setting. When no tabs are restored, turn it off to start on the shortcuts page instead. Explicit launches such as `--new`, `--cwd` and `--profile` still work. With no tabs open, click an action or use its current shortcut to choose a terminal, reopen recent launches, find sessions or search commands.
 
@@ -252,7 +256,9 @@ Hold `Ctrl` over a link to preview its destination, then click to open it. HTTP(
 | `Ctrl+Shift+B` | Toggle sidebar |
 | `Ctrl+Shift+R` | Running sessions |
 | `Ctrl+Shift+H` | Recent launches |
-| `Ctrl+Shift+F` | Find text in the terminal |
+| `Ctrl+Shift+F` | Find text in the contiguous range of loaded rows |
+| `Ctrl+Shift+C` / `Ctrl+Shift+A` | Copy the selection / select all contiguous loaded rows |
+| `Ctrl+Shift+N` / `Ctrl+Shift+Tab` | New window / switch to the least recently used tab |
 | `Ctrl+Shift+L` | Port forwarding for the current russh connection |
 | `Ctrl+W` / `Ctrl+]` | Choose whether to end or detach / detach immediately |
 | `Ctrl+,` | Open the settings window |
@@ -275,9 +281,11 @@ Run these examples from the directory containing `terraterm.exe`:
 
 `-- PROGRAM ...` and `--ssh` tabs can be marked persistent just like local shells. ReConsole stores launch arguments. Keep passwords, tokens, and private key material out of command lines. Let OpenSSH handle SSH authentication.
 
-TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`.
+TerraTerm stores settings and window layouts in `%LOCALAPPDATA%\TerraTerm\`. `--instance` separates sessions and layouts, not preferences. Independent processes merge changes to different preferences when saving; for the same preference, the last successful edit wins.
 
 ## Build and package
+
+Prepare the sibling SDK first, as described in **Build from source** under [Quick start](#quick-start). See [AGENTS.md](../AGENTS.md) for the development guide and [PLAN.md](../PLAN.md) for design priorities.
 
 ```powershell
 cargo check --locked --all-targets
@@ -285,7 +293,7 @@ cargo test --locked --lib --bin terraterm
 cargo build --locked --release --bins
 ```
 
-For a local release build, put the same runtime files in `target\release\`. In Git Bash run `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer` with a trusted host archive and its SHA-256 digest. The script builds the matching manager and verifies a pinned portable Inno Setup compiler. Both the installer and portable ZIP go to `target/dist/`. Omit `--installer` for the ZIP only. CI releases using path dependencies require a full `reconsole_rev` commit SHA. Set `core_rev` to the corresponding title-capable Core SDK commit.
+For a local release build, put the same runtime files in `target\release\`. In Git Bash run `bash tools/package.sh PATH/reconsole-tty-windows-x64.zip SHA256 --installer` with a trusted host archive and its SHA-256 digest. The script builds the matching manager and launcher and verifies a pinned portable Inno Setup compiler. Both the installer and portable ZIP go to `target/dist/`. Omit `--installer` for the ZIP only. CI releases using path dependencies require a full `reconsole_rev` commit SHA. Leave `core_rev` blank to use the workflow's pinned Core SDK revision.
 
 ### Optional terminal release checks
 

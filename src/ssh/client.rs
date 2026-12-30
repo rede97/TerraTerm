@@ -159,8 +159,8 @@ impl Connection {
         Ok((n, false))
     }
 
-    fn send(&self, command: Command) -> io::Result<()> {
-        self.commands.try_send(command).map_err(|e| match e {
+    fn reserve(&self) -> io::Result<mpsc::Permit<'_, Command>> {
+        self.commands.try_reserve().map_err(|e| match e {
             mpsc::error::TrySendError::Closed(_) => io::ErrorKind::BrokenPipe.into(),
             mpsc::error::TrySendError::Full(_) => io::ErrorKind::WouldBlock.into(),
         })
@@ -169,21 +169,24 @@ impl Connection {
         if !self.ready {
             return Ok(());
         }
-        self.send(Command::Input(Bytes::copy_from_slice(bytes)))
+        self.reserve()?
+            .send(Command::Input(Bytes::copy_from_slice(bytes)));
+        Ok(())
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        self.send(Command::Resize(cols, rows))
+        self.reserve()?.send(Command::Resize(cols, rows));
+        Ok(())
     }
     pub fn change(&mut self, rule: Forward, add: bool) -> io::Result<()> {
         rule.validate()?;
         if !self.ready || self.busy {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        self.send(if add {
+        self.reserve()?.send(if add {
             Command::Add(rule)
         } else {
             Command::Remove(rule)
-        })?;
+        });
         self.busy = true;
         self.error = None;
         Ok(())
@@ -346,7 +349,7 @@ async fn handshake(
         )
         .await
         .map_err(|_| russh::Error::ConnectionTimeout)??;
-        return negotiate(host, known, login, tunnel.into_stream()).await;
+        return negotiate(host, known, login, tunnel.into_stream(), TIMEOUT).await;
     }
     let tcp = timeout(
         TIMEOUT,
@@ -355,7 +358,7 @@ async fn handshake(
     .await
     .map_err(|_| russh::Error::ConnectionTimeout)??;
     tcp.set_nodelay(true)?;
-    negotiate(host, known, login, tcp).await
+    negotiate(host, known, login, tcp, TIMEOUT).await
 }
 
 async fn negotiate(
@@ -363,6 +366,7 @@ async fn negotiate(
     known: &Path,
     login: &Login<'_>,
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    network_timeout: Duration,
 ) -> Result<RemoteHandle, russh::Error> {
     let config = client::Config {
         keepalive_interval: Some(TIMEOUT),
@@ -379,18 +383,18 @@ async fn negotiate(
     };
     let mut session = std::pin::pin!(client::connect_stream(Arc::new(config), stream, handler));
     tokio::select! {
-        result = &mut session => result,
+        result = timeout(network_timeout, &mut session) => result,
         Ok(offer) = offer => {
+            // User confirmation has no network deadline. Start a fresh one
+            // when russh can resume the key exchange.
             if !verify_key(host, known, &offer.key, login).await.unwrap_or(false) {
                 return Err(russh::Error::UnknownKey);
             }
             let _ = offer.accept.send(());
-            session.await
-        }
-        _ = tokio::time::sleep(TIMEOUT), if matches!(login, Login::Remote(_)) => {
-            Err(russh::Error::ConnectionTimeout)
+            timeout(network_timeout, session).await
         }
     }
+    .map_err(|_| russh::Error::ConnectionTimeout)?
 }
 
 async fn connect(
@@ -574,12 +578,12 @@ async fn run(
     known: PathBuf,
     cols: u16,
     rows: u16,
-    mut commands: mpsc::Receiver<Command>,
+    commands: mpsc::Receiver<Command>,
     output: &Output,
 ) -> Result<()> {
     let routes = Routes::default();
     let handle = connect(host, None, &known, Login::Terminal(output, &routes)).await?;
-    let mut channel = handle.channel_open_session().await?;
+    let channel = handle.channel_open_session().await?;
     channel
         .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
         .await?;
@@ -591,30 +595,30 @@ async fn run(
     }
     output.send(Event::Rules(forwards.list(), None)).await?;
     crate::diagnostics::event("ssh.terminal.ready");
-    loop {
-        tokio::select! {
-            cmd = commands.recv() => match cmd {
-                None => break,
-                Some(Command::Input(data)) => channel.data_bytes(data).await?,
-                Some(Command::Resize(cols,rows)) => channel.window_change(cols.into(),rows.into(),0,0).await?,
-                Some(op) => {
-                    let result = match op {
-                        Command::Add(rule) => forwards.add(&handle,rule).await,
-                        Command::Remove(rule) => forwards.remove(&handle,&rule).await,
-                        _ => unreachable!(),
-                    };
-                    output.send(Event::Rules(forwards.list(),result.err().map(|e|e.to_string()))).await?;
+    pump(channel, handle, forwards, commands, output).await
+}
+
+async fn pump(
+    channel: russh::Channel<client::Msg>,
+    handle: Arc<RemoteHandle>,
+    mut forwards: Forwards,
+    mut commands: mpsc::Receiver<Command>,
+    output: &Output,
+) -> Result<()> {
+    let (mut reader, writer) = channel.split();
+    let read = async {
+        loop {
+            match reader.wait().await {
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    output.send(Event::Data(data)).await?;
                 }
-            },
-            event = channel.wait() => match event {
-                Some(ChannelMsg::Data {data} | ChannelMsg::ExtendedData {data,..}) => output.send(Event::Data(data)).await?,
                 Some(ChannelMsg::Eof | ChannelMsg::Close) => {
                     crate::diagnostics::event("ssh.terminal.closed");
-                    break;
+                    return Ok(());
                 }
                 None => {
                     crate::diagnostics::event("ssh.disconnected");
-                    break;
+                    return Ok(());
                 }
                 Some(ChannelMsg::Failure) => {
                     crate::diagnostics::event("ssh.terminal.rejected");
@@ -623,6 +627,39 @@ async fn run(
                 _ => {}
             }
         }
+    };
+    let write = async {
+        while let Some(command) = commands.recv().await {
+            // Wake even a minimized UI to retry pending VT replies and
+            // resizes as soon as the full queue has a free slot.
+            if commands.capacity() == 1 {
+                output.wake.wake();
+            }
+            let result = match command {
+                Command::Input(data) => {
+                    writer.data_bytes(data).await?;
+                    continue;
+                }
+                Command::Resize(cols, rows) => {
+                    writer.window_change(cols.into(), rows.into(), 0, 0).await?;
+                    continue;
+                }
+                Command::Add(rule) => forwards.add(&handle, rule).await,
+                Command::Remove(rule) => forwards.remove(&handle, &rule).await,
+            };
+            let error = result.err().map(|e| e.to_string());
+            output.send(Event::Rules(forwards.list(), error)).await?;
+        }
+        Ok(())
+    };
+
+    // Race the two loops, not individual writes: a paste can span many SSH
+    // windows. Keep draining output without cancelling or replaying its prefix.
+    tokio::select! {
+        result = read => result,
+        result = write => result,
     }
-    Ok(())
 }
+
+#[cfg(test)]
+mod tests;
