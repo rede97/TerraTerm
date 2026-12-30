@@ -66,7 +66,7 @@ jobs:
           if all(deps[name].get("path") == f"../console_test/crates/{name}" for name in names):
               if os.environ.get("PUBLISH") == "true" and not requested:
                   raise SystemExit("Publishing with path dependencies requires reconsole_rev")
-              rev = requested or "a1450ce3b4b6bf3315550a0efe9709495ea1b533"
+              rev = requested or "7b10d8820beeec5e12c8fe0cb6653c89936dff4d"
           else:
               rev = deps["reconsole"].get("rev", "")
               if not re.fullmatch("[a-f0-9]{40}", rev) or any(

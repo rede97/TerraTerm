@@ -3,7 +3,7 @@
   <h1>TerraTerm</h1>
   <p><strong>Close the window. Keep the shell.</strong></p>
   <p>A native Windows terminal for local shells, SSH and serial ports, with an Android companion.</p>
-  <p><a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe"><strong>Windows x64 installer</strong></a> · <a href="https://github.com/rede97/TerraTerm/releases/tag/v0.2.0-beta.4">Beta installer &amp; portable ZIP</a> · <a href="https://github.com/rede97/TerraTerm/releases">All releases</a> · <a href="README_CN.md">简体中文</a></p>
+  <p><a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe"><strong>Windows x64 installer</strong></a> · <a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-windows-x64.zip">Portable ZIP</a> · <a href="https://github.com/rede97/TerraTerm/releases">All releases</a> · <a href="README_CN.md">简体中文</a></p>
 </div>
 
 ![TerraTerm showing three tabs, the session sidebar and a running terminal](docs/images/workspace.png)

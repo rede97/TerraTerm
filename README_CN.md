@@ -3,7 +3,7 @@
   <h1>TerraTerm</h1>
   <p><strong>关掉窗口，回来继续。</strong></p>
   <p>Windows 原生终端，集成本地 Shell、SSH 和串口，也能用 Android 手机接回远程会话。</p>
-  <p><a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe"><strong>Windows x64 安装包</strong></a> · <a href="https://github.com/rede97/TerraTerm/releases/tag/v0.2.0-beta.4">Beta 安装包与便携版</a> · <a href="https://github.com/rede97/TerraTerm/releases">全部版本</a> · <a href="README.md">English</a></p>
+  <p><a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-setup-x64.exe"><strong>Windows x64 安装包</strong></a> · <a href="https://github.com/rede97/TerraTerm/releases/latest/download/terraterm-windows-x64.zip">便携版 ZIP</a> · <a href="https://github.com/rede97/TerraTerm/releases">全部版本</a> · <a href="README.md">English</a></p>
 </div>
 
 ![TerraTerm 的多标签、会话侧栏和运行中的终端](docs/images/workspace.png)
