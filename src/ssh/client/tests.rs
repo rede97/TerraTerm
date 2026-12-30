@@ -112,7 +112,10 @@ async fn silent_server_times_out_before_identification_for_both_logins() {
     let routes = Routes::default();
     let (questions, _answers) = mpsc::unbounded_channel();
     let host = Host::default();
-    for login in [Login::Terminal(&output, &routes), Login::Remote(questions)] {
+    for login in [
+        Login::Terminal(&output, &routes),
+        Login::Remote(questions, Default::default()),
+    ] {
         let (stream, _silent_peer) = duplex(1024);
         let result = timeout(
             Duration::from_secs(1),

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm
 
+import io.github.rede97.reconsole.Compression
+import io.github.rede97.reconsole.Feature
 import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.Negotiated
+import io.github.rede97.reconsole.ProtocolVersion
 import io.github.rede97.reconsole.validIdentifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +23,32 @@ class HostTest {
         assertNull(second.copy(service = "default").problem(hosts))
         assertNull(second.copy(user = "other").problem(hosts))
         assertNull(lab.copy(alias = "New name").problem(hosts))
+    }
+
+    @Test fun oldHostsUseAutoAndCompressionEditsKeepTrustAndDedicatedKeys() {
+        val trusted = lab.copy(authentication = Authentication.HostKey, pin = "SSH", keyFingerprint = "dedicated",
+            keyInstalled = true, platform = HostPlatform.Linux)
+        assertEquals(Compression.Auto, restoreCompression(""))
+        assertEquals(Compression.Auto, restoreCompression("unknown"))
+        for (mode in Compression.entries) {
+            val draft = lab.copy(authentication = trusted.authentication, compression = restoreCompression(mode.name))
+            val edited = draft.edited(trusted)
+            assertEquals(trusted.copy(compression = mode), edited)
+            assertTrue(edited.sameTarget(trusted))
+            assertEquals(Host.Problem.Duplicate, edited.copy(id = "other").problem(listOf(trusted)))
+        }
+    }
+
+    @Test fun optionalCompressionDoesNotMakeOlderHostsLookLimited() {
+        val supported = Negotiated("test", "windows", ProtocolVersion.CURRENT, Feature.entries.toSet())
+        val older = supported.copy(features = supported.features - Feature.Zstd)
+        for (mode in Compression.entries) {
+            val host = lab.copy(compression = mode)
+            assertFalse(supported.limitedFor(host))
+            assertEquals(mode == Compression.On, older.limitedFor(host))
+            assertEquals(mode == Compression.On, older.missingFor(host, Feature.Zstd))
+            assertTrue(older.copy(features = older.features - Feature.Recent).limitedFor(host))
+        }
     }
 
     @Test fun changingTheTargetNeverTransfersAnSshIdentity() {

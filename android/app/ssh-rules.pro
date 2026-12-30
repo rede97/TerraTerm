@@ -8,6 +8,9 @@
 -keep,allowoptimization class com.jcraft.jsch.UserAuthPublicKey { <init>(); }
 -keep,allowoptimization class com.jcraft.jsch.UserAuthPassword { <init>(); }
 
+# zstd-jni binds by name and uses a field updater for context lifetime.
+-keep class com.github.luben.zstd.** { *; }
+
 # Optional desktop integrations: Pageant, Unix sockets, GSSAPI, logging and BC LDAP.
 -dontwarn com.sun.jna.**
 -dontwarn org.newsclub.net.unix.**

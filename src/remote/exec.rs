@@ -25,6 +25,7 @@ const EXIT: Duration = Duration::from_secs(5);
 pub(super) struct Exec {
     pub(super) input: Arc<ChannelWriteHalf<Msg>>,
     pub(super) output: SshOutput,
+    pub(super) ssh_compressed: bool,
 }
 
 pub(super) struct SshOutput {
@@ -90,6 +91,7 @@ impl Exec {
             mut reader,
             writer,
             lease,
+            ssh_compressed,
         } = client.channel(&target.host, &target.jumps).await?;
         timeout(EXEC, async {
             writer
@@ -105,6 +107,7 @@ impl Exec {
         .map_err(timed_out)??;
         Ok(Self {
             input: writer,
+            ssh_compressed,
             output: SshOutput {
                 reader,
                 pending: Bytes::new(),

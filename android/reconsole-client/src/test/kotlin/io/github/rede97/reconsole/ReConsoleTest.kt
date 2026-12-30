@@ -27,7 +27,7 @@ internal fun ByteBuffer.readObject(): JsonObject {
 
 internal fun ByteBuffer.expectHello(name: String, app: String = "terraterm", platform: String = "android") {
     val expected = """{"op":"hello","client":{"name":"$name","app":"$app","platform":"$platform"},
-        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key","status"]}"""
+        "protocol":{"major":2,"minor":0},"capabilities":["scrollback","observe","recent","install_key","status","zstd"]}"""
     assertEquals(JsonParser.parseString(expected), readObject())
 }
 
@@ -217,6 +217,7 @@ class ReConsoleTest {
         val common = """["scrollback","recent","install_key","status"]"""
         val linux = peer("linux", common)
         assertFalse(linux.limited)
+        assertTrue(linux.missing(Feature.Zstd))
         assertFalse(linux.missing(Feature.Observe))
         assertTrue(peer("linux", """["recent","install_key","status"]""").limited)
         assertTrue(peer("linux", """["scrollback","recent","status"]""").limited)

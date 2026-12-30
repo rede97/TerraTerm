@@ -30,12 +30,12 @@ Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach 7b10d8820beeec5e12c8fe0cb6653c89936dff4d
+git -C console_test checkout --detach ba692eeb78dcebf914c4cf2da80ce5683d063dd3
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/7b10d8820beeec5e12c8fe0cb6653c89936dff4d/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/ba692eeb78dcebf914c4cf2da80ce5683d063dd3/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
@@ -112,6 +112,14 @@ Stopping or restarting the manager disconnects clients but leaves hosted session
 The **remote computer** needs an SSH server. On Windows, Setup adds the installation folder to the current user's `PATH` automatically. For a portable ZIP, add the trusted folder to the SSH account's `PATH` yourself. In a new SSH session run `where.exe reconsole.exe` to check which copy is found first, especially if you also installed standalone ReConsole.
 
 **Remote → Add remote host** accepts enabled, saved hosts only. Select the host and service name (`default` unless changed), then choose **Add and connect**. SSH is the only login. Make sure `reconsole` is on the server’s non-interactive SSH `PATH`.
+
+Set **Transfer compression** when adding a host, or open **Configure host → Transfer compression**. Each pinned host and service has its own setting. It applies the next time you create or attach an interactive terminal, without changing open tabs or requiring a new SSH login.
+
+- **Auto** (default, including existing entries) uses Zstd if the remote service supports it and SSH has not already negotiated download compression.
+- **Off** never requests Zstd. This is useful on a fast LAN. It does not disable SSH compression.
+- **On** requires Zstd even if SSH compression is active. If unavailable, update the remote ReConsole service and bridge, or select Auto or Off.
+
+Only terminal output is compressed. Keystrokes, pastes, history pages, read-only views and host monitoring are unchanged. A damaged stream stops that attachment instead of switching formats or replaying commands. System OpenSSH tabs still use their own `Compression` setting (`ssh -C`); Remote does not run `ssh.exe`.
 
 Desktop and Android show the host name, SSH address, and connection status next to the service name on three lines. **Limit** means the host is connected with reduced functionality. Hover over the host on Desktop or open Host details on Android to see the software release, negotiated protocol and limitations.
 

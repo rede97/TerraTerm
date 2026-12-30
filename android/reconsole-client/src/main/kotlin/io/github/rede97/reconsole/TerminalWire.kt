@@ -79,9 +79,9 @@ fun ReConsole.removeProfile(bridge: Bridge, original: ShellProfile) {
 fun ReConsole.recent(bridge: Bridge): List<RecentLaunch> =
     ReConsoleJson.recent(request(bridge, "recent.list").input.frame(ReConsoleJson.MAX_RECENT_REPLY))
 
-fun ReConsole.replay(bridge: Bridge, id: String): SessionRef {
+fun ReConsole.replay(bridge: Bridge, id: String, compression: Compression = Compression.Auto): SessionRef {
     require(validIdentifier(id))
-    val reply = request(bridge, "recent.start") { addProperty("id", id) }
+    val reply = request(bridge, "recent.start", compression) { addProperty("id", id) }
     return ReConsoleJson.launched(reply.input.frame())
 }
 
@@ -90,11 +90,12 @@ fun ReConsole.launch(
     catalog: ShellCatalog,
     profile: ShellProfile,
     cwd: String,
+    compression: Compression = Compression.Auto,
 ): SessionRef {
     require(profile in catalog.profiles && !profile.serial)
     require(catalog.validDirectory(cwd))
     val saved = profile.kind == ProfileKind.Saved
-    val reply = request(bridge, if (saved) "profile.start" else "start") {
+    val reply = request(bridge, if (saved) "profile.start" else "start", compression) {
         addProperty("history_default", true)
         addProperty("history", "0")
         addProperty("cwd", cwd)
@@ -112,22 +113,33 @@ private fun requireGrid(cols: Int, rows: Int) = require(cols in 2..500 && rows i
 internal fun SessionRef.validate() = require(validIdentifier(name) && pid in 1..0xffff_ffffL)
 
 /** The caller retains the interactive channel. Never infer record framing from the first VT bytes. */
-fun ReConsole.attach(bridge: Bridge, target: SessionRef, cols: Int, rows: Int): TerminalReader {
+fun ReConsole.attach(
+    bridge: Bridge,
+    target: SessionRef,
+    cols: Int,
+    rows: Int,
+    compression: Compression = Compression.Auto,
+    sshCompressed: Boolean = false,
+): TerminalReader {
     target.validate()
     requireGrid(cols, rows)
-    val reply = request(bridge, "attach_for") { server ->
+    var compressed = false
+    val reply = request(bridge, "attach_for", compression) { server ->
         addProperty("name", target.name)
         addProperty("pid", target.pid)
         addProperty("cols", cols)
         addProperty("rows", rows)
         if (Feature.Scrollback in server.features) addProperty("view", 1)
+        compressed = when (compression) {
+            Compression.Off -> false
+            Compression.Auto -> !sshCompressed && Feature.Zstd in server.features
+            Compression.On -> true
+        }
+        if (compressed) addProperty("compression", Feature.Zstd.wire)
     }
     val ack = reply.input.frame(64 * 1024)
-    val view = if (Feature.Scrollback in reply.server.features) ReConsoleJson.view(ack) else {
-        ReConsoleJson.acknowledge(ack)
-        ViewCapabilities()
-    }
-    return TerminalReader(reply.input, view)
+    val view = ReConsoleJson.view(ack, Feature.Scrollback in reply.server.features, compressed)
+    return TerminalReader(reply.input, view, compressed)
 }
 
 fun ReConsole.historyPage(bridge: Bridge, target: SessionRef, query: HistoryQuery): List<HistoryLine> {

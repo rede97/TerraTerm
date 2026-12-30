@@ -43,6 +43,12 @@ impl Trace {
     pub fn from_bridge(mut input: impl Read) -> io::Result<Self> {
         let reply = reconsole_protocol::read_frame(&mut input, 64 << 10)?;
         let reply: Value = serde_json::from_slice(&reply).map_err(|_| ErrorKind::InvalidData)?;
+        if reply["ok"].get("compression").is_some() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "capture an attachment with compression off",
+            ));
+        }
         let caps = if reply["ok"] == true {
             Capabilities::default()
         } else {

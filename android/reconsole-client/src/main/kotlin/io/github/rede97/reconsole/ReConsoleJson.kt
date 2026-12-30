@@ -104,6 +104,7 @@ internal object ReConsoleJson {
                     throw RemoteError(Failure.Service)
                 }
                 "ok" -> result = read()
+                "compression" -> invalid() // Only inside the attach_for ok object.
                 else -> skipValue()
             }
         }
@@ -341,15 +342,20 @@ internal object ReConsoleJson {
             memory ?: invalid(), gpus ?: invalid(), manager ?: invalid())
     }
 
-    fun view(bytes: ByteArray): ViewCapabilities = reply(bytes) {
+    fun view(bytes: ByteArray, requestedView: Boolean, compressed: Boolean): ViewCapabilities = reply(bytes) {
         if (peek() == JsonToken.BOOLEAN) {
-            if (!nextBoolean()) invalid()
+            if (compressed || !nextBoolean()) invalid()
             return@reply ViewCapabilities()
         }
         var id: String? = null
         var activity = false
+        var zstd = false
         fields {
             when (it) {
+                "compression" -> {
+                    if (text() != Feature.Zstd.wire) invalid()
+                    zstd = true
+                }
                 "scrollback" -> {
                     var version: Int? = null
                     fields { field ->
@@ -368,7 +374,8 @@ internal object ReConsoleJson {
                 else -> skipValue()
             }
         }
-        if (id == null && !activity) invalid()
+        val framed = id != null || activity
+        if (zstd != compressed || (framed && !requestedView) || (!framed && !zstd)) invalid()
         ViewCapabilities(id, activity)
     }
 

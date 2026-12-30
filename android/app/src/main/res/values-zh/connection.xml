@@ -2,6 +2,12 @@
     <string name="host_help">点按主机可查看详情、编辑连接配置，或管理安全与信任。</string>
     <string name="host_connection">连接信息</string>
     <string name="host_advanced">高级 · ReConsole</string>
+    <string name="download_compression">终端下行压缩（Zstd）</string>
+    <string name="compression_auto">自动</string>
+    <string name="compression_off">关闭</string>
+    <string name="compression_on">开启</string>
+    <string name="download_compression_hint">下次接入终端时生效。「自动」在远端支持且 SSH 未压缩时使用 Zstd；「开启」要求远端支持 Zstd。</string>
+    <string name="no_zstd_support">此服务不支持 Zstd。请升级主机上的 ReConsole，或在「连接配置」中将「终端下行压缩」改为「自动」或「关闭」。</string>
     <string name="automatic_path">自动查找路径</string>
     <string name="host_security">安全与信任</string>
     <string name="remote_program">ReConsole 路径（可选）</string>
@@ -11,7 +17,7 @@
     <string name="password">密码</string>
     <string name="auth_device_key">本机密钥</string>
     <string name="auth_host_key">专用密钥</string>
-    <string name="ssh_licenses">SSH 开源许可</string>
+    <string name="ssh_licenses">SSH 与压缩库开源许可</string>
     <string name="phone_key">专用 SSH 密钥指纹</string>
     <string name="choose_replacement">专用密钥仅适用于原连接目标，请为新目标选择其他登录方式。</string>
     <string name="dedicated_fallback">这台主机的默认登录方式将改为密码。</string>

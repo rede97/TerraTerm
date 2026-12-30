@@ -110,4 +110,8 @@ fn legacy_bytes_are_not_sniffed_and_an_unknown_ack_is_not_a_downgrade() {
     write_frame(&mut input, br#"{"ok":{"unknown":true}}"#).unwrap();
     input.extend_from_slice(b"bytes");
     assert!(Trace::from_bridge(&input[..]).is_err());
+    input.clear();
+    write_frame(&mut input, br#"{"ok":{"activity":1,"compression":"zstd"}}"#).unwrap();
+    input.extend_from_slice(b"already compressed");
+    assert!(Trace::from_bridge(&input[..]).is_err());
 }

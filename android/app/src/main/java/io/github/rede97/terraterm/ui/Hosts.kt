@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.github.rede97.reconsole.Compression
 import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.terraterm.Authentication
 import io.github.rede97.terraterm.Host
@@ -53,6 +54,12 @@ internal fun SavedHosts(hosts: List<Host>, edit: (Host?) -> Unit) {
     }
 }
 
+private val compressionOptions = listOf(
+    Compression.Auto to R.string.compression_auto,
+    Compression.Off to R.string.compression_off,
+    Compression.On to R.string.compression_on,
+)
+
 @Composable
 internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit) {
     val id = rememberSaveable { original?.id ?: UUID.randomUUID().toString() }
@@ -63,6 +70,7 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
     var service by rememberSaveable { mutableStateOf(original?.service ?: "default") }
     var program by rememberSaveable { mutableStateOf(original?.program?.takeUnless { it == "reconsole" }.orEmpty()) }
     var advanced by rememberSaveable { mutableStateOf(service != "default" || program.isNotEmpty()) }
+    var compression by rememberSaveable { mutableStateOf(original?.compression ?: Compression.Auto) }
     var validate by rememberSaveable { mutableStateOf(false) }
     var auth by rememberSaveable(original?.keyFingerprint) {
         mutableStateOf(original?.authentication ?: Authentication.DeviceKey)
@@ -70,7 +78,7 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
     var confirm by remember { mutableStateOf<HostAction.Change?>(null) }
     val target = address.trim().let { if (':' in it) it.removeSurrounding("[", "]") else it }
     val draft = Host(id, alias.trim(), target, port.toIntOrNull() ?: 0, user.trim(), service.trim().lowercase(), auth,
-        program = program.trim().ifEmpty { "reconsole" })
+        program = program.trim().ifEmpty { "reconsole" }, compression = compression)
     val host = if (original == null) draft else draft.edited(original)
     // Changing the destination invalidates its dedicated key. Require an explicit replacement.
     val chooseMethod = auth == Authentication.HostKey && (!host.keyInstalled || host.keyFingerprint == null)
@@ -111,6 +119,11 @@ internal fun EditHost(settings: LocalSettings, original: Host?, back: () -> Unit
                         KeyboardType.Uri, last = true)
                 }
             }
+            Choices(stringResource(R.string.download_compression), compressionOptions.map { stringResource(it.second) },
+                compressionOptions.indexOfFirst { it.first == compression }) {
+                compression = compressionOptions[it].first
+            }
+            Hint(stringResource(R.string.download_compression_hint))
         }
         Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             PrimaryAction(stringResource(R.string.save)) {

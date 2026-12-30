@@ -690,6 +690,7 @@ mod tests {
                 imported: true,
             },
             service: "lab".into(),
+            compression: Default::default(),
         };
         let mut ctx = Context::new(Settings::default().skin.ui());
         ctx.set_window_focused(true);

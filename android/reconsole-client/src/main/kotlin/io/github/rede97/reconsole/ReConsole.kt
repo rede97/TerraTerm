@@ -39,7 +39,12 @@ class ReConsole(name: String, app: String, platform: String) {
 
     internal class Reply(val input: DataInputStream, val server: Negotiated)
 
-    internal fun request(bridge: Bridge, operation: String, fields: JsonObject.(Negotiated) -> Unit = {}): Reply {
+    internal fun request(
+        bridge: Bridge,
+        operation: String,
+        compression: Compression = Compression.Auto,
+        fields: JsonObject.(Negotiated) -> Unit = {},
+    ): Reply {
         val out = DataOutputStream(bridge.output)
         val input = DataInputStream(bridge.input)
         out.send(hello, MAX_HELLO)
@@ -50,6 +55,10 @@ class ReConsole(name: String, app: String, platform: String) {
         } catch (e: RemoteError) {
             if (e.failure == Failure.Protocol) throw RemoteError(Failure.InvalidHello)
             throw e
+        }
+        // Check on the launch channel too, before creating a process we know we cannot attach to.
+        if (compression == Compression.On && Feature.Zstd !in server.features) {
+            throw RemoteError(Failure.Missing(Feature.Zstd))
         }
         val required = when (operation) {
             "ssh.install_key" -> Feature.InstallKey

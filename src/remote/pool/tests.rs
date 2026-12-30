@@ -283,6 +283,43 @@ impl server::Handler for Server {
                     handle.close(id).await.unwrap();
                     return;
                 }
+                Some(ChannelMsg::Exec { command, .. })
+                    if command == b"reconsole bridge transfer" =>
+                {
+                    use std::io::Write;
+                    handle.channel_success(id).await.unwrap();
+                    let mut reader = channel.make_reader();
+                    let hello = receive(&mut reader, hello::MAX_HELLO).await;
+                    let offer = hello::offer(&hello).unwrap();
+                    handle
+                        .data(id, frame(offer.reply("0.2.0", "linux")))
+                        .await
+                        .unwrap();
+                    let request = receive(&mut reader, reconsole_protocol::MAX_REQUEST).await;
+                    assert_eq!(request["op"], "attach_for");
+                    assert_eq!(request["pid"], 42);
+                    let mut payload = if request.get("compression").is_some() {
+                        assert_eq!(request["compression"], "zstd");
+                        let mut encoder = zstd::Encoder::new(Vec::new(), 1).unwrap();
+                        encoder.include_checksum(true).unwrap();
+                        encoder.write_all("输出".as_bytes()).unwrap();
+                        let mut data = frame(json!({"ok":{"compression":"zstd"}}));
+                        data.extend(encoder.finish().unwrap());
+                        data
+                    } else {
+                        let mut data = frame(json!({"ok":true}));
+                        data.extend("输出".as_bytes());
+                        data
+                    };
+                    // The ACK and the beginning of the first packet share an SSH message.
+                    let tail = payload.split_off(payload.len() - 2);
+                    handle.data(id, payload).await.unwrap();
+                    handle.data(id, tail).await.unwrap();
+                    handle.exit_status_request(id, 0).await.unwrap();
+                    handle.eof(id).await.unwrap();
+                    handle.close(id).await.unwrap();
+                    return;
+                }
                 Some(ChannelMsg::Exec { command, .. }) if command == b"reconsole bridge early" => {
                     handle.channel_success(id).await.unwrap();
                     handle.exit_status_request(id, 0).await.unwrap();
@@ -347,20 +384,20 @@ impl Fixture {
     }
 
     async fn with_method(method: MethodKind) -> Self {
-        Self::listen(method, None).await
+        Self::listen(method, None, false).await
     }
 
     async fn jump(user: &str, next: &Fixture) -> Self {
-        let mut jump = Self::listen(MethodKind::Password, Some(next.target.host.port)).await;
+        let mut jump = Self::listen(MethodKind::Password, Some(next.target.host.port), false).await;
         jump.target.host.user = user.into();
         jump.target.host.alias = user.into();
         jump
     }
 
-    async fn listen(method: MethodKind, forward_port: Option<u16>) -> Self {
+    async fn listen(method: MethodKind, forward_port: Option<u16>, ssh_compressed: bool) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let config = server::Config {
+        let mut config = server::Config {
             keys: vec![host_key()],
             // Never probe the developer's agent or default key files.
             methods: [method].as_slice().into(),
@@ -368,6 +405,9 @@ impl Fixture {
             nodelay: true,
             ..Default::default()
         };
+        if ssh_compressed {
+            config.preferred.compression = Cow::Borrowed(&[russh::compression::ZLIB_LEGACY]);
+        }
         let (tx, events) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             Server {
@@ -395,6 +435,7 @@ impl Fixture {
             },
             jumps: Default::default(),
             service: "desktop".into(),
+            compression: Default::default(),
         };
         Self {
             target,
@@ -489,6 +530,53 @@ async fn each_channel_negotiates_with_the_current_client_identity() {
         pool.set_name("desktop-next");
         let next = answering(&mut prompts, &[], identify()).await.unwrap();
         assert_eq!(next["name"], "desktop-next");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn auto_respects_negotiated_ssh_compression_and_each_new_channel_policy() {
+    use crate::remote::{Bridge, Compression, download::Download};
+    timeout(DEADLINE, async {
+        for ssh in [false, true] {
+            let mut fixture = Fixture::listen(MethodKind::Password, None, ssh).await;
+            let pool = Pool::new(fixture.known(), "desktop-test");
+            let (client, mut prompts) = pool.client(Waker::new(|| {}));
+            let t = &mut fixture.target;
+            t.service = "transfer".into();
+            for (policy, expected) in [
+                (Compression::Auto, !ssh),
+                (Compression::Off, false),
+                (Compression::On, true),
+            ] {
+                t.compression = policy;
+                let questions = [Answer::Trust(&t.host), Answer::Password(&t.host)];
+                let (mut bridge, caps) = answering(
+                    &mut prompts,
+                    if policy == Compression::Auto {
+                        &questions
+                    } else {
+                        &[]
+                    },
+                    Bridge::attach(&client, t, "test", 42, 80, 24),
+                )
+                .await
+                .unwrap();
+                assert_eq!(bridge.io.ssh_compressed, ssh);
+                assert_eq!(bridge.zstd, expected);
+                assert!(!caps.activity() && caps.session_id().is_none());
+                let mut stream = Download::new(&mut bridge.io.output, bridge.zstd)
+                    .await
+                    .unwrap();
+                let mut text = Vec::new();
+                while let Some(bytes) = stream.next().await.unwrap() {
+                    text.extend(bytes);
+                }
+                assert_eq!(text, "输出".as_bytes());
+                bridge.finish().await.unwrap();
+            }
+        }
     })
     .await
     .unwrap();

@@ -29,6 +29,7 @@ java { withSourcesJar() }
 
 dependencies {
     implementation(libs.gson)
+    implementation(libs.zstd)
     testImplementation(libs.junit)
 }
 

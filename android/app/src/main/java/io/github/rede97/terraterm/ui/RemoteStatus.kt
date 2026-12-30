@@ -40,6 +40,7 @@ import io.github.rede97.reconsole.Negotiated
 import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.terraterm.Host
 import io.github.rede97.terraterm.R
+import io.github.rede97.terraterm.missingFor
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Stage
 import io.github.rede97.terraterm.remote.collectStatus
@@ -195,7 +196,7 @@ private fun ManagerSummary(client: Connection, peer: Negotiated, manager: Manage
             ValueItem(host.authentication.icon, stringResource(R.string.auth_method), stringResource(host.authentication.label))
         }
         for (feature in Feature.entries) {
-            if (feature != Feature.Status && peer.missing(feature)) Hint(stringResource(feature.unavailable))
+            if (feature != Feature.Status && peer.missingFor(host, feature)) Hint(stringResource(feature.unavailable))
         }
         client.labelFailure?.let { FailureText(it) }
     }

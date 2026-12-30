@@ -121,7 +121,7 @@ internal fun Terminal(connections: Connections, reconnect: (Host) -> Unit, dashb
                     if (tabs.current == null) dashboard()
                 }) { Icon(Glyph.Close, stringResource(R.string.detach_terminal), Modifier.size(21.dp)) }
             }
-            tab.negotiationFailure?.let { FailureText(it) }
+            tab.protocolFailure?.let { FailureText(it) }
             if (tab.clipboardBlocked) Hint(stringResource(R.string.clipboard_blocked))
             Column(Modifier.fillMaxWidth().weight(1f).background(colors.background)) {
                 AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f)
@@ -184,7 +184,7 @@ private fun SessionMenu(connections: Connections, tab: ShellTab) {
         ShellState.Attached -> R.string.control_here
         ShellState.Ended -> R.string.terminal_ended
         ShellState.Disconnected -> R.string.connection_error
-        ShellState.Rejected -> R.string.terminal_rejected
+        ShellState.Rejected -> if (tab.protocolFailure == null) R.string.terminal_rejected else R.string.connection_error
         ShellState.Overflow -> R.string.input_overflow
     }
     Row(Modifier.fillMaxWidth().clip(ControlShape).clickable(role = Role.Button) { show = true }

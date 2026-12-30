@@ -47,6 +47,11 @@ impl Palette {
             add("Remote sessions", Icon::Layers, HostCommand::Sessions);
         }
         add("Start a new session", Icon::Plus, HostCommand::NewSession);
+        add(
+            "Transfer compression",
+            Icon::Settings,
+            HostCommand::Compression,
+        );
         if state.recent {
             add("Launch history", Icon::History, HostCommand::History);
         }
@@ -344,6 +349,7 @@ mod tests {
                 imported: true,
             },
             service: name.into(),
+            compression: Default::default(),
         };
         let pins = [pin("default"), pin("build")];
         let mut p = Palette::default();

@@ -217,6 +217,17 @@ pub(super) fn translate(text: &'static str) -> &'static str {
         "Config" => "配置",
         "History" => "历史",
         "Configure host" => "配置主机",
+        "Transfer compression" => "传输压缩",
+        "Compression" => "传输压缩",
+        "Off" => "关闭",
+        "Auto" => "自动",
+        "On" => "开启",
+        "For new terminal connections. Auto uses Zstd if available and SSH compression is off. On requires Zstd." => {
+            "下次接入终端时生效。「自动」在远端支持且 SSH 未压缩时使用 Zstd；「开启」要求远端支持 Zstd。"
+        }
+        "This service does not support Zstd. Update ReConsole or set transfer compression to Auto." => {
+            "此服务不支持 Zstd。请升级远端 ReConsole，或将传输压缩改为「自动」。"
+        }
         "Connect to view running sessions." => "连接后可查看运行中的会话。",
         "Remote hosts" => "远程主机",
         "Remote host actions" => "远程主机操作",

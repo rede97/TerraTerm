@@ -477,6 +477,7 @@ mod tests {
             },
             jumps: Default::default(),
             service: "qa".into(),
+            compression: Default::default(),
         };
         let row = remote::Row {
             name: "build".into(),
@@ -531,6 +532,7 @@ mod tests {
             },
             jumps: Default::default(),
             service: "default".into(),
+            compression: Default::default(),
         };
         let mut row = remote::Row {
             name: "run-123".into(),

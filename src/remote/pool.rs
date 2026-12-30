@@ -11,7 +11,10 @@ use russh::{ChannelReadHalf, ChannelWriteHalf, client::Msg};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -72,6 +75,7 @@ pub(super) struct Channel {
     pub reader: ChannelReadHalf,
     pub writer: Arc<ChannelWriteHalf<Msg>>,
     pub lease: Lease,
+    pub ssh_compressed: bool,
 }
 
 /// Dropping a worker (even while awaiting exec confirmation) releases just
@@ -187,6 +191,8 @@ struct Driver {
 // The entire chain belongs to the pooled login, not to any individual exec.
 struct Session {
     destination: RemoteHandle,
+    // Only the destination SSH transport sees plaintext terminal output.
+    compressed: Arc<AtomicBool>,
     jumps: Vec<RemoteHandle>,
 }
 
@@ -200,10 +206,11 @@ impl Driver {
     async fn connect(&mut self, owner: &mut Open) -> io::Result<Session> {
         let mut jumps = Vec::with_capacity(self.jumps.len());
         for host in self.jumps.iter() {
-            let hop = login(host, jumps.last(), &self.known, owner, &mut self.requests).await?;
+            let (hop, _) =
+                login(host, jumps.last(), &self.known, owner, &mut self.requests).await?;
             jumps.push(hop);
         }
-        let destination = login(
+        let (destination, compressed) = login(
             &self.host,
             jumps.last(),
             &self.known,
@@ -211,7 +218,11 @@ impl Driver {
             &mut self.requests,
         )
         .await?;
-        Ok(Session { destination, jumps })
+        Ok(Session {
+            destination,
+            compressed,
+            jumps,
+        })
     }
 
     // Serialize retirement with submit: a request arriving at the idle deadline
@@ -298,6 +309,7 @@ async fn serve(session: Arc<Session>, result: oneshot::Sender<io::Result<Channel
             reader,
             writer: writer.clone(),
             lease: Lease { _release: release },
+            ssh_compressed: session.compressed.load(Ordering::Relaxed),
         }))
         .is_ok()
     {
@@ -327,7 +339,7 @@ async fn login(
     known: &Path,
     owner: &mut Open,
     requests: &mut mpsc::UnboundedReceiver<Open>,
-) -> io::Result<RemoteHandle> {
+) -> io::Result<(RemoteHandle, Arc<AtomicBool>)> {
     let (tx, mut questions) = mpsc::unbounded_channel();
     let connection = ssh::connect_remote(host, via, known, tx);
     tokio::pin!(connection);

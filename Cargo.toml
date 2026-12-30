@@ -22,6 +22,7 @@ reconsole-platform-windows = { path = "../console_test/crates/reconsole-platform
 russh = { version = "0.64.1", default-features = false, features = ["ring", "rsa", "flate2"] }
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util", "process"] }
 bytes = "1"
+zstd = { version = "0.14.6", default-features = false }
 memchr = "2"
 percent-encoding = "2"
 zeroize = "1"
@@ -64,7 +65,6 @@ path = "tools/terminal/link/main.rs"
 [dev-dependencies]
 brotli = "9.1.6"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-zstd = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = "s"

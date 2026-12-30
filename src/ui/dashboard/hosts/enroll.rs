@@ -9,11 +9,31 @@ pub(super) struct Form {
     filter: String,
     cursor: usize,
     service: String,
+    compression: Compression,
     error: Option<String>,
 }
 
 fn field(ui: &mut Ui<'_>, t: &Tokens, label: &str, body: impl FnOnce(&mut Ui<'_>)) {
     kit::field(ui, t, label, 92., FS_LABEL, |ui| kit::editors(ui, body));
+}
+
+pub(super) fn compression(ui: &mut Ui<'_>, t: &Tokens, mode: &mut Compression) {
+    let title = tr("Compression");
+    field(ui, t, title, |ui| {
+        kit::segmented(ui, t, mode, title, true, |group| {
+            group.item(Compression::Auto, tr("Auto"));
+            group.item(Compression::Off, tr("Off"));
+            group.item(Compression::On, tr("On"));
+        });
+    });
+    note(
+        ui,
+        t,
+        tr(
+            "For new terminal connections. Auto uses Zstd if available and SSH compression is off. On requires Zstd.",
+        ),
+        false,
+    );
 }
 
 impl Form {
@@ -23,6 +43,7 @@ impl Form {
             filter: String::new(),
             cursor: 0,
             service: instance.into(),
+            compression: Compression::Auto,
             error: None,
         }
     }
@@ -220,6 +241,7 @@ impl Form {
                             .response();
                         ui.tooltip(&line, name);
                     });
+                    compression(ui, t, &mut self.compression);
                     ui.text(tr(
                         "Built-in SSH · Verify the host key and sign in when prompted.",
                     ))
@@ -250,6 +272,7 @@ impl Form {
                         let pin = Pin {
                             source: source.clone(),
                             service: self.service.trim().to_ascii_lowercase(),
+                            compression: self.compression,
                         };
                         match pin.save(path, settings, &catalog.hosts) {
                             Ok(result) => {

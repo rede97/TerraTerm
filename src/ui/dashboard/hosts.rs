@@ -5,7 +5,10 @@ mod install;
 mod status;
 mod timeline;
 use super::*;
-use crate::remote::pins::{self, Pin};
+use crate::remote::{
+    Compression,
+    pins::{self, Pin},
+};
 use crate::ui::{action::HostState, pane::render::CHROME_MONO, theme::FS_MD};
 use reconsole_protocol::hello::{self, Negotiated};
 use std::{io, path::PathBuf};
@@ -40,6 +43,7 @@ impl std::fmt::Display for Age {
 
 enum Editor {
     Add(enroll::Form),
+    Compression(Pin, Compression),
     Install(Box<install::Form>),
     History(Box<history::Form>),
     Status(Box<status::Form>),
@@ -53,8 +57,8 @@ impl Editor {
             Self::Install(form) => (&form.pin, Some(&form.target)),
             Self::History(form) => (&form.pin, Some(&form.target)),
             Self::Status(form) => (&form.pin, Some(&form.target)),
-            // A broken or disabled profile can still be unpinned.
-            Self::Unpin(pin) => (pin, None),
+            // Local pin preferences and removal do not require a live login.
+            Self::Unpin(pin) | Self::Compression(pin, _) => (pin, None),
         };
         if !hosts.iter().any(|h| h.pin == *pin) {
             return Err(io::Error::other(tr(
@@ -68,7 +72,10 @@ impl Editor {
     }
 }
 
-fn missing_features(peer: &Negotiated) -> impl Iterator<Item = &'static str> {
+fn missing_features(
+    peer: &Negotiated,
+    compression: Compression,
+) -> impl Iterator<Item = &'static str> {
     let caps = peer.capabilities;
     [
         (!caps.scrollback, "Scrollback history"),
@@ -79,26 +86,30 @@ fn missing_features(peer: &Negotiated) -> impl Iterator<Item = &'static str> {
         (!caps.recent, "Launch history"),
         (!caps.install_key, "Install SSH public key"),
         (!caps.status, "Host status"),
+        (
+            compression == Compression::On && !caps.zstd,
+            "Transfer compression",
+        ),
     ]
     .into_iter()
     .filter_map(|(missing, label)| missing.then_some(label))
 }
 
-fn limited(peer: &Negotiated) -> bool {
-    peer.protocol != hello::CURRENT || missing_features(peer).next().is_some()
+fn limited(peer: &Negotiated, compression: Compression) -> bool {
+    peer.protocol != hello::CURRENT || missing_features(peer, compression).next().is_some()
 }
 
 fn service_line(
     ui: &mut Ui<'_>,
     t: &Tokens,
-    service: &str,
+    pin: &Pin,
     connected: bool,
     online: Option<&Negotiated>,
 ) {
     let (label, ink) = match online {
         None if connected => ("Pending", t.accent),
         None => ("Offline", t.muted),
-        Some(peer) if limited(peer) => ("Limit", t.warn),
+        Some(peer) if limited(peer, pin.compression) => ("Limit", t.warn),
         Some(_) => ("Online", t.ok),
     };
     // Match Android's ServiceLine: a stable status slot keeps namespaces aligned.
@@ -124,7 +135,7 @@ fn service_line(
                 .text_color(ink);
             ui.column()
                 .w_fill()
-                .children(|ui| kit::namespace(ui, t, service));
+                .children(|ui| kit::namespace(ui, t, &pin.service));
         });
 }
 
@@ -155,7 +166,7 @@ impl std::fmt::Display for HostTip<'_> {
                 tr("Service"),
                 peer.remote
             )?;
-            for (i, label) in missing_features(peer).enumerate() {
+            for (i, label) in missing_features(peer, self.0.compression).enumerate() {
                 if i == 0 {
                     write!(f, "\n{}:", tr("Unavailable on this service"))?;
                 }
@@ -190,7 +201,7 @@ impl Watch {
     }
 }
 
-fn pin_key(pin: &Pin) -> impl std::hash::Hash + '_ {
+fn pin_key(pin: &Pin) -> impl std::hash::Hash + PartialEq + '_ {
     (
         &pin.source.alias,
         &pin.source.endpoint,
@@ -288,7 +299,7 @@ impl Host {
                                 .text_color(t.muted)
                                 .w_fill()
                                 .truncate();
-                            service_line(ui, t, &pin.service, state.connected, peer);
+                            service_line(ui, t, pin, state.connected, peer);
                         });
                     });
             });
@@ -581,6 +592,10 @@ impl Board {
             HostCommand::Disconnect => {
                 host.watch = None;
             }
+            HostCommand::Compression => {
+                self.editor = Some(Editor::Compression(pin.clone(), pin.compression));
+                ui.open_dialog(DIALOG);
+            }
             HostCommand::Unpin => {
                 self.editor = Some(Editor::Unpin(pin.clone()));
                 ui.open_dialog(DIALOG);
@@ -620,11 +635,16 @@ impl Board {
         self.hosts = pins
             .into_iter()
             .map(|pin| {
-                if let Some(i) = self.hosts.iter().position(|h| h.pin == pin) {
-                    self.hosts.swap_remove(i)
-                } else {
-                    Host { pin, watch: None }
+                // A policy edit must not tear down the session list or SSH login.
+                let mut watch = self
+                    .hosts
+                    .iter()
+                    .position(|h| pin_key(&h.pin) == pin_key(&pin))
+                    .and_then(|i| self.hosts.swap_remove(i).watch);
+                if let Some(Ok(w)) = &mut watch {
+                    w.target.compression = pin.compression;
                 }
+                Host { pin, watch }
             })
             .collect();
     }
@@ -724,6 +744,38 @@ impl Board {
                         }
                     }
                 }
+                Some(Editor::Compression(pin, mode)) => {
+                    let save = ui
+                        .dialog(DIALOG)
+                        .title(tr("Transfer compression"))
+                        .children(|ui| {
+                            ui.column().w_fill().gap(10.).children(|ui| {
+                                ui.text(format_args!("{} · {}", pin.source.alias, pin.service))
+                                    .w_fill()
+                                    .truncate()
+                                    .text_color(t.text);
+                                enroll::compression(ui, t, mode);
+                            });
+                            ui.row().w_fill().gap(6.).pt(12.).children(|ui| {
+                                ui.spacer();
+                                if ui.button(tr("Cancel")).ghost().clicked() {
+                                    ui.close_dialog(DIALOG);
+                                }
+                                ui.button(tr("Save"))
+                                    .primary()
+                                    .disabled(*mode == pin.compression)
+                                    .clicked()
+                            })
+                        });
+                    if save == Some(true) {
+                        match pin.set_compression(&self.path, *mode) {
+                            Ok(pins) => self.update(pins),
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
+                        ui.close_dialog(DIALOG);
+                        ui.request_repaint();
+                    }
+                }
                 Some(Editor::Unpin(pin)) => {
                     if ui
                         .alert_dialog(DIALOG, tr("Unpin host"))
@@ -785,6 +837,7 @@ mod tests {
                 imported: true,
             },
             service: "lab".into(),
+            compression: Compression::Auto,
         };
         let mut other = pin.clone();
         other.service = "default".into();
@@ -811,18 +864,24 @@ mod tests {
             "capabilities":["scrollback","recent","install_key","status"]
         }});
         let linux = hello::negotiate(&reply).unwrap();
-        assert!(!limited(&linux));
+        assert!(!limited(&linux, Compression::Auto));
+        assert!(!limited(&linux, Compression::Off));
+        assert!(limited(&linux, Compression::On));
+        assert!(missing_features(&linux, Compression::On).eq(["Transfer compression"]));
         reply["ok"]["platform"] = "windows".into();
         let windows = hello::negotiate(&reply).unwrap();
-        assert!(limited(&windows));
-        assert!(missing_features(&windows).eq(["Read-only viewing"]));
+        assert!(limited(&windows, Compression::Auto));
+        assert!(missing_features(&windows, Compression::Auto).eq(["Read-only viewing"]));
         reply["ok"]["capabilities"] =
             json!(["observe", "scrollback", "recent", "install_key", "status"]);
-        assert!(!limited(&hello::negotiate(&reply).unwrap()));
+        assert!(!limited(
+            &hello::negotiate(&reply).unwrap(),
+            Compression::Auto
+        ));
         reply["ok"]["capabilities"] = json!(["observe", "recent"]);
         let partial = hello::negotiate(&reply).unwrap();
-        assert!(limited(&partial));
-        assert!(missing_features(&partial).eq([
+        assert!(limited(&partial, Compression::Auto));
+        assert!(missing_features(&partial, Compression::Auto).eq([
             "Scrollback history",
             "Install SSH public key",
             "Host status"

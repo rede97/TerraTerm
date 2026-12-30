@@ -68,7 +68,12 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.jsch)
     implementation(libs.bouncycastle)
-    implementation(project(":reconsole-client"))
+    // The JVM jar embeds desktop natives; only the AAR supplies Android's four ABIs.
+    implementation(project(":reconsole-client")) {
+        exclude(group = "com.github.luben", module = "zstd-jni")
+    }
+    implementation("${libs.zstd.get()}@aar")
+    testImplementation(libs.zstd)
     implementation(libs.terminal.view)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

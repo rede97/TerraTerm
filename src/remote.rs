@@ -3,6 +3,7 @@
 //! its bridge, never a sibling channel or the hosted terminal.
 mod bridge;
 pub mod catalog;
+mod download;
 mod exec;
 mod monitor;
 pub(crate) mod pins;
@@ -23,16 +24,30 @@ use reconsole::{Capabilities, OutputDecoder};
 use reconsole_protocol::{MAX_REQUEST, valid_name};
 use serde_json::{Value, json};
 use std::{io, sync::Arc};
-use tokio::{
-    io::AsyncReadExt,
-    sync::{mpsc, oneshot},
-};
+use tokio::sync::{mpsc, oneshot};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    Off,
+    #[default]
+    Auto,
+    On,
+}
+
+#[derive(Clone, Debug)]
 pub struct Target {
     pub host: Host,
     pub jumps: Arc<[Host]>,
     pub service: String,
+    pub compression: Compression,
+}
+
+// A transport preference is not a different session, login or SSH route.
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        self.host == other.host && self.jumps == other.jumps && self.service == other.service
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -456,16 +471,14 @@ async fn control_seat(
             bridge.io.input.data_bytes(bytes::Bytes::from_static(&[0; 4])).await.map_err(|_|bridge::disconnected())
         } => result,
         result = async {
-            loop {
-                let mut data = Vec::with_capacity(16384);
-                if bridge.io.output.read_buf(&mut data).await? == 0 {
-                    break Ok(());
-                }
+            let mut download = download::Download::new(&mut bridge.io.output, bridge.zstd).await?;
+            while let Some(data) = download.next().await? {
                 // Keep draining the peer until the writer releases the seat.
                 if !output.tx.is_closed() {
                     let _ = output.send(Event::Data(data)).await;
                 }
             }
+            Ok(())
         } => result,
     }
 }
@@ -508,6 +521,7 @@ mod tests {
                 host: Host::default(),
                 jumps: Default::default(),
                 service: "desktop".into(),
+                compression: Compression::Auto,
             },
             name: Some("shell".into()),
             pid: Some(123),

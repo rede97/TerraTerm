@@ -175,7 +175,7 @@ private fun About(open: (Section) -> Unit) {
             Divider()
             Item(Glyph.Info, stringResource(R.string.apache), "AndroidX · Kotlin · Gradle · Gson · Android Terminal Emulator", { open(Section.Apache) })
             Divider()
-            Item(Glyph.Info, stringResource(R.string.ssh_licenses), "JSch · Bouncy Castle", { open(Section.Ssh) })
+            Item(Glyph.Info, stringResource(R.string.ssh_licenses), "JSch · Bouncy Castle · Zstd", { open(Section.Ssh) })
             Divider()
             Item(Glyph.Info, stringResource(R.string.font_licenses), "JetBrains Mono · Symbols Nerd Font Mono",
                 { open(Section.Fonts) })

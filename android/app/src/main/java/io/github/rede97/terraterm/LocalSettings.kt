@@ -94,7 +94,7 @@ internal class LocalSettings(context: Context) {
                         optString("authentication", Authentication.Password.name), optBoolean("keyInstalled")),
                     optString("pin").ifEmpty { null }, optString("program", "reconsole"),
                     optString("keyFingerprint").ifEmpty { null }, optBoolean("keyInstalled"),
-                    HostPlatform.parse(optString("platform")))
+                    HostPlatform.parse(optString("platform")), compression = restoreCompression(optString("compression")))
             }
         }
     }
@@ -123,7 +123,7 @@ internal class LocalSettings(context: Context) {
                 .put("user", host.user).put("service", host.service).put("program", host.program)
                 .put("authMethod", host.authentication.name).put("pin", host.pin)
                 .put("keyFingerprint", host.keyFingerprint).put("keyInstalled", host.keyInstalled)
-                .put("platform", host.platform?.name))
+                .put("platform", host.platform?.name).put("compression", host.compression.name))
         }
         prefs.edit { putString("hosts", array.toString()) }
     }

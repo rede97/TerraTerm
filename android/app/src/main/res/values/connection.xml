@@ -2,6 +2,12 @@
     <string name="host_help">Tap a host to see its details, edit the connection or manage security and trust.</string>
     <string name="host_connection">Connection</string>
     <string name="host_advanced">Advanced · ReConsole</string>
+    <string name="download_compression">Terminal download compression (Zstd)</string>
+    <string name="compression_auto">Auto</string>
+    <string name="compression_off">Off</string>
+    <string name="compression_on">On</string>
+    <string name="download_compression_hint">Applies the next time you attach a terminal. Auto uses Zstd when supported and SSH compression is off. On requires Zstd.</string>
+    <string name="no_zstd_support">This service does not support Zstd. Upgrade ReConsole on the host or set Terminal download compression to Auto or Off in Configuration.</string>
     <string name="automatic_path">Automatic path</string>
     <string name="host_security">Security and trust</string>
     <string name="remote_program">ReConsole path (optional)</string>
@@ -11,7 +17,7 @@
     <string name="password">Password</string>
     <string name="auth_device_key">Device key</string>
     <string name="auth_host_key">Dedicated key</string>
-    <string name="ssh_licenses">SSH licenses</string>
+    <string name="ssh_licenses">SSH and compression licenses</string>
     <string name="phone_key">Dedicated SSH key fingerprint</string>
     <string name="choose_replacement">The dedicated key belongs to the previous destination. Choose a different sign-in method.</string>
     <string name="dedicated_fallback">This host will use password sign-in by default.</string>

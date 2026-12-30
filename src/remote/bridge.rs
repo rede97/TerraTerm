@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One hello and one operation on the same authenticated SSH exec channel.
-use super::{Client, Target, bad_reply, exec::Exec, invalid};
+use super::{Client, Compression, Target, bad_reply, exec::Exec, invalid};
 use crate::{i18n::tr, pages::Request};
 use reconsole::{Capabilities, HistoryPage};
 use reconsole_protocol::{
@@ -93,6 +93,9 @@ fn decode(bytes: &[u8], op: Option<&str>) -> io::Result<Value> {
     if value.get("error").is_some() {
         return Err(service_error(&value, op));
     }
+    if op == Some("attach_for") && value.get("compression").is_some() {
+        return Err(bad_reply());
+    }
     Ok(value)
 }
 
@@ -170,7 +173,38 @@ async fn handshake(io: &mut Exec, client: &Client) -> io::Result<Negotiated> {
     Ok(peer)
 }
 
-fn prepare(request: &mut Value, peer: &Negotiated) -> io::Result<()> {
+fn prepare(
+    request: &mut Value,
+    peer: &Negotiated,
+    policy: Compression,
+    ssh_compressed: bool,
+) -> io::Result<bool> {
+    // Refuse before creating a new process when the service is known not to
+    // support the required format. The attach channel negotiates again.
+    if policy == Compression::On
+        && !peer.capabilities.zstd
+        && matches!(
+            request["op"].as_str(),
+            Some("attach_for" | "start" | "profile.start" | "recent.start")
+        )
+    {
+        return Err(io::Error::new(
+            ErrorKind::Unsupported,
+            tr(
+                "This service does not support Zstd. Update ReConsole or set transfer compression to Auto.",
+            ),
+        ));
+    }
+    let zstd = request["op"] == "attach_for"
+        && peer.capabilities.zstd
+        && match policy {
+            Compression::Off => false,
+            Compression::Auto => !ssh_compressed,
+            Compression::On => true,
+        };
+    if zstd {
+        request["compression"] = "zstd".into();
+    }
     // The raw interactive seat is part of the base protocol. Never retry
     // a failed attach or weaken its PID guard to select this mode.
     if request["op"] == "attach_for" && !peer.capabilities.scrollback {
@@ -190,15 +224,21 @@ fn prepare(request: &mut Value, peer: &Negotiated) -> io::Result<()> {
             format!("{}: {what}", tr("Unavailable on this service")),
         ));
     }
-    Ok(())
+    Ok(zstd)
 }
 
-fn view_capabilities(reply: &Value) -> io::Result<Capabilities> {
-    if reply.as_bool() == Some(true) {
+fn view_capabilities(reply: &Value, view: bool, zstd: bool) -> io::Result<Capabilities> {
+    match (zstd, reply.get("compression")) {
+        (true, Some(Value::String(codec))) if codec == "zstd" => {}
+        (false, None) => {}
+        _ => return Err(bad_reply()),
+    }
+    if reply == true {
         return Ok(Capabilities::default());
     }
     let caps = Capabilities::negotiate(reply).map_err(|_| bad_reply())?;
-    if caps.session_id().is_none() && !caps.activity() {
+    let framed = caps.session_id().is_some() || caps.activity();
+    if (framed && !view) || (!framed && !zstd) {
         return Err(bad_reply());
     }
     Ok(caps)
@@ -206,6 +246,7 @@ fn view_capabilities(reply: &Value) -> io::Result<Capabilities> {
 
 pub(super) struct Bridge {
     pub(super) io: Exec,
+    pub(super) zstd: bool,
 }
 
 impl Bridge {
@@ -220,7 +261,7 @@ impl Bridge {
         let mut io = Exec::open(target, client).await?;
         timeout(CONNECT, async {
             let peer = handshake(&mut io, client).await?;
-            prepare(&mut request, &peer)?;
+            let zstd = prepare(&mut request, &peer, target.compression, io.ssh_compressed)?;
             io.input
                 .data_bytes(frame(&request)?)
                 .await
@@ -228,7 +269,7 @@ impl Bridge {
             let bytes = read_frame(&mut io.output, limit).await?;
             let mut response = decode(&bytes, request["op"].as_str())?;
             let result = response.get_mut("ok").ok_or_else(bad_reply)?.take();
-            Ok((Self { io }, result, peer))
+            Ok((Self { io, zstd }, result, peer))
         })
         .await
         .map_err(timed_out)?
@@ -256,11 +297,9 @@ impl Bridge {
         let request = json!({
             "op":"attach_for", "name":name, "pid":pid, "cols":cols, "rows":rows, "view":1
         });
-        let (bridge, reply, peer) = Self::request(client, target, request, MAX_REPLY).await?;
-        if !peer.capabilities.scrollback && reply != true {
-            return Err(bad_reply());
-        }
-        Ok((bridge, view_capabilities(&reply)?))
+        let (bridge, reply, peer) = Self::request(client, target, request, MAX_REQUEST).await?;
+        let caps = view_capabilities(&reply, peer.capabilities.scrollback, bridge.zstd)?;
+        Ok((bridge, caps))
     }
 
     pub(super) async fn history_page(
@@ -345,6 +384,7 @@ mod tests {
             },
             jumps: Default::default(),
             service: "desktop".into(),
+            compression: Compression::Auto,
         }
     }
 
@@ -366,12 +406,17 @@ mod tests {
 
     #[test]
     fn only_a_legacy_true_ack_selects_raw_vt() {
-        let caps = view_capabilities(&json!(true)).unwrap();
+        let caps = view_capabilities(&json!(true), false, false).unwrap();
         assert!(!caps.activity() && caps.session_id().is_none());
-        let caps = view_capabilities(&json!({"activity":1})).unwrap();
+        let caps = view_capabilities(&json!({"activity":1}), true, false).unwrap();
         assert!(caps.activity() && caps.session_id().is_none());
         let id = "abcd0123456789abcdef0123456789ab";
-        let caps = view_capabilities(&json!({"scrollback":{"version":1,"session_id":id}})).unwrap();
+        let caps = view_capabilities(
+            &json!({"scrollback":{"version":1,"session_id":id}}),
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(caps.session_id(), Some(id));
         assert!(!caps.activity());
         for reply in [
@@ -382,9 +427,68 @@ mod tests {
             json!({"scrollback":{"version":1,"session_id":"bad"}}),
         ] {
             assert_eq!(
-                view_capabilities(&reply).unwrap_err().kind(),
+                view_capabilities(&reply, true, false).unwrap_err().kind(),
                 ErrorKind::InvalidData
             );
+        }
+    }
+
+    #[test]
+    fn compression_requires_an_exact_ack_and_does_not_imply_view_framing() {
+        let raw = json!({"compression":"zstd"});
+        let caps = view_capabilities(&raw, false, true).unwrap();
+        assert!(caps.session_id().is_none() && !caps.activity());
+        let framed = json!({"compression":"zstd","activity":1});
+        assert!(view_capabilities(&framed, true, true).unwrap().activity());
+        assert!(view_capabilities(&framed, false, true).is_err());
+        assert!(view_capabilities(&raw, true, false).is_err());
+        for ack in [
+            json!(true),
+            json!({"activity":1}),
+            json!({"compression":"gzip"}),
+            json!({"compression":null}),
+        ] {
+            assert!(view_capabilities(&ack, true, true).is_err());
+        }
+    }
+
+    #[test]
+    fn compression_is_per_attachment_not_a_global_ssh_setting() {
+        use Compression::*;
+        let mut peer = hello::negotiate(&json!({"ok":{"protocol":{"major":2,"minor":0},
+            "platform":"linux","version":"0.2.0","capabilities":["zstd"]}}))
+        .unwrap();
+        for (policy, ssh, selected) in [
+            (Off, false, false),
+            (Auto, false, true),
+            (Auto, true, false),
+            (On, true, true),
+        ] {
+            let mut request = json!({"op":"attach_for","view":1,"pid":7});
+            assert_eq!(prepare(&mut request, &peer, policy, ssh).unwrap(), selected);
+            assert_eq!(
+                request.get("compression").and_then(Value::as_str),
+                selected.then_some("zstd")
+            );
+            assert_eq!(request["pid"], 7);
+            assert!(request.get("view").is_none());
+        }
+        peer.capabilities.zstd = false;
+        let mut attach = json!({"op":"attach_for"});
+        assert!(!prepare(&mut attach, &peer, Auto, false).unwrap());
+        assert_eq!(attach, json!({"op":"attach_for"}));
+        for op in ["attach_for", "start", "profile.start", "recent.start"] {
+            assert_eq!(
+                prepare(&mut json!({"op":op}), &peer, On, false)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Unsupported
+            );
+        }
+        for op in ["list", "watch", "profile.list"] {
+            let mut request = json!({"op":op});
+            assert!(!prepare(&mut request, &peer, On, false).unwrap());
+            assert_eq!(request, json!({"op":op}));
         }
     }
 

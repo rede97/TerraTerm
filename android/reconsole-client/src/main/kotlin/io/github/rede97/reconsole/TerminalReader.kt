@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.reconsole
 
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 
 data class ViewCapabilities(val sessionId: String? = null, val activity: Boolean = false)
 data class HistoryMark(val sequence: ULong, val generation: ULong, val first: ULong, val next: ULong)
 
-/** One decoder per seat. Only positive reads are VT; zero publishes a commit, -1 is clean EOF. */
-class TerminalReader internal constructor(private val input: DataInputStream, val capabilities: ViewCapabilities) {
+/** One decoder per seat. Closing releases the decoder; close [Bridge] to interrupt a blocking read. */
+class TerminalReader internal constructor(
+    source: DataInputStream,
+    val capabilities: ViewCapabilities,
+    compressed: Boolean = false,
+) : Closeable {
+    private val decoder = if (compressed) ZstdTerminalInput(source) else null
+    private val input = if (decoder == null) source else DataInputStream(decoder)
     private val record = if (capabilities.sessionId != null || capabilities.activity) {
         ByteBuffer.allocate(32).order(LITTLE_ENDIAN)
     } else null
@@ -18,8 +26,24 @@ class TerminalReader internal constructor(private val input: DataInputStream, va
     var mark = HistoryMark(0uL, 0uL, 0uL, 0uL)
         private set
 
+    override fun close() {
+        decoder?.close()
+    }
+
+    /** Only positive reads are VT; zero publishes a commit, -1 is clean EOF. */
     fun read(bytes: ByteArray): Int {
         require(bytes.isNotEmpty())
+        try {
+            val count = readRecord(bytes)
+            if (count < 0) close()
+            return count
+        } catch (e: IOException) {
+            close()
+            throw e
+        }
+    }
+
+    private fun readRecord(bytes: ByteArray): Int {
         val buffer = record ?: return input.read(bytes)
         while (remaining == 0) {
             val first = input.read()

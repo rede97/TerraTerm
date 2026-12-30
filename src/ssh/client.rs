@@ -15,7 +15,10 @@ use russh::{
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -208,7 +211,7 @@ impl Connection {
 
 enum Login<'a> {
     Terminal(&'a Output, &'a Routes),
-    Remote(mpsc::UnboundedSender<Question>),
+    Remote(mpsc::UnboundedSender<Question>, Arc<AtomicBool>),
 }
 
 impl Login<'_> {
@@ -221,7 +224,7 @@ impl Login<'_> {
         };
         match self {
             Self::Terminal(output, _) => output.send(Event::Ask(question)).await?,
-            Self::Remote(questions) => questions
+            Self::Remote(questions, _) => questions
                 .send(question)
                 .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?,
         }
@@ -237,6 +240,7 @@ struct Offer {
 pub(crate) struct Handler {
     offer: Option<oneshot::Sender<Offer>>,
     routes: Option<Routes>,
+    compressed: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) type RemoteHandle = client::Handle<Handler>;
@@ -262,6 +266,24 @@ macro_rules! terminal_only {
 
 impl client::Handler for Handler {
     type Error = russh::Error;
+
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        names: &russh::Names,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(compressed) = &self.compressed {
+            compressed.store(
+                !matches!(
+                    names.server_compression,
+                    russh::compression::Compression::None
+                ),
+                Ordering::Relaxed,
+            );
+        }
+        Ok(())
+    }
     async fn check_server_key(
         &mut self,
         offered: &keys::PublicKeyOrCertificate,
@@ -387,12 +409,14 @@ async fn negotiate(
         ..Default::default()
     };
     let (tx, offer) = oneshot::channel();
+    let (routes, compressed) = match login {
+        Login::Terminal(_, routes) => (Some((*routes).clone()), None),
+        Login::Remote(_, state) => (None, Some(state.clone())),
+    };
     let handler = Handler {
         offer: Some(tx),
-        routes: match login {
-            Login::Terminal(_, routes) => Some((*routes).clone()),
-            Login::Remote(_) => None,
-        },
+        routes,
+        compressed,
     };
     let mut session = std::pin::pin!(client::connect_stream(Arc::new(config), stream, handler));
     tokio::select! {
@@ -418,8 +442,8 @@ async fn connect(
 ) -> io::Result<RemoteHandle> {
     match login {
         Login::Terminal(..) => crate::diagnostics::event("ssh.connect"),
-        Login::Remote(_) if via.is_some() => crate::diagnostics::event("remote.ssh.tunnel"),
-        Login::Remote(_) => crate::diagnostics::event("remote.ssh.connect"),
+        Login::Remote(..) if via.is_some() => crate::diagnostics::event("remote.ssh.tunnel"),
+        Login::Remote(..) => crate::diagnostics::event("remote.ssh.connect"),
     }
     let mut handle = handshake(host, via, known, &login)
         .await
@@ -440,7 +464,7 @@ async fn connect(
                 io::ErrorKind::PermissionDenied,
                 tr("SSH host key changed or cannot be verified. Connection refused."),
             ),
-            _ if matches!(login, Login::Remote(_)) => {
+            _ if matches!(login, Login::Remote(..)) => {
                 io::Error::other(tr("SSH connection failed."))
             }
             _ => io::Error::other(error),
@@ -448,7 +472,7 @@ async fn connect(
     authenticate(&mut handle, host, &login)
         .await
         .map_err(|error| match login {
-            Login::Remote(_) => io::Error::new(
+            Login::Remote(..) => io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 tr("SSH authentication failed."),
             ),
@@ -464,8 +488,16 @@ pub(crate) async fn connect_remote(
     via: Option<&RemoteHandle>,
     known: &Path,
     questions: mpsc::UnboundedSender<Question>,
-) -> io::Result<RemoteHandle> {
-    connect(host, via, known, Login::Remote(questions)).await
+) -> io::Result<(RemoteHandle, Arc<AtomicBool>)> {
+    let compressed = Arc::new(AtomicBool::new(false));
+    let handle = connect(
+        host,
+        via,
+        known,
+        Login::Remote(questions, compressed.clone()),
+    )
+    .await?;
+    Ok((handle, compressed))
 }
 
 async fn authenticate(handle: &mut RemoteHandle, host: &Host, login: &Login<'_>) -> Result<()> {

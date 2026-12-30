@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rede97.terraterm.R
+import io.github.rede97.terraterm.limitedFor
 import io.github.rede97.terraterm.remote.Connection
 import io.github.rede97.terraterm.remote.Stage
 
@@ -29,7 +30,7 @@ internal fun ServiceLine(service: String, client: Connection?) {
     val (label, color) = when {
         client?.stage?.connecting == true -> R.string.remote_pending to colors.secondary
         client?.stage != Stage.Online -> R.string.remote_offline to colors.error
-        client.server?.limited == true || client.labelFailure != null -> R.string.remote_limit to colors.caution
+        client.server?.limitedFor(client.host) == true || client.labelFailure != null -> R.string.remote_limit to colors.caution
         else -> R.string.remote_online to colors.tertiary
     }
     // Reserve seven monospace letters or four CJK characters regardless of status.

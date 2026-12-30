@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pins refer to saved SSH entries. A missing or retargeted alias must never
 //! turn into a direct network destination, even if its name resembles one.
-use super::Target;
+use super::{Compression, Target};
 use crate::{
     i18n::tr,
     profiles::SshHost,
@@ -40,6 +40,12 @@ impl Source {
 pub(crate) struct Pin {
     pub source: Source,
     pub service: String,
+    #[serde(skip_serializing_if = "is_auto")]
+    pub compression: Compression,
+}
+
+fn is_auto(mode: &Compression) -> bool {
+    *mode == Compression::Auto
 }
 
 // Accept only the known legacy fields. Never open their paths or carry them
@@ -49,6 +55,8 @@ pub(crate) struct Pin {
 struct SavedPin {
     source: Source,
     service: String,
+    #[serde(default)]
+    compression: Compression,
     #[serde(rename = "key")]
     _key: Option<IgnoredAny>,
     #[serde(rename = "session")]
@@ -62,6 +70,7 @@ impl From<SavedPin> for Pin {
         Self {
             source: saved.source,
             service: saved.service,
+            compression: saved.compression,
         }
     }
 }
@@ -80,6 +89,7 @@ impl Pin {
             host: h.spec.clone(),
             jumps: h.jumps()?.into(),
             service: self.service.clone(),
+            compression: self.compression,
         };
         target.validate()?;
         Ok(target)
@@ -123,6 +133,15 @@ impl Pin {
         })?;
         Ok((pins, target))
     }
+    pub fn set_compression(&self, path: &Path, mode: Compression) -> io::Result<Vec<Pin>> {
+        edit(path, |pins| {
+            let pin = pins.iter_mut().find(|pin| **pin == *self).ok_or_else(|| {
+                io::Error::other(tr("This profile has changed. Reopen it and try again."))
+            })?;
+            pin.compression = mode;
+            Ok(())
+        })
+    }
     pub fn remove(&self, path: &Path) -> io::Result<Vec<Pin>> {
         edit(path, |pins| {
             pins.retain(|p| p != self);
@@ -162,6 +181,7 @@ mod tests {
             "manage": false,
         });
         let pin: Pin = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(pin.compression, Compression::Auto);
         let clean = serde_json::to_value(&pin).unwrap();
         assert_eq!(
             clean,
@@ -191,8 +211,28 @@ mod tests {
         let pin = Pin {
             source: Source::from_host(&hosts[0]),
             service: "lab".into(),
+            compression: Compression::Auto,
         };
         let active = pin.target(&settings, &hosts).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pins.json");
+        let other = Pin {
+            service: "other".into(),
+            ..pin.clone()
+        };
+        settings::save(&path, &vec![pin.clone(), other.clone()]).unwrap();
+        pin.set_compression(&path, Compression::On).unwrap();
+        let saved = load(&path).unwrap();
+        let next = saved[0].target(&settings, &hosts).unwrap();
+        assert_eq!(next.compression, Compression::On);
+        assert_eq!(
+            next, active,
+            "compression must not change the active seat identity"
+        );
+        assert_eq!(saved[1], other);
+        assert!(pin.set_compression(&path, Compression::Off).is_err());
+        saved[0].set_compression(&path, Compression::Off).unwrap();
+        assert_eq!(load(&path).unwrap()[0].compression, Compression::Off);
         assert_eq!(active.host.endpoint(), "builder@build.example.org:2222");
         assert_eq!(active.host.identity_file, r"C:\keys\build");
         hosts[0].spec.identity_file = r"C:\keys\other".into();

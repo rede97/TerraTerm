@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.reconsole
 
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer
 import com.google.gson.JsonParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
+import java.io.FilterInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import org.junit.Assert.assertArrayEquals
@@ -285,6 +287,161 @@ class TerminalWireTest {
         val buffer = ByteBuffer.allocate(256).order(LITTLE_ENDIAN)
         buffer.write()
         return buffer.array().copyOf(buffer.position())
+    }
+
+    private val rawZstd = """{"ok":{"compression":"zstd"}}"""
+    private val rawHello = serverHello(features = """["zstd"]""")
+    private val viewHello = serverHello(features = """["zstd","scrollback","recent"]""")
+    private val seat = """"op":"attach_for","name":"run-ab","pid":4294967295,"cols":80,"rows":24"""
+
+    private fun zstd(plain: ByteArray, finish: Boolean = true, checksum: Boolean = true): ByteArray {
+        val wire = ByteArrayOutputStream()
+        ZstdOutputStreamNoFinalizer(wire, 1).use {
+            it.setWindowLog(20).setChecksum(checksum)
+            it.write(plain)
+            it.flush()
+            if (!finish) return wire.toByteArray()
+        }
+        return wire.toByteArray()
+    }
+
+    @Test fun forcedCompressionChecksEachHelloBeforeCreatingOrAttaching() {
+        val bash = ShellProfile("bash", listOf("/bin/bash"), ProfileKind.Login)
+        val catalog = ShellCatalog("/home/a", false, listOf(bash))
+        val missing = Failure.Missing(Feature.Zstd)
+        val launch = Channel(started)
+        fails(missing) { service.launch(launch, catalog, bash, catalog.home, Compression.On) }
+        launch.expect()
+        val replay = Channel(started)
+        fails(missing) { service.replay(replay, "run-id", Compression.On) }
+        replay.expect()
+        val attach = Channel(caps)
+        fails(missing) { service.attach(attach, target, 80, 24, Compression.On) }
+        attach.expect()
+
+        val supported = Channel(started, hello = viewHello)
+        assertEquals(target, service.launch(supported, catalog, bash, catalog.home, Compression.On))
+        supported.expect(""""op":"start","command":["/bin/bash"],"history_default":true,"history":"0","cwd":"/home/a"""")
+        val recent = Channel(started, hello = viewHello)
+        assertEquals(target, service.replay(recent, "run-id", Compression.On))
+        recent.expect(""""op":"recent.start","id":"run-id"""")
+    }
+
+    @Test fun compressionAndViewAreIndependentAndSshOnlySuppressesAuto() {
+        val vt = byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte(), 0, -1)
+        val bytes = ByteArray(vt.size)
+        for ((mode, ssh) in listOf(Compression.Off to false, Compression.Auto to true)) {
+            val channel = Channel("""{"ok":true}""", vt, viewHello)
+            service.attach(channel, target, 80, 24, mode, ssh).use {
+                assertEquals(vt.size, it.read(bytes))
+                assertArrayEquals(vt, bytes)
+                assertEquals(-1, it.read(bytes))
+            }
+            channel.expect("""$seat,"view":1""")
+        }
+        val channel = Channel(rawZstd, zstd(vt), viewHello)
+        service.attach(channel, target, 80, 24, Compression.On, sshCompressed = true).use {
+            assertEquals(ViewCapabilities(), it.capabilities)
+            assertEquals(vt.size, it.read(bytes))
+            assertArrayEquals(vt, bytes)
+            assertEquals(-1, it.read(bytes))
+        }
+        channel.expect("""$seat,"view":1,"compression":"zstd"""")
+        assertFalse(channel.closed)
+    }
+
+    @Test fun missingUnknownOrUnsolicitedConfirmationStopsAtTheAck() {
+        val tail = byteArrayOf(1, 2, 3)
+        for (ack in listOf(
+            """{"ok":true}""", caps, """{"ok":{"compression":"gzip"}}""",
+            """{"ok":{"compression":null,"activity":1}}""", """{"ok":{"compression":1}}""",
+            """{"ok":{"compression":"zstd","compression":"zstd"}}""",
+        )) {
+            val channel = Channel(ack, tail, viewHello)
+            fails(Failure.Protocol) { service.attach(channel, target, 80, 24) }
+            channel.expect("""$seat,"view":1,"compression":"zstd"""")
+            assertArrayEquals(tail, channel.input.readBytes())
+        }
+        for (ack in listOf(rawZstd, """{"ok":{"activity":1,"compression":null}}""",
+            """{"ok":{"compression":"zstd","activity":1}}""", """{"ok":true,"compression":"zstd"}""")) {
+            val channel = Channel(ack, tail, viewHello)
+            fails(Failure.Protocol) { service.attach(channel, target, 80, 24, Compression.Off) }
+            channel.expect("""$seat,"view":1""")
+            assertArrayEquals(tail, channel.input.readBytes())
+        }
+        val noView = Channel("""{"ok":{"compression":"zstd","activity":1}}""", tail, rawHello)
+        fails(Failure.Protocol) { service.attach(noView, target, 80, 24) }
+        assertArrayEquals(tail, noView.input.readBytes())
+    }
+
+    @Test fun aFlushDeliversAllVtBeforeTheNextBlockOrFrameEnd() {
+        for (vt in listOf(byteArrayOf(3), ByteArray(128 * 1024) { it.toByte() })) {
+            val channel = Channel(rawZstd, zstd(vt, finish = false), rawHello)
+            service.attach(channel, target, 80, 24).use { reader ->
+                val output = ByteArrayOutputStream()
+                val bytes = ByteArray(1024)
+                while (output.size() < vt.size) {
+                    val count = reader.read(bytes)
+                    assertTrue(count > 0)
+                    output.write(bytes, 0, count)
+                }
+                assertArrayEquals(vt, output.toByteArray())
+                fails(Failure.Protocol) { reader.read(bytes) } // Missing trailer is not clean EOF.
+            }
+            channel.expect("""$seat,"compression":"zstd"""")
+            assertFalse(channel.closed)
+        }
+    }
+
+    @Test fun fragmentedCompressedViewPreservesActivityVtAndCommitBoundaries() {
+        val ack = """{"ok":{"compression":"zstd","activity":1,"scrollback":{"version":1,"session_id":"$session"}}}"""
+        val vt = "界\u001b".encodeToByteArray()
+        val wire = ByteArrayOutputStream()
+        ZstdOutputStreamNoFinalizer(wire, 1).use {
+            it.setWindowLog(20).setChecksum(true)
+            it.write(records { putInt(-1).put(byteArrayOf(1, 50, 1, 0)); putInt(vt.size).put(vt[0]) })
+            it.flush()
+            it.write(vt, 1, vt.size - 1)
+            it.write(records { putInt(0).putLong(7).putLong(3).putLong(5).putLong(11) })
+        }
+        val channel = Channel(ack, wire.toByteArray(), viewHello)
+        val fragmented = object : Bridge by channel {
+            override val input = object : FilterInputStream(channel.input) {
+                override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(len, 1))
+            }
+        }
+        val bytes = ByteArray(1)
+        service.attach(fragmented, target, 80, 24).use { reader ->
+            assertEquals(ViewCapabilities(session, true), reader.capabilities)
+            for (byte in vt) {
+                assertEquals(1, reader.read(bytes))
+                assertEquals(byte, bytes[0])
+            }
+            assertEquals(0, reader.read(bytes))
+            assertEquals(HistoryMark(7uL, 3uL, 5uL, 11uL), reader.mark)
+            assertEquals(-1, reader.read(bytes))
+        }
+        val partial = Channel(ack, zstd(records { putInt(0).putLong(8) }), viewHello)
+        service.attach(partial, target, 80, 24).use { reader ->
+            assertThrows(EOFException::class.java) { reader.read(bytes) }
+        }
+    }
+
+    @Test fun exactlyOneCompleteBoundedChecksummedFrameIsRequired() {
+        val vt = "not compressed".encodeToByteArray()
+        val good = zstd(vt)
+        val corrupt = good.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+        val oversized = good.copyOf().apply { this[5] = 81 } // Next descriptor beyond 1 MiB.
+        val bytes = ByteArray(64)
+        for (bad in listOf(byteArrayOf(), vt, good.copyOf(3), good.copyOf(good.size - 1), corrupt,
+            oversized, zstd(vt, checksum = false), good + good, good + vt)) {
+            val channel = Channel(rawZstd, bad, rawHello)
+            service.attach(channel, target, 80, 24).use { reader ->
+                fails(Failure.Protocol) { while (reader.read(bytes) >= 0) Unit }
+            }
+            channel.expect("""$seat,"compression":"zstd"""")
+            assertFalse(channel.closed)
+        }
     }
 
     @Test fun negotiatedRecordsKeepOnlyVtAndPublishTheCorrespondingCommitInOrder() {

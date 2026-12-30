@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.rede97.terraterm
 
+import io.github.rede97.reconsole.Compression
+import io.github.rede97.reconsole.Feature
 import io.github.rede97.reconsole.HostPlatform
+import io.github.rede97.reconsole.Negotiated
 import io.github.rede97.reconsole.validIdentifier
 import java.net.URI
 import java.net.URISyntaxException
@@ -58,6 +61,13 @@ internal enum class Authentication {
     }
 }
 
+internal fun restoreCompression(saved: String) = Compression.entries.firstOrNull { it.name == saved } ?: Compression.Auto
+
+internal fun Negotiated.missingFor(host: Host, feature: Feature) =
+    (feature != Feature.Zstd || host.compression == Compression.On) && missing(feature)
+
+internal fun Negotiated.limitedFor(host: Host) = limited || missingFor(host, Feature.Zstd)
+
 /** The pin identifies the server. The optional key fingerprint identifies this phone's SSH key. */
 internal data class Host(
     val id: String,
@@ -73,6 +83,7 @@ internal data class Host(
     val keyInstalled: Boolean = false,
     val platform: HostPlatform? = null,
     val temporary: Boolean = false,
+    val compression: Compression = Compression.Auto,
 ) {
     val title get() = alias.ifEmpty { address }.let { if (temporary) "[ADB] $it" else it }
     val destination: String get() = if (':' in address) "$user@[$address]:$port" else "$user@$address:$port"

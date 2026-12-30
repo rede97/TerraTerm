@@ -13,12 +13,14 @@ import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import io.github.rede97.reconsole.Bridge
+import io.github.rede97.reconsole.Compression
 import io.github.rede97.reconsole.Failure
 import io.github.rede97.reconsole.HistoryQuery
 import io.github.rede97.reconsole.ReConsole
 import io.github.rede97.reconsole.RemoteError
 import io.github.rede97.reconsole.SessionLabel
 import io.github.rede97.reconsole.SessionRef
+import io.github.rede97.reconsole.TerminalReader
 import io.github.rede97.reconsole.TerminalWriter
 import io.github.rede97.reconsole.attach
 import io.github.rede97.reconsole.historyPage
@@ -52,7 +54,10 @@ internal class TerminalTabs(private val scope: CoroutineScope, private val setti
         if (tab in tabs) current = tab
     }
 
-    fun open(client: Connection, label: SessionLabel, target: SessionRef? = null, launch: ((Bridge) -> SessionRef)? = null) {
+    fun open(
+        client: Connection, label: SessionLabel, target: SessionRef? = null,
+        launch: ((Bridge, Compression) -> SessionRef)? = null,
+    ) {
         val transport = client.transport ?: return
         if (target != null) {
             find(client.host.id, target)?.let { select(it); return }
@@ -89,7 +94,7 @@ internal class ShellTab(
     private val transport: SshLink,
     fallbackRows: Int,
     target: SessionRef?,
-    private var launchShell: ((Bridge) -> SessionRef)?,
+    private var launchShell: ((Bridge, Compression) -> SessionRef)?,
 ) : TerminalOutput() {
     val hostId get() = host.id
     val hostTitle get() = host.title
@@ -116,7 +121,7 @@ internal class ShellTab(
 
     var state by mutableStateOf(ShellState.WaitingForSize)
         private set
-    var negotiationFailure by mutableStateOf<Failure.Negotiation?>(null)
+    var protocolFailure by mutableStateOf<Failure?>(null)
         private set
     val live get() = state == ShellState.WaitingForSize || state == ShellState.Opening || state == ShellState.Attached
     var cols by mutableStateOf(80)
@@ -171,12 +176,12 @@ internal class ShellTab(
                 }
             } catch (e: IOException) {
                 ensureActive()
-                negotiationFailure = (e as? RemoteError)?.failure as? Failure.Negotiation
+                protocolFailure = (e as? RemoteError)?.failure as? Failure.Negotiation
                 null // A failed page leaves a gap, never a fallback to the local transcript.
             } finally {
                 pageChannel = null
             }
-            if (page != null) negotiationFailure = null
+            if (page != null) protocolFailure = null
             scrollback.received(query, page, rows)
             onScreenChanged?.invoke()
         }
@@ -226,63 +231,33 @@ internal class ShellTab(
                     // Cancellation must also close a launch channel blocked in hello.
                     transport.openBridge().use { bridge ->
                         withContext(Dispatchers.Main.immediate) { channel = bridge }
-                        checkNotNull(create).invoke(bridge)
+                        checkNotNull(create).invoke(bridge, host.compression)
                     }
                 }
                 target = id
                 withContext(Dispatchers.IO) {
                     transport.openBridge().use { bridge ->
                         withContext(Dispatchers.Main.immediate) { channel = bridge }
-                        val input = service.attach(bridge, id, initialCols, initialRows)
-                        withContext(Dispatchers.Main.immediate) {
-                            timeout.cancel()
-                            scrollback.attach(input.capabilities.sessionId)
-                            if (scrollback.localLimit > 0) {
-                                emulator = newEmulator()
-                                mainScreen = emulator.screen
-                            }
-                            state = ShellState.Attached
-                            if (cols != initialCols || rows != initialRows) enqueue(Output.Grid(cols, rows))
-                        }
-                        coroutineScope {
-                            // Read and write independently. A blocked SSH receive must not block keystrokes.
-                            val writer = launch {
-                                val out = TerminalWriter(bridge.output)
-                                try {
-                                    for (item in writes) when (item) {
-                                        is Output.Input -> out.input(item.bytes)
-                                        is Output.Grid -> out.resize(item.cols, item.rows)
-                                    }
-                                    out.detach()
-                                } catch (e: IOException) {
-                                    bridge.close()
-                                    throw e
+                        service.attach(bridge, id, initialCols, initialRows, host.compression,
+                            sshCompressed = transport.downloadCompressed).use { input ->
+                            withContext(Dispatchers.Main.immediate) {
+                                timeout.cancel()
+                                scrollback.attach(input.capabilities.sessionId)
+                                if (scrollback.localLimit > 0) {
+                                    emulator = newEmulator()
+                                    mainScreen = emulator.screen
                                 }
+                                state = ShellState.Attached
+                                if (cols != initialCols || rows != initialRows) enqueue(Output.Grid(cols, rows))
                             }
-                            val bytes = ByteArray(16 * 1024)
-                            try {
-                                while (true) {
-                                    val count = input.read(bytes)
-                                    if (count < 0) break
-                                    withContext(Dispatchers.Main.immediate) {
-                                        if (count == 0) scrollback.commit(input.mark)
-                                        else {
-                                            hints.appendTo(emulator, bytes, count)
-                                            if (scrollback.localLimit == 0) mainScreen.clearTranscript()
-                                        }
-                                        onScreenChanged?.invoke()
-                                    }
-                                }
-                            } finally {
-                                writer.cancel()
-                            }
+                            exchange(bridge, input)
                         }
                     }
                 }
                 if (live) state = ShellState.Ended
             } catch (e: RemoteError) {
                 ensureActive()
-                negotiationFailure = e.failure as? Failure.Negotiation
+                protocolFailure = e.failure.takeIf { it is Failure.Negotiation || it == Failure.Protocol }
                 state = ShellState.Rejected
             } catch (_: IOException) {
                 ensureActive()
@@ -295,6 +270,40 @@ internal class ShellTab(
                 channel = null
                 forgetHistory()
             }
+        }
+    }
+
+    private suspend fun exchange(bridge: Bridge, input: TerminalReader) = coroutineScope {
+        // Read and write independently. A blocked SSH receive must not block keystrokes.
+        val writer = launch {
+            val out = TerminalWriter(bridge.output)
+            try {
+                for (item in writes) when (item) {
+                    is Output.Input -> out.input(item.bytes)
+                    is Output.Grid -> out.resize(item.cols, item.rows)
+                }
+                out.detach()
+            } catch (e: IOException) {
+                bridge.close()
+                throw e
+            }
+        }
+        val bytes = ByteArray(16 * 1024)
+        try {
+            while (true) {
+                val count = input.read(bytes)
+                if (count < 0) break
+                withContext(Dispatchers.Main.immediate) {
+                    if (count == 0) scrollback.commit(input.mark)
+                    else {
+                        hints.appendTo(emulator, bytes, count)
+                        if (scrollback.localLimit == 0) mainScreen.clearTranscript()
+                    }
+                    onScreenChanged?.invoke()
+                }
+            }
+        } finally {
+            writer.cancel()
         }
     }
 

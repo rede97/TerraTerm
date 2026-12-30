@@ -11,6 +11,7 @@ coroutines = "1.9.0"
 jsch = "2.28.10"
 bouncycastle = "1.87"
 gson = "2.13.2"
+zstd = "1.5.7-12"
 termux = "v0.118.3"
 junit = "4.13.2"
 
@@ -29,6 +30,7 @@ coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-androi
 jsch = { module = "com.github.mwiede:jsch", version.ref = "jsch" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+zstd = { module = "com.github.luben:zstd-jni", version.ref = "zstd" }
 terminal-view = { module = "com.github.termux.termux-app:terminal-view", version.ref = "termux" }
 junit = { module = "junit:junit", version.ref = "junit" }
 

@@ -88,6 +88,11 @@ internal class SshLink(private val host: Host) : Closeable {
     private val established = AtomicReference<Session>()
 
     val platformHint get() = established.get()?.serverVersion?.let(::sshPlatformHint)
+    val downloadCompressed: Boolean
+        get() {
+            val session = established.get() ?: throw RemoteError(Failure.Network)
+            return session.compressionAlgorithmS2C != "none"
+        }
 
     fun connect(expected: String?, method: Authentication = host.authentication, password: ByteArray? = null) {
         val client = JSch()

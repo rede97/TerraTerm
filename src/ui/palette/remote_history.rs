@@ -262,6 +262,7 @@ mod tests {
             let pin = Pin {
                 source: Source::from_host(&host),
                 service: service.into(),
+                compression: Default::default(),
             };
             self.catalog.hosts = vec![host];
             let target = pin.target(&self.settings, &self.catalog.hosts).unwrap();

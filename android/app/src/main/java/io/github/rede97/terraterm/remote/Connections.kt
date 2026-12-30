@@ -300,8 +300,9 @@ internal class Connection(
     fun newShell(profile: ShellProfile, directory: String): Boolean {
         val current = catalog ?: return false
         if (transport == null || profile !in current.profiles || !current.validDirectory(directory)) return false
-        terminals.open(this, SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)) { bridge ->
-            service.launch(bridge, current, profile, directory)
+        val label = SessionLabel(profile = profile.name, directory = directory, launchDirectory = true)
+        terminals.open(this, label) { bridge, compression ->
+            service.launch(bridge, current, profile, directory, compression)
         }
         return true
     }
@@ -320,7 +321,7 @@ internal class Connection(
     fun replay(entry: RecentLaunch): Boolean {
         if (transport == null || recent?.contains(entry) != true) return false
         val label = SessionLabel(profile = entry.program, directory = entry.directory, launchDirectory = true)
-        terminals.open(this, label) { bridge -> service.replay(bridge, entry.id) }
+        terminals.open(this, label) { bridge, compression -> service.replay(bridge, entry.id, compression) }
         return true
     }
 
