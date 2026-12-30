@@ -25,8 +25,8 @@ android {
         applicationId = "io.github.rede97.terraterm"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.2.0"
     }
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/terraRes"))
     // Only the VT parser and renderer run here. The remote host owns the PTY.

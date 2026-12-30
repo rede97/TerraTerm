@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "io.github.rede97"
-version = "0.1.0"
+version = "0.2.0"
 
 // Android packages classes as DEX, where the JAR manifest is not available.
 val generateClientVersion by tasks.registering {

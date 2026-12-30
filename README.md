@@ -18,7 +18,7 @@
 
 ## Android · Take a session with you
 
-[Download the signed APK](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk) · [SHA-256](https://github.com/rede97/TerraTerm/releases/download/android-v0.1.0/terraterm-android.apk.sha256) · [Android 0.1.0 release notes](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0)
+[Download the signed APK](https://github.com/rede97/TerraTerm/releases/download/android-v0.2.0/terraterm-android.apk) · [SHA-256](https://github.com/rede97/TerraTerm/releases/download/android-v0.2.0/terraterm-android.apk.sha256) · [Android 0.2.0 release notes](https://github.com/rede97/TerraTerm/releases/tag/android-v0.2.0)
 
 <table>
   <tr>
@@ -47,7 +47,7 @@ flowchart LR
     M -->|Unix sockets| L["Linux<br/>PTY host"]
 ```
 
-**Compatibility:** Android 0.1.0 and desktop Remote require the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. Upgrading from the Android beta? Update both the remote bridge and the running manager. Plain SSH on Windows needs only an SSH server.
+**Compatibility:** Android 0.2.0 and desktop Remote require the [ReConsole v2 handshake](docs/desktop.md#remote-reconsole) over SSH, with no extra listening port. Upgrading from the Android beta? Update both the remote bridge and the running manager. Plain SSH on Windows needs only an SSH server.
 
 **Remote compression:** TerraTerm Desktop and Android use ReConsole’s optional application-level Zstd compression. You do not need to enable SSH zlib. The default **Auto** setting avoids double compression when SSH already compresses downloads.
 

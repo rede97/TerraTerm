@@ -4,9 +4,9 @@
 
 ## 安装 Android 正式版
 
-1. 从 [Android 0.1.0 正式版](https://github.com/rede97/TerraTerm/releases/tag/android-v0.1.0) 下载 `terraterm-android.apk` 和 `terraterm-android.apk.sha256`。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
+1. 从 [Android 0.2.0 正式版](https://github.com/rede97/TerraTerm/releases/tag/android-v0.2.0) 下载 `terraterm-android.apk` 和 `terraterm-android.apk.sha256`。核对 SHA-256 后，在 Android 10 或更高版本上安装。请勿安装 Actions 的未签名构建产物。
 2. 正式版与 Beta 使用相同包名 `io.github.rede97.terraterm` 和签名。从 Beta 升级时请直接覆盖安装，**不要先卸载**，以保留主机配置和本机密钥。Debug 版可与正式版并存，数据和密钥互不共享。
-3. 远程电脑必须支持 **ReConsole 协议 v2 握手**。独立发布的 ReConsole v0.2.0 尚不支持，软件版本号不等于协议版本号。Windows x64 可使用 [TerraTerm 桌面版 0.2.0](https://github.com/rede97/TerraTerm/releases/tag/v0.2.0) 随附的 ReConsole；Linux 请参见[配套版本的构建说明](https://github.com/rede97/ReConsole/blob/da8bb405a25112ba05851fa513b7b3e5c2605513/docs/building.md)。
+3. 远程电脑必须支持 **ReConsole 协议 v2 握手**。推荐安装 [ReConsole 0.3.0](https://github.com/rede97/ReConsole/releases/tag/v0.3.0) 或使用 [TerraTerm 桌面版 0.3.0](https://github.com/rede97/TerraTerm/releases/tag/v0.3.0) 随附的 ReConsole，支持终端及大响应 Zstd 压缩。独立发布的 ReConsole v0.2.0 不支持 v2 握手。自行编译请参见[配套版本的构建说明](https://github.com/rede97/ReConsole/blob/a24837ece5b81c4ec59b37e2c0adb84978c83fdc/docs/building.md)。
 4. 从旧协议升级时，请同时更新远端桥接程序和管理器，重启管理器后再连接。重启会断开客户端连接，但不会结束已托管的终端进程。
 
 ## 打开 Android 工程
@@ -26,7 +26,7 @@ adb shell am broadcast --user current -p io.github.rede97.terraterm.debug -a io.
 
 ### 独立 Kotlin 客户端
 
-`reconsole-client` 是 Kotlin/JVM 库，不是另一个 APK。用 JDK 17 在 `android/` 运行 `gradlew.bat :reconsole-client:build`，可单独测试并生成 `reconsole-client/build/libs/` 下的 JAR 和源码包。运行 `gradlew.bat :reconsole-client:publishToMavenLocal` 后，其他 JVM 工程可通过 `mavenLocal()` 引用 `io.github.rede97:reconsole-client:0.1.0`。应用直接依赖工程模块，不需要先发布。
+`reconsole-client` 是 Kotlin/JVM 库，不是另一个 APK。用 JDK 17 在 `android/` 运行 `gradlew.bat :reconsole-client:build`，可单独测试并生成 `reconsole-client/build/libs/` 下的 JAR 和源码包。运行 `gradlew.bat :reconsole-client:publishToMavenLocal` 后，其他 JVM 工程可通过 `mavenLocal()` 引用 `io.github.rede97:reconsole-client:0.2.0`。应用直接依赖工程模块，不需要先发布。
 
 客户端负责协议握手、会话订阅与启动、终端读写和历史分页。调用方负责验证 SSH 主机、登录、管理密钥，并为每次操作提供一条独立的无 PTY `Bridge`。除 `catalog` 自行打开并关闭通道外，调用方负责关闭通道。阻塞读写不要放在主线程。
 

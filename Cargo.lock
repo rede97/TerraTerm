@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "reconsole"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "close_fds",
  "getrandom 0.4.4",
@@ -2825,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "reconsole-platform-windows"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "reconsole-tty",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "reconsole-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2844,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "reconsole-tty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "terraterm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "brotli",
  "bytes",

@@ -30,12 +30,12 @@ Install Git, stable Rust with the MSVC toolchain, and Visual Studio's **Desktop 
 ```powershell
 git clone https://github.com/rede97/TerraTerm.git
 git clone https://github.com/rede97/ReConsole.git console_test
-git -C console_test checkout --detach da8bb405a25112ba05851fa513b7b3e5c2605513
+git -C console_test checkout --detach a24837ece5b81c4ec59b37e2c0adb84978c83fdc
 cd TerraTerm
 cargo build --locked --bins
 ```
 
-These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/da8bb405a25112ba05851fa513b7b3e5c2605513/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
+These commands assume a fresh directory. If `../console_test` already exists, preserve local changes and check the matching revision in this branch's [Windows workflow](../.github/workflows/windows.yml). Cargo needs the sibling SDK at compile time. Building TerraTerm **does not build the host or service**. Follow [ReConsole's Windows build instructions](https://github.com/rede97/ReConsole/blob/a24837ece5b81c4ec59b37e2c0adb84978c83fdc/docs/building.md#windows) and copy persistent `OpenConsole.exe`, `reconsole.exe`, `luncher.exe` and `LICENSE-Microsoft-Terminal` into `target\debug\` alongside `terraterm.exe`. Never substitute the system executable of the same name or replace Windows files.
 
 Start TerraTerm:
 
