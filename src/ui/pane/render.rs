@@ -97,6 +97,22 @@ fn resolve(theme: &Theme, value: Ansi, default: Color) -> Color {
     }
 }
 
+fn paper_color(theme: &Theme, style: Style, fg: Color, bg: Color) -> Color {
+    if style.attrs.has(Attrs::INVERSE) {
+        resolve(theme, style.fg, fg)
+    } else {
+        resolve(theme, style.bg, bg)
+    }
+}
+
+fn columns(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        cells(text).map(|(_, width)| width).sum()
+    }
+}
+
 // Runs use column offsets, not character or UTF-8 byte offsets. A combining
 // mark at a style boundary stays with the preceding cell.
 struct Span<'a> {
@@ -107,6 +123,9 @@ struct Span<'a> {
 }
 
 fn spans(line: &Line) -> impl Iterator<Item = Span<'_>> {
+    // The VT parser consumes controls before creating cells. For a plain
+    // ASCII row the run offsets already are the UTF-8 slice boundaries.
+    let ascii = line.text.is_ascii();
     let mut iter = cells(&line.text).peekable();
     let (mut col, mut byte) = (0, 0);
     (0..line.runs.len().max(1)).map(move |i| {
@@ -115,13 +134,18 @@ fn spans(line: &Line) -> impl Iterator<Item = Span<'_>> {
             .runs
             .get(i + 1)
             .map_or(usize::MAX, |run| run.start as usize);
-        while let Some(&(ch, n)) = iter.peek() {
-            if n > 0 && col >= until {
-                break;
+        if ascii {
+            col = until.min(line.text.len());
+            byte = col;
+        } else {
+            while let Some(&(ch, n)) = iter.peek() {
+                if n > 0 && col >= until {
+                    break;
+                }
+                col += n;
+                byte += ch.len_utf8();
+                iter.next();
             }
-            col += n;
-            byte += ch.len_utf8();
-            iter.next();
         }
         Span {
             start,
@@ -154,10 +178,9 @@ fn inverse_caret(screen: &Screen, rows: u16) -> Option<(usize, usize)> {
                 .next_if(|r| r.style.attrs.has(Attrs::INVERSE))
                 .is_some()
             {}
-            let end = runs.peek().map_or_else(
-                || cells(&line.text).map(|(_, width)| width).sum::<usize>(),
-                |next| usize::from(next.start),
-            );
+            let end = runs
+                .peek()
+                .map_or_else(|| columns(&line.text), |next| usize::from(next.start));
             if end <= start {
                 continue;
             }
@@ -281,6 +304,18 @@ impl Layout {
 
     pub fn cell_width(&self) -> f32 {
         self.width
+    }
+
+    /// The row includes styled blanks but not trailing default spaces.
+    /// A hardware cursor can sit beyond the text. Allow one extra cell for
+    /// glyph overhang; the pane clips both the painting and the damage.
+    pub(super) fn row_extent(&self, screen: &Screen, row: usize) -> f32 {
+        let line = screen.line(row + screen.leading);
+        let mut end = columns(&line.text);
+        if screen.cursor.visible && row == usize::from(screen.cursor.row) {
+            end = end.max(usize::from(screen.cursor.col) + 1);
+        }
+        (self.grid.x + (end + 1) as f32 * self.width).min(self.viewport.w)
     }
 
     fn row_origin(&self, screen: &Screen) -> f32 {
@@ -408,7 +443,6 @@ impl Layout {
         let selection = ink(screen.selection);
         at.x += rect.x;
         at.y += rect.y;
-        let mut runs = Vec::new();
         let top = rect.y + self.row_origin(screen);
         let mut painted = 0;
         for row in 0..screen.visible_rows() {
@@ -420,32 +454,28 @@ impl Layout {
             let line = screen.line(row);
             let pan = screen.pan_at(row);
             let origin = grid.x - pan as f32 * self.width;
-            // Paint backgrounds first: a later fill must never erase a glyph overhang.
-            runs.clear();
-            if !line.text.is_empty() {
-                for part in spans(line) {
-                    let attrs = part.style.attrs;
-                    let mut text = resolve(theme, part.style.fg, fg);
-                    let mut paper = resolve(theme, part.style.bg, bg);
-                    if attrs.has(Attrs::INVERSE) {
-                        std::mem::swap(&mut text, &mut paper);
-                    }
-                    if attrs.has(Attrs::DIM) {
-                        text = text.mix(paper, 0.5);
-                    }
-                    let span = Rect::new(
-                        origin + part.start as f32 * self.width,
-                        y,
-                        (part.end - part.start) as f32 * self.width,
-                        self.height,
-                    );
+            // Paint paper before glyph overhangs. Run starts are already in
+            // cells; a foreground-only change need not split a background.
+            let mut paper = bg;
+            let mut start = 0;
+            let mut fill = |from: usize, to: usize, color| {
+                let x = origin + from as f32 * self.width;
+                let width = (to - from) as f32 * self.width;
+                frame.rect_clipped(Rect::new(x, y, width, self.height), 0., color, clip);
+            };
+            for run in &line.runs {
+                let next = paper_color(theme, run.style, fg, bg);
+                if paper != next {
+                    let end = usize::from(run.start);
                     if paper != bg {
-                        frame.rect_clipped(span, 0., paper, clip);
+                        fill(start, end, paper);
                     }
-                    if !attrs.has(Attrs::HIDDEN) && !(blink_hidden && attrs.has(Attrs::BLINK)) {
-                        runs.push((part, span, text));
-                    }
+                    paper = next;
+                    start = end;
                 }
+            }
+            if paper != bg {
+                fill(start, columns(&line.text), paper);
             }
             let absolute = screen.first_visible() + row as u64;
             let mut mark = |span: text::Span, color: Color| {
@@ -481,8 +511,29 @@ impl Layout {
             if block {
                 frame.rect_clipped(at, 0., caret, clip);
             }
-            for (part, span, text) in &runs {
+            for part in spans(line) {
                 let attrs = part.style.attrs;
+                if part.text.is_empty()
+                    || attrs.has(Attrs::HIDDEN)
+                    || (blink_hidden && attrs.has(Attrs::BLINK))
+                {
+                    continue;
+                }
+                let span = Rect::new(
+                    origin + part.start as f32 * self.width,
+                    y,
+                    (part.end - part.start) as f32 * self.width,
+                    self.height,
+                );
+                let inverse = attrs.has(Attrs::INVERSE);
+                let mut text = if inverse {
+                    resolve(theme, part.style.bg, bg)
+                } else {
+                    resolve(theme, part.style.fg, fg)
+                };
+                if attrs.has(Attrs::DIM) {
+                    text = text.mix(paper_color(theme, part.style, fg, bg), 0.5);
+                }
                 let mut font = self.font;
                 if attrs.has(Attrs::BOLD) {
                     font = font.bold();
@@ -496,14 +547,14 @@ impl Layout {
                 self.draw_text(
                     frame,
                     font,
-                    *span,
+                    span,
                     part.text,
-                    *text,
+                    text,
                     clip,
                     invert.map(|r| (r.x, cursor_text)),
                 );
                 if attrs.underline() != Underline::None {
-                    let underline = resolve(theme, part.style.underline_color, *text);
+                    let underline = resolve(theme, part.style.underline_color, text);
                     shapes::draw_underline(
                         frame,
                         attrs.underline(),
@@ -514,13 +565,13 @@ impl Layout {
                     );
                 }
                 if attrs.has(OVERLINE) {
-                    frame.rect_clipped(Rect::new(span.x, y, span.w, 1.), 0., *text, clip);
+                    frame.rect_clipped(Rect::new(span.x, y, span.w, 1.), 0., text, clip);
                 }
                 if attrs.has(Attrs::STRIKE) {
                     frame.rect_clipped(
                         Rect::new(span.x, y + self.strike, span.w, 1.),
                         0.,
-                        *text,
+                        text,
                         clip,
                     );
                 }
@@ -617,6 +668,11 @@ impl Layout {
         let mut chars = cells(text).peekable();
         let mut pos = 0;
         let mut col = 0;
+        let mut ascii = None;
+        let flush = |frame: &mut Frame<'_>, (from, column): (usize, usize), end| {
+            let x = span.x + column as f32 * self.width;
+            frame.cell_ascii_run(font, (x, baseline), self.width, &text[from..end], ink, clip);
+        };
         while let Some((c, mut width)) = chars.next() {
             let start = pos;
             pos += c.len_utf8();
@@ -640,11 +696,20 @@ impl Layout {
                 pos += mark.len_utf8();
             }
             let x = span.x + col as f32 * self.width;
-            col += width;
-            let color = invert
-                .filter(|(cx, _)| (x - cx).abs() < 0.1)
-                .map_or(ink, |(_, bg)| bg);
             let unit = &text[start..pos];
+            let inverted = invert.filter(|(cx, _)| (x - cx).abs() < 0.1);
+            // Batch only complete single-byte cells. An ASCII base followed
+            // by an accent or keycap still belongs to the shaped cluster.
+            if unit.len() == 1 && inverted.is_none() {
+                ascii.get_or_insert((start, col));
+                col += width;
+                continue;
+            }
+            if let Some(run) = ascii.take() {
+                flush(frame, run, start);
+            }
+            col += width;
+            let color = inverted.map_or(ink, |(_, bg)| bg);
             let at = Rect::new(x, span.y, width as f32 * self.width, span.h);
             if joined > 1
                 && frame.cell_sequence(
@@ -680,6 +745,9 @@ impl Layout {
                     clip,
                 );
             }
+        }
+        if let Some(run) = ascii {
+            flush(frame, run, text.len());
         }
     }
 }
@@ -830,6 +898,128 @@ mod tests {
         assert_eq!(sample(1., 0.5), 0xaabbcc);
         assert_eq!(sample(2., 0.25), 0x778899);
         assert_eq!(sample(2., 0.75), 0x445566);
+    }
+
+    #[test]
+    fn mixed_runs_match_individual_cells_and_shaped_clusters() {
+        let fonts = fonts(&[DEFAULT_FONT.into()]);
+        let bounds = Rect::new(0., 0., 480., 52.);
+        for scale in [1., 1.25, 1.5] {
+            let mut renderer = cpui_render::Renderer::offscreen_with(
+                bounds.w,
+                bounds.h,
+                scale,
+                Color::hex(0x181818),
+                &fonts,
+            )
+            .unwrap();
+            let font = Font::mono(16.).bold().italic();
+            let layout = Layout::with_fonts(
+                renderer.font_system(),
+                scale,
+                font,
+                bounds,
+                TerminalLayout::default(),
+            );
+            let units = [
+                "A",
+                "B",
+                "C",
+                "中",
+                "x",
+                "e\u{301}",
+                "1\u{fe0f}\u{20e3}",
+                "D",
+                "E",
+                "\u{1f469}\u{200d}\u{1f4bb}",
+                "尾",
+                "y",
+                "z",
+            ];
+            let text = units.concat();
+            let ink = Color::hex(0xdedede);
+            let inverse = Color::hex(0x25a7db);
+            let grid = layout.grid;
+            let cell = layout.cell_width();
+            for cursor in [None, Some(1), Some(5), Some(6)] {
+                renderer.draw(|frame| {
+                    let mut col = 0;
+                    for unit in units {
+                        let ch = unit.chars().next().unwrap();
+                        let width = cells(unit).map(|(_, n)| n).sum();
+                        let at = (grid.x + col as f32 * cell, grid.y + layout.baseline);
+                        let color = if cursor == Some(col) { inverse } else { ink };
+                        if unit.len() == ch.len_utf8() {
+                            frame.cell_char(font, at, cell, width, ch, color, bounds);
+                        } else if winc_emoji::sequence_len(unit.chars()) == 1
+                            || !frame.cell_sequence(font.size, at, cell, width, unit, color, bounds)
+                        {
+                            frame.cell_text(font, at, cell, width, unit, color, bounds);
+                        }
+                        col += width;
+                    }
+                });
+                let reference = renderer.snapshot().unwrap().pixels.clone();
+                renderer.draw(|frame| {
+                    layout.draw_text(
+                        frame,
+                        font,
+                        grid,
+                        &text,
+                        ink,
+                        bounds,
+                        cursor.map(|col| (grid.x + col as f32 * cell, inverse)),
+                    )
+                });
+                let actual = renderer.snapshot().unwrap();
+                let diff = actual
+                    .pixels
+                    .iter()
+                    .zip(&reference)
+                    .position(|(a, b)| a != b);
+                assert_eq!(diff, None, "scale={scale}, cursor={cursor:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn colored_blanks_and_inverse_video_keep_their_column_boundaries() {
+        let fonts = fonts(&[DEFAULT_FONT.into()]);
+        let bounds = Rect::new(0., 0., 300., 60.);
+        let mut renderer =
+            cpui_render::Renderer::offscreen_with(bounds.w, bounds.h, 1., Color::hex(0), &fonts)
+                .unwrap();
+        let layout = Layout::with_fonts(
+            renderer.font_system(),
+            1.,
+            Font::mono(16.),
+            bounds,
+            TerminalLayout {
+                alignment: Alignment::Top,
+                padding: 0,
+                ..Default::default()
+            },
+        );
+        let screen = Screen::preview(
+            layout.size,
+            Default::default(),
+            "\x1b[?25l\x1b[48;2;17;34;51m中 \x1b[38;2;68;85;102me\u{301} \x1b[7m   \x1b[27;8mxyz\x1b[0m",
+        );
+        renderer
+            .draw(|frame| layout.paint(frame, bounds, &screen, true, false, &Controls::default()));
+        let image = renderer.snapshot().unwrap();
+        let pixel = |col: f32| {
+            let x = ((col + 0.5) * layout.cell_width()) as usize;
+            let y = (0.5 * layout.cell_height()) as usize;
+            image.pixels[y * image.width as usize + x] & 0xffffff
+        };
+        assert_eq!(pixel(2.), 0x112233);
+        assert_eq!(pixel(4.), 0x112233);
+        assert_eq!(pixel(5.), 0x445566);
+        assert_eq!(pixel(7.), 0x445566);
+        assert_eq!(pixel(8.), 0x112233);
+        assert_eq!(pixel(10.), 0x112233);
+        assert_ne!(pixel(11.), 0x112233);
     }
 
     #[test]

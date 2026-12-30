@@ -1123,14 +1123,14 @@ impl App for TerraTerm {
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
-        let id = tag & !pane::BACKGROUND;
-        if let Some(tab) = self
-            .windows
-            .iter()
-            .flat_map(|w| &w.tabs)
-            .find(|tab| tab.pane.id() == id)
+        if tag != pane::ROW_DAMAGE
+            && let Some(tab) = self
+                .windows
+                .iter()
+                .flat_map(|w| &w.tabs)
+                .find(|tab| tab.pane.id() == tag)
         {
-            tab.pane.paint(tag, frame, rect);
+            tab.pane.paint(frame, rect);
         }
     }
 }

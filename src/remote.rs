@@ -542,7 +542,9 @@ mod tests {
             });
         }
         fn paint(&mut self, tag: u32, frame: &mut cpui::Frame<'_>, rect: Rect) {
-            self.pane.paint(tag, frame, rect);
+            if tag == self.pane.id() {
+                self.pane.paint(frame, rect);
+            }
         }
     }
 

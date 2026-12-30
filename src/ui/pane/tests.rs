@@ -24,10 +24,8 @@ impl App for Client {
     }
 
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
-        if tag & BACKGROUND != 0 || self.full {
+        if tag != ROW_DAMAGE {
             render::background(frame, rect, &self.screen);
-        }
-        if tag & BACKGROUND == 0 {
             self.rows +=
                 self.layout
                     .paint_content(frame, rect, &self.screen, true, false, &self.controls);
@@ -111,6 +109,70 @@ fn incremental_frames_match_full_paints_across_cursor_moves_and_buffer_rotation(
             .zip(&target.snapshot().pixels)
             .position(|(a, b)| a != b);
         assert_eq!(mismatch, None, "first mismatched pixel after step {n}");
+    }
+}
+
+#[test]
+fn short_rows_damage_only_their_ink_and_erase_old_tails_on_every_buffer() {
+    use crate::text::{Point, Span};
+    for scale in [1., 1.25, 1.5] {
+        let (mut client, target, mut ctx) = fixture(scale);
+        let mut target = target.with_buffers(3);
+        let mut reference = Offscreen::with_fonts(
+            800.,
+            480.,
+            scale,
+            &render::fonts(&Settings::default().font_list()),
+        )
+        .unwrap();
+        let mut full = Context::new(Skin::default().ui());
+        client.screen = Screen::preview(client.layout.size, Default::default(), "\x1b[?25l");
+        for (step, vt) in [
+            "\x1b[3;1Habc",
+            "\x1b[3;1Hxyz",
+            "\x1b[3;1H\x1b[2K\x1b[44mA中e\u{301}\x1b[33;1mxyz\x1b[0m",
+            "\x1b[3;50H\x1b[7m Wide尾 \x1b[0m",
+            "\x1b[3;1H\x1b[2Kshort",
+            "\x1b[3;61H\x1b[?25h",
+            "\x1b[4;58H",
+            "\x1b[3;3H\x1b[2 q",
+            "\x1b[?25l\x1b[3;1H\x1b[2K\x1b[4;9mHello 界\x1b[m",
+            "\x1b[3;1H\x1b[2Kx",
+            "\x1b[3;1H\x1b[2K",
+            "\x1b[3;1H\x1b[48;2;9;20;101m         \x1b[m",
+            "\x1b[3;1H\x1b[2Kz",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if step == 8 {
+                client.controls.selection = Some(Span::between(
+                    Point { row: 2, col: 2 },
+                    Point { row: 2, col: 17 },
+                ));
+                client.screen.invalidate();
+            }
+            client.screen.feed_frame(vt.as_bytes());
+            let output = ctx.frame(&mut target, &mut client);
+            if step == 1 {
+                assert!(
+                    output.damaged > 0. && output.damaged < 200. * client.layout.cell_height(),
+                    "short edit invalidated {} pixels",
+                    output.damaged
+                );
+            }
+            reference.invalidate();
+            client.full = true;
+            full.frame(&mut reference, &mut client);
+            client.full = false;
+            let diff = target
+                .snapshot()
+                .pixels
+                .iter()
+                .zip(&reference.snapshot().pixels)
+                .position(|(a, b)| a != b);
+            assert_eq!(diff, None, "scale={scale}, step={step}");
+        }
     }
 }
 

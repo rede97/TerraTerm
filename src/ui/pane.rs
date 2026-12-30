@@ -28,11 +28,9 @@ use winc_pty::{
     protocol::{Attrs, Modes, Size},
 };
 
-// CPUI tracks damage at element granularity. Give each background row its
-// own revision, but keep a single foreground for text, focus, mouse and IME.
-// This lets the renderer merge adjacent damage and repair older swap buffers
-// without making a second pixel copy of the terminal.
-pub(super) const BACKGROUND: u32 = 1;
+// These passive areas only declare damage. CPUI unions their old and new
+// bounds, including on older swap buffers. One opaque pane paints the result.
+pub(super) const ROW_DAMAGE: u32 = 0;
 
 fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: bool) -> Response {
     ui.stack().fill().children(|ui| {
@@ -44,7 +42,13 @@ fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: b
                 } else {
                     Sizing::Fixed(layout.cell_height() + if i == 0 { layout.grid.y } else { 0. })
                 };
-                ui.custom_area(id | BACKGROUND, Sizing::FILL, height)
+                let width = if screen.offset == 0 {
+                    Sizing::Fixed(layout.row_extent(screen, i))
+                } else {
+                    // Fractional scrolling can put two different rows in a band.
+                    Sizing::FILL
+                };
+                ui.custom_area(ROW_DAMAGE, width, height)
                     .revision(revision)
                     .pointer_events_none()
                     .response();
@@ -53,6 +57,7 @@ fn surface(ui: &mut Ui<'_>, id: u32, layout: Layout, screen: &Screen, focused: b
         let follow_links = ui.input().command;
         let area = ui
             .custom_area(id, Sizing::FILL, Sizing::FILL)
+            .opaque()
             .revision(screen.surface_revision);
         if !focused {
             return area.pointer_events_none().response();
@@ -79,10 +84,9 @@ pub struct Pane {
 
 impl Pane {
     pub fn new(terminal: Terminal, size: Size) -> Self {
-        // The low bit distinguishes the background and foreground paint tags.
-        static NEXT_ID: AtomicU32 = AtomicU32::new(2);
+        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
         Self {
-            id: NEXT_ID.fetch_add(2, Ordering::Relaxed),
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             terminal,
             size,
             layout: None,
@@ -290,11 +294,10 @@ impl Pane {
         }
     }
 
-    pub fn paint(&self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+    pub fn paint(&self, frame: &mut Frame<'_>, rect: Rect) {
         let screen = &self.terminal.screen;
-        if tag & BACKGROUND != 0 {
-            render::background(frame, rect, screen);
-        } else if let Some(layout) = self.layout {
+        render::background(frame, rect, screen);
+        if let Some(layout) = self.layout {
             #[cfg(terra_perf)]
             let start = std::time::Instant::now();
             let _painted = layout.paint_content(
