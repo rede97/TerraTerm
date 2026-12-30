@@ -181,23 +181,36 @@ pub fn selected(screen: &Screen, span: Span) -> String {
     out
 }
 
+#[derive(Default)]
+struct History {
+    generation: u64,
+    first: u64,
+    // KMP state after each history row, and the coordinates of the partial
+    // match at the history/grid seam. No copies of the terminal text.
+    matched: VecDeque<usize>,
+    starts: VecDeque<Point>,
+}
+
 // Stream a literal KMP search across wrapped rows. Only the matching prefix
 // needs a map back to terminal coordinates, even for very long logical lines.
-struct Search {
+#[derive(Default)]
+pub(crate) struct Search {
     needle: Vec<char>,
     prefix: Vec<usize>,
     starts: VecDeque<Point>,
-    hits: Vec<Span>,
+    pub(crate) hits: VecDeque<Span>,
+    history: History,
+    #[cfg(test)]
+    visited: usize,
 }
 
 impl Search {
-    fn new(needle: &str) -> Self {
+    pub(crate) fn new(needle: &str) -> Self {
         let needle: Vec<_> = needle.chars().flat_map(char::to_uppercase).collect();
         let mut search = Self {
             prefix: vec![0; needle.len()],
             needle,
-            starts: VecDeque::new(),
-            hits: Vec::new(),
+            ..Self::default()
         };
         for i in 1..search.needle.len() {
             search.prefix[i] = search.advance(search.prefix[i - 1], search.needle[i]);
@@ -213,6 +226,11 @@ impl Search {
     }
 
     fn row(&mut self, row: u64, line: &Line) {
+        #[cfg(test)]
+        {
+            self.visited += 1;
+        }
+        let before = self.hits.len();
         for glyph in glyphs(line) {
             let Some(text) = glyph.text else {
                 self.starts.clear();
@@ -239,9 +257,10 @@ impl Search {
                             col: glyph.end,
                         },
                     };
-                    // Case expansion can match the same cell twice (e.g. ß → SS).
-                    if self.hits.last() != Some(&span) {
-                        self.hits.push(span);
+                    // Only deduplicate case expansions (ß → SS) in this pass;
+                    // eviction can replay a row before its old hits are removed.
+                    if self.hits.len() == before || self.hits.back() != Some(&span) {
+                        self.hits.push_back(span);
                     }
                     self.starts.clear();
                 }
@@ -251,23 +270,193 @@ impl Search {
             self.starts.clear();
         }
     }
+
+    // Evicting part of a wrapped line can shift every non-overlapping match
+    // in it. Replay from an empty prefix until the old and new states agree.
+    // Equal lengths also imply equal coordinates: both prefixes are suffixes
+    // of the same retained characters. A hard break always converges.
+    fn evict(&mut self, screen: &Screen, first: u64) {
+        let dropped = (first - self.history.first) as usize;
+        let partial = self.history.matched[dropped - 1] != 0;
+        self.history.matched.drain(..dropped);
+        let mut retained = self.hits.len();
+        let mut row = first;
+        if partial {
+            for i in 0..self.history.matched.len() {
+                screen.visit(row..row + 1, |id, line| self.row(id, line));
+                row += 1;
+                if self.history.matched[i] == self.starts.len() {
+                    break;
+                }
+                self.history.matched[i] = self.starts.len();
+                if i + 1 == self.history.matched.len() {
+                    self.history.starts.clone_from(&self.starts);
+                }
+            }
+        }
+        // Replacement hits were appended after the old ones. Rotate just the
+        // repaired prefix into place, not the untouched history in between.
+        while retained != 0 && self.hits[0].end.row < row {
+            self.hits.pop_front();
+            retained -= 1;
+        }
+        self.hits.rotate_left(retained);
+    }
+
+    pub(crate) fn update(&mut self, screen: &Screen) {
+        if self.needle.is_empty() {
+            return;
+        }
+        self.starts.clear();
+        let range = screen.range();
+        let (generation, history) = screen
+            .search_history()
+            .unwrap_or((0, range.start..range.start));
+        let saved = self.history.first + self.history.matched.len() as u64;
+        let resume = if self.history.generation == generation
+            && self.history.first <= history.start
+            && history.start < saved
+            && saved <= history.end
+        {
+            // Even a hit starting in history is mutable if it ends in the grid.
+            self.hits
+                .truncate(self.hits.partition_point(|hit| hit.end.row < saved));
+            if history.start > self.history.first {
+                self.evict(screen, history.start);
+            }
+            self.starts.clone_from(&self.history.starts);
+            saved
+        } else {
+            self.hits.clear();
+            self.history.matched.clear();
+            self.history.starts.clear();
+            history.start
+        };
+        self.history.first = history.start;
+        self.history.generation = generation;
+        if resume < history.end {
+            screen.visit(resume..history.end, |row, line| {
+                self.row(row, line);
+                self.history.matched.push_back(self.starts.len());
+            });
+            self.history.starts.clone_from(&self.starts);
+        }
+        screen.visit(history.end..range.end, |row, line| self.row(row, line));
+    }
 }
 
-pub fn find(screen: &Screen, needle: &str) -> Vec<Span> {
-    if needle.is_empty() {
-        return Vec::new();
-    }
+#[cfg(test)]
+pub fn find(screen: &Screen, needle: &str) -> VecDeque<Span> {
     let mut search = Search::new(needle);
-    screen.visit(screen.range(), |row, line| search.row(row, line));
+    search.update(screen);
     search.hits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winc_pty::protocol::Size;
 
     fn point(row: u64, col: usize) -> Point {
         Point { row, col }
+    }
+
+    fn size(cols: u16, rows: u16) -> Size {
+        Size {
+            cols,
+            rows,
+            ..Size::default()
+        }
+    }
+
+    fn compare(screen: &Screen, search: &mut Search, needle: &str) {
+        let mut full = Search::new(needle);
+        screen.visit(screen.range(), |row, line| full.row(row, line));
+        search.update(screen);
+        assert_eq!(search.hits, full.hits);
+    }
+
+    #[test]
+    fn incremental_search_skips_stable_rows_even_at_capacity() {
+        let mut screen = Screen::with_history(size(16, 3), false, 256);
+        screen.feed_frame("log hit\r\n".repeat(258).as_bytes());
+        let mut search = Search::new("hit");
+        compare(&screen, &mut search, "hit");
+        assert_eq!(search.hits.len(), 258);
+        let before = search.visited;
+        for _ in 0..16 {
+            screen.feed_frame(b"log hit\r\n");
+            compare(&screen, &mut search, "hit");
+        }
+        // One newly archived row and the three editable rows per frame,
+        // instead of searching all 259 rows on every append.
+        assert_eq!(search.visited - before, 16 * 4);
+    }
+
+    #[test]
+    fn incremental_search_repairs_a_truncated_non_overlapping_prefix() {
+        let mut screen = Screen::with_history(size(3, 2), false, 5);
+        let mut search = Search::new("aa");
+        screen.feed_frame(b"aaaaaaaaa\r\naa\r\naa\r\naa\r\naa");
+        compare(&screen, &mut search, "aa");
+        screen.feed_frame(b"\r\naa");
+        compare(&screen, &mut search, "aa");
+        assert_eq!(search.hits[0].start, point(1, 0));
+        for _ in 0..8 {
+            screen.feed_frame(b"aaa");
+            compare(&screen, &mut search, "aa");
+        }
+    }
+
+    #[test]
+    fn incremental_search_keeps_the_last_hit_when_prefix_replay_converges() {
+        let mut screen = Screen::with_history(size(3, 2), false, 2);
+        let mut search = Search::new("aa");
+        screen.feed_frame(b"xxabaa\r\nx\r\ny");
+        compare(&screen, &mut search, "aa");
+        screen.feed_frame(b"\r\nz");
+        compare(&screen, &mut search, "aa");
+        assert_eq!(search.hits, [Span::between(point(1, 1), point(1, 3))]);
+    }
+
+    #[test]
+    fn incremental_search_replays_wrapped_unicode_across_the_live_seam() {
+        let mut screen = Screen::with_history(size(4, 2), false, 8);
+        let needle = "ss界e\u{301}";
+        let mut search = Search::new(needle);
+        screen.feed_frame("abß界e\u{301}\r\n".as_bytes());
+        compare(&screen, &mut search, needle);
+        assert_eq!(search.hits, [Span::between(point(0, 2), point(1, 3))]);
+        for frame in [
+            "\x1b[H\x1b[8m界\x1b[28m",
+            "\x1b[H界",
+            "\x1b[H\x1b[2K",
+            "界e\u{301}",
+            "\x1b[2;1H\r\n",
+            "\x1b[?1049h\x1b[Halt",
+            "\x1b[?1049l",
+            "\x1b[3J",
+        ] {
+            screen.feed_frame(frame.as_bytes());
+            compare(&screen, &mut search, needle);
+        }
+    }
+
+    #[test]
+    fn incremental_search_invalidates_rows_pulled_back_and_edited_between_refreshes() {
+        let mut screen = Screen::with_history(size(8, 2), false, 10);
+        let mut search = Search::new("hit");
+        screen.feed_frame(b"hit12345\r\nhit\r\nend\r\nlast");
+        compare(&screen, &mut search, "hit");
+        screen.resize(size(8, 3));
+        screen.feed_frame(b"\x1b[Hnew\x1b[3;1H");
+        screen.resize(size(8, 2));
+        compare(&screen, &mut search, "hit");
+        assert_eq!(search.hits.len(), 1);
+        screen.resize(size(4, 2));
+        compare(&screen, &mut search, "hit");
+        screen.resize(size(12, 2));
+        compare(&screen, &mut search, "hit");
     }
 
     #[test]

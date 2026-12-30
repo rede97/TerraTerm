@@ -2,6 +2,8 @@
 mod access;
 mod dispatch;
 mod placement;
+mod schedule;
+mod startup;
 mod transfer;
 
 use super::{
@@ -26,7 +28,7 @@ use crate::{
     recent::{self, Change, History},
     settings::{Bookmark, Layout, SavedGroup, Settings, Store, WindowPlacement},
     ssh,
-    terminal::Terminal,
+    terminal::{Terminal, WriterPool},
     workspace::{Event, Job, Launch, LaunchHistory, Options, StopTarget, Worker},
 };
 use cpui::{App, AppControl, Frame, Key, Rect, Ui, Window};
@@ -49,6 +51,7 @@ fn settings_window(owner: Window) -> Window {
 /// the ReConsole interactive seat nor a russh connection is ever released.
 pub struct TerraTerm {
     windows: Vec<Workspace>,
+    writer_pool: WriterPool,
     updates: crate::update::Client,
     opening: Option<transfer::Opening>,
     focus: Option<Window>,
@@ -68,8 +71,11 @@ struct Workspace {
     ssh_path: PathBuf,
     settings: Rc<Settings>,
     initial: Option<(Launch, Option<PathBuf>)>,
+    discovery: startup::Discovery,
     worker: Option<Worker>,
+    writer_pool: WriterPool,
     tabs: Vec<Tab>,
+    next_background: usize,
     groups: Groups,
     cards: Vec<Rect>,
     chrome: chrome::Chrome,
@@ -89,7 +95,7 @@ struct Workspace {
     close_pending: bool,
     taskbar: Taskbar,
     dirty: bool,
-    restoring: Option<(Option<String>, Vec<SavedGroup>, Size)>,
+    restoring: Option<startup::Restore>,
     message: Option<String>,
 }
 
@@ -109,17 +115,21 @@ impl TerraTerm {
             backend,
             crate::workspace::legacy::generated,
         )?;
-        let (store, mut settings) =
+        let (store, settings) =
             Store::startup(&instance, matches!(options.launch, Launch::Restore), |s| {
-                profiles::shared::migrate(&runtime, s)
+                profiles::shared::migrate(&runtime, s)?;
+                // The registry worker will supply the live snapshot, not the
+                // legacy templates (which may have been renamed on import).
+                s.profiles.clear();
+                Ok(())
             })?;
         i18n::set(settings.language);
-        settings.replace_profiles(profiles::shared::load(&runtime)?);
         let pool = crate::remote::Pool::new(
             store.directory().join("ssh_known_hosts"),
             settings.device_name(),
         );
         let updates = crate::update::Client::new(store.directory());
+        let writer_pool = WriterPool::new()?;
         let mut root = Workspace::empty(
             Window::MAIN,
             instance,
@@ -127,10 +137,12 @@ impl TerraTerm {
             store,
             Rc::new(settings),
             pool,
+            writer_pool.clone(),
         );
         root.initial = Some((options.launch, options.cwd));
         Ok(Self {
             windows: vec![root],
+            writer_pool,
             updates,
             opening: None,
             focus: None,
@@ -152,9 +164,11 @@ impl Workspace {
         store: Store,
         settings: Rc<Settings>,
         pool: crate::remote::Pool,
+        writer_pool: WriterPool,
     ) -> Self {
         Self {
             window,
+            writer_pool,
             transfer: Default::default(),
             remote: super::ssh::Remote::new(pool),
             dashboard: super::dashboard::Dashboard::new(
@@ -173,8 +187,10 @@ impl Workspace {
             picker: None,
             settings,
             initial: None,
+            discovery: Default::default(),
             worker: None,
             tabs: Vec::new(),
+            next_background: 0,
             groups: Groups::default(),
             cards: Vec::new(),
             chrome: chrome::Chrome::default(),
@@ -224,93 +240,6 @@ impl Workspace {
             p.cwd = Some(std::path::absolute(cwd)?);
         }
         self.send(Job::Start(p, history, size))
-    }
-
-    fn start_shell(
-        &mut self,
-        ui: &mut Ui<'_>,
-        specified: Option<&str>,
-        cwd: Option<PathBuf>,
-        size: Size,
-    ) -> io::Result<()> {
-        if self.catalog.local.is_empty() {
-            self.catalog.local = profiles::local(&self.settings.profiles).into();
-        }
-        // Explicit --profile is independent of menu visibility, as is replay.
-        let mut p = if let Some(name) = specified {
-            self.catalog
-                .local
-                .iter()
-                .find(|p| p.name == name)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("{}: {name}", tr("Profile not found")),
-                    )
-                })?
-        } else if let Some(p) = self.settings.default_shell(&self.catalog.local) {
-            p
-        } else {
-            self.settings_target = Some(SettingsTarget::Manage);
-            return self.action(ui, Action::Settings, size);
-        }
-        .clone();
-        if cwd.is_some() {
-            p.cwd = cwd;
-        }
-        self.start(p, LaunchHistory::Record, size)
-    }
-
-    fn connect(&mut self, ui: &Ui<'_>) -> io::Result<()> {
-        self.worker = Some(Worker::new(
-            self.runtime.clone(),
-            ui.waker(),
-            History::new(self.instance.clone(), self.catalog.local.clone()),
-        )?);
-        Ok(())
-    }
-
-    fn initialize(&mut self, ui: &mut Ui<'_>, size: Size) -> io::Result<()> {
-        let Some((launch, cwd)) = self.initial.take() else {
-            return Ok(());
-        };
-        self.catalog.local = profiles::local(&self.settings.profiles).into();
-        self.connect(ui)?;
-        let layout = std::mem::take(&mut self.store.startup);
-        match launch {
-            Launch::Recent(id) => self.send(Job::Replay(id, size)),
-            Launch::Attach(name) => self.send(Job::Join(name, None, size)),
-            Launch::Local(command) => {
-                let name = command
-                    .first()
-                    .and_then(|p| std::path::Path::new(p).file_stem())
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| io::Error::other(tr("The program name is missing")))?
-                    .to_owned();
-                self.start(Profile { name, command, cwd }, LaunchHistory::Skip, size)
-            }
-            Launch::Ssh(dest) => self.start(profiles::ssh(&dest)?, LaunchHistory::Skip, size),
-            Launch::Restore | Launch::New | Launch::Profile(_) => {
-                if matches!(launch, Launch::Restore)
-                    && self.settings.restore
-                    && !layout.tabs.is_empty()
-                {
-                    crate::diagnostics::event("layout.restore.begin");
-                    self.restoring = Some((layout.active, layout.groups, size));
-                    self.dirty = true;
-                    for mark in layout.tabs {
-                        self.send(Job::Join(mark.name.clone(), Some(mark), size))?;
-                    }
-                    return Ok(());
-                }
-                let requested = match &launch {
-                    Launch::Restore if !self.settings.open_default_on_startup => return Ok(()),
-                    Launch::Profile(name) => Some(name.as_str()),
-                    _ => None,
-                };
-                self.start_shell(ui, requested, cwd, size)
-            }
-        }
     }
 
     fn current(&self) -> Option<usize> {
@@ -449,178 +378,97 @@ impl Workspace {
         Ok(())
     }
 
-    fn receive(&mut self, ui: &mut Ui<'_>) -> io::Result<()> {
-        let mut refresh = false;
-        while let Some(event) = self.worker.as_mut().and_then(|w| w.events.try_recv().ok()) {
-            let worker = self.worker.as_mut().unwrap();
-            worker.pending -= 1;
-            refresh |= match event {
-                Err(e) => {
-                    self.close_pending = false;
-                    self.message = Some(e.to_string());
-                    false
-                }
-                Ok(Event::Joined {
-                    mark,
+    fn apply_event(&mut self, ui: &mut Ui<'_>, event: Event) -> io::Result<bool> {
+        Ok(match event {
+            Event::Joined {
+                mark,
+                view,
+                size,
+                resident,
+                serial,
+                openssh,
+                file_root,
+                refresh_recent,
+            } => {
+                let mut terminal = Terminal::open(
                     view,
                     size,
-                    resident,
-                    serial,
-                    openssh,
-                    file_root,
-                    refresh_recent,
-                }) => {
-                    let mut terminal =
-                        Terminal::open(view, size, ui.waker(), self.settings.scrollback_rows)?;
-                    terminal.screen.file_root = file_root.map(crate::text::links::Folder::new);
-                    let pane = Pane::new(terminal, size);
-                    if resident
-                        && let Some(i) = self
-                            .tabs
-                            .iter()
-                            .position(|t| Identity::local(&mark.name, mark.pid).viewer(t))
-                    {
-                        self.remove(i);
-                    }
-                    self.insert(mark, pane, resident, serial, openssh);
-                    self.dashboard.next_sample = None;
-                    if refresh_recent {
-                        self.send(Job::History(Change::Refresh))?;
-                    }
-                    true
-                }
-                Ok(Event::SerialChanged(mark, settings)) => {
-                    if let Some(tab) = self
+                    ui.waker(),
+                    self.settings.scrollback_rows,
+                    &self.writer_pool,
+                )?;
+                terminal.screen.file_root = file_root.map(crate::text::links::Folder::new);
+                let pane = Pane::new(terminal, size);
+                if resident
+                    && let Some(i) = self
                         .tabs
-                        .iter_mut()
-                        .find(|t| t.mark.name == mark.name && t.mark.pid == mark.pid)
-                    {
-                        tab.mark.label = crate::serial::title(&settings.link);
-                        tab.serial = Some(settings);
-                        self.dirty = true;
-                    }
-                    true
+                        .iter()
+                        .position(|t| Identity::local(&mark.name, mark.pid).viewer(t))
+                {
+                    self.remove(i);
                 }
-                Ok(Event::Local(shared, local)) => {
-                    if self.settings.profiles != shared {
-                        Rc::make_mut(&mut self.settings).replace_profiles(shared);
-                        if let Some(page) = &mut self.page {
-                            page.sync(&self.settings);
-                        }
-                    }
-                    self.catalog.local = local;
-                    true
+                self.insert(mark, pane, resident, serial, openssh);
+                self.dashboard.next_sample = None;
+                if refresh_recent {
+                    self.refresh_recent();
                 }
-                Ok(Event::Recent(entries)) => {
-                    self.catalog.entries = entries;
-                    true
-                }
-                Ok(Event::Dashboard(result)) => {
-                    match result {
-                        Ok(rows) => {
-                            self.dashboard.error = None;
-                            self.catalog.sessions = rows;
-                        }
-                        Err(e) => self.dashboard.error = Some(e.to_string()),
-                    }
-                    true
-                }
-                Ok(Event::Sessions(sessions)) => {
-                    self.catalog.sessions = sessions;
-                    true
-                }
-                Ok(Event::Ports(ports)) => {
-                    self.catalog.ports = ports;
-                    false
-                }
-                Ok(Event::Ssh(hosts, error)) => {
-                    self.catalog.ssh_error = error;
-                    self.catalog.hosts = hosts;
-                    true
-                }
-                Ok(Event::Stopping(target)) => {
-                    self.catalog.sessions.retain(|info| !target.matches(info));
-                    self.dashboard.next_sample = None;
-                    // EOF may have removed the tab before the acknowledgement.
-                    if let StopTarget::Tab(mark) = target
-                        && let Some(index) = self.tabs.iter().position(|tab| tab.mark == mark)
-                    {
-                        self.remove(index);
-                    }
-                    true
-                }
-            };
-        }
-        if refresh && self.palette.open() {
-            self.palette
-                .populate(&self.tabs, &self.settings, &self.catalog);
-        }
-        if self.worker.as_ref().is_some_and(|w| w.pending == 0)
-            && let Some((active, saved, size)) = self.restoring.take()
-        {
-            crate::diagnostics::event("layout.restore.end");
-            if self.tabs.is_empty() && self.settings.open_default_on_startup && !self.close_pending
-            {
-                // All saved seats were stale or busy. Never replay those commands.
-                return self.start_shell(ui, None, None, size);
+                true
             }
-            if SPLIT_PANES && !saved.is_empty() {
-                let names: Vec<_> = self.tabs.iter().map(|t| t.mark.name.as_str()).collect();
-                self.groups.restore(&names, &saved);
+            Event::SerialChanged(mark, settings) => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.mark.name == mark.name && t.mark.pid == mark.pid)
+                {
+                    tab.mark.label = crate::serial::title(&settings.link);
+                    tab.serial = Some(settings);
+                    self.dirty = true;
+                }
+                true
             }
-            if let Some(name) = active {
-                self.select(&name);
+            Event::Local(shared, local) => {
+                self.local_ready(ui, shared, local);
+                true
             }
-            if let Some(i) = self.current() {
-                self.groups.select(i);
+            Event::Recent(entries) => {
+                self.catalog.entries = entries;
+                true
             }
-            self.chrome.reset();
-        }
-        Ok(())
-    }
-
-    fn update_tabs(&mut self) -> Option<Duration> {
-        let mut delay: Option<Duration> = None;
-        let mut notify = false;
-        for index in (0..self.tabs.len()).rev() {
-            let t = &mut self.tabs[index];
-            match t.pane.update() {
-                Err(e) => {
-                    crate::diagnostics::error("terminal.update", e.kind());
-                    self.message = Some(
-                        if t.hosted() && e.kind() == io::ErrorKind::UnexpectedEof {
-                            format!(
-                                "{} · {}",
-                                t.label(),
-                                tr(
-                                    "Terminal output was interrupted (EOF). The program may still be running. Reconnect from the session list."
-                                )
-                            )
-                        } else {
-                            format!("{} · {e}", t.label())
-                        },
-                    );
+            Event::Dashboard(result) => {
+                match result {
+                    Ok(rows) => {
+                        self.dashboard.error = None;
+                        self.catalog.sessions = rows;
+                    }
+                    Err(e) => self.dashboard.error = Some(e.to_string()),
+                }
+                true
+            }
+            Event::Sessions(sessions) => {
+                self.catalog.sessions = sessions;
+                true
+            }
+            Event::Ports(ports) => {
+                self.catalog.ports = ports;
+                false
+            }
+            Event::Ssh(hosts, error) => {
+                self.catalog.ssh_error = error;
+                self.catalog.hosts = hosts;
+                true
+            }
+            Event::Stopping(target) => {
+                self.catalog.sessions.retain(|info| !target.matches(info));
+                self.dashboard.next_sample = None;
+                // EOF may have removed the tab before the acknowledgement.
+                if let StopTarget::Tab(mark) = target
+                    && let Some(index) = self.tabs.iter().position(|tab| tab.mark == mark)
+                {
                     self.remove(index);
-                    continue;
                 }
-                Ok(Some(d)) => delay = Some(delay.map_or(d, |old| old.min(d))),
-                Ok(None) => {}
+                true
             }
-            if t.pane.closed() {
-                self.remove(index);
-                continue;
-            }
-            if t.pane.take_notify() {
-                t.unread = true;
-                notify = true;
-            }
-        }
-        let activity = self
-            .current()
-            .map(|i| self.tabs[i].pane.activity())
-            .unwrap_or(activity::IDLE);
-        self.taskbar.set(activity, notify);
-        delay
+        })
     }
 
     fn mode(&mut self, ui: &mut Ui<'_>, mode: Mode) {
@@ -650,7 +498,7 @@ impl Workspace {
             if let Some(page) = &mut self.page {
                 page.sync(&self.settings);
             }
-            self.send(Job::Local)?;
+            self.reload_profiles()?;
             return Err(e);
         }
         let result = self.store.configure(&self.settings, settings, |merged| {
@@ -666,7 +514,7 @@ impl Workspace {
                     page.sync(&self.settings);
                 }
                 if profiles_changed {
-                    self.send(Job::Local)?;
+                    self.reload_profiles()?;
                 }
                 return Err(e);
             }
@@ -728,9 +576,7 @@ impl Workspace {
             page.sync(&self.settings);
         }
         if profiles_changed {
-            self.catalog.local = Default::default();
-            self.send(Job::Local)?;
-            self.send(Job::History(Change::Refresh))?;
+            self.reload_profiles()?;
         }
         Ok(())
     }
@@ -816,7 +662,6 @@ impl Workspace {
         let size = layout.size;
         if self.initial.is_some() {
             self.initialize(ui, size)?;
-            self.send(Job::History(Change::Refresh))?;
         }
         self.receive(ui)?;
         if let Some((profile, run_once)) = self.profile_launch.take() {
@@ -841,7 +686,7 @@ impl Workspace {
                         profile.cwd = Some(dir);
                         self.start(profile, LaunchHistory::Record, size)?;
                     } else {
-                        self.send(Job::Local)?;
+                        self.discover()?;
                         self.palette
                             .show_folder(dir, &self.tabs, &self.settings, &self.catalog);
                     }
@@ -861,10 +706,7 @@ impl Workspace {
         }
         // System close, Alt+F4 and the caption button all come through here.
         // Drain in-flight starts/stops before deciding which tabs will remain.
-        if self.close_pending
-            && !self.exporting()
-            && self.worker.as_ref().is_none_or(|w| w.pending == 0)
-        {
+        if self.close_pending && !self.exporting() && !self.busy() {
             self.close_pending = false;
             self.chrome.cancel();
             if self.tabs.iter().any(|tab| !tab.resident && !tab.shared()) {
@@ -1226,8 +1068,11 @@ impl App for TerraTerm {
                 workspace.message = Some(e.to_string());
             }
         }
+        // Do not create a new process just to close it. Starts already sent
+        // to the worker must still settle before we choose a close policy.
+        workspace.cancel_shells();
         if !workspace.dirty
-            && workspace.worker.as_ref().is_none_or(|w| w.pending == 0)
+            && !workspace.busy()
             && workspace
                 .tabs
                 .iter()
@@ -1263,11 +1108,15 @@ impl App for TerraTerm {
             // Hidden terminals must still answer VT queries and release buffers.
             if !app.is_window_visible(w.window) || app.is_window_minimized(w.window) {
                 w.dashboard.hosts.suspend_status();
-                w.update_tabs();
+                // No UI repaint runs while minimized. A coalesced wake may be
+                // the last event for output still queued behind this turn.
+                if w.update_tabs() == Some(Duration::ZERO) {
+                    app.waker().wake();
+                }
             }
             true
         });
-        if self.windows.is_empty() {
+        if self.windows.is_empty() && self.writer_pool.idle() {
             self.updates.on_exit();
             app.quit();
         }

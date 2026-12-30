@@ -15,7 +15,7 @@ pub(crate) use pool::{Client, Pool, Prompt};
 use crate::{
     i18n::tr,
     pages::{Pages, Server},
-    shared::{Frame, Stream},
+    shared::{Batch, Frame, Stream},
     ssh::Host,
 };
 use bridge::Bridge;
@@ -212,8 +212,8 @@ impl Connection {
     pub(crate) fn drain(
         &mut self,
         mut feed: impl FnMut(Frame<'_>) -> io::Result<()>,
-    ) -> io::Result<(usize, bool)> {
-        let mut n = 0;
+    ) -> io::Result<Batch> {
+        let mut batch = Batch::default();
         for _ in 0..64 {
             match self.events.try_recv() {
                 Ok(Event::Started(name, pid)) => {
@@ -233,7 +233,9 @@ impl Connection {
                 }
                 Ok(Event::Data(data)) => {
                     feed(Frame::Bytes(&data))?;
-                    n += 1;
+                    if batch.received(data.len()) {
+                        break;
+                    }
                 }
                 Ok(Event::Closed(result)) => {
                     match &result {
@@ -252,13 +254,18 @@ impl Connection {
                         }
                     }
                     self.ready = false;
-                    return result.map(|_| (n, true));
+                    batch.closed = true;
+                    return result.map(|_| batch);
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => return Ok((n, true)),
-                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    batch.closed = true;
+                    return Ok(batch);
+                }
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(batch),
             }
         }
-        Ok((n, false))
+        batch.more = !self.events.is_empty();
+        Ok(batch)
     }
 
     fn writer(&self) -> io::Result<&mpsc::Sender<Vec<u8>>> {
@@ -583,11 +590,27 @@ mod tests {
     }
 
     #[test]
+    fn backlogged_pane_requests_another_turn_without_waiting_for_a_new_packet() {
+        let (mut terminal, tx, _input) = participant(0);
+        tx.try_send(Event::Ready(None)).unwrap();
+        // Split a UTF-8 glyph at the batch boundary: yielding must neither
+        // drop bytes nor reset the decoder. The sender will not wake us again.
+        let mut head = vec![0; Batch::LIMIT];
+        head[Batch::LIMIT - 1] = 0xe7;
+        tx.try_send(Event::Data(head)).unwrap();
+        tx.try_send(Event::Data(vec![0x95, 0x8c, b'!'])).unwrap();
+        assert_eq!(terminal.update().unwrap(), Some(std::time::Duration::ZERO));
+        assert_eq!(terminal.screen.line(0).text, "");
+        assert_eq!(terminal.update().unwrap(), None);
+        assert_eq!(terminal.screen.line(0).text, "界!");
+    }
+
+    #[test]
     fn stalled_input_preserves_vt_replies_and_only_the_latest_grid() {
         let (mut terminal, tx, mut input) = participant(0);
         tx.try_send(Event::Ready(None)).unwrap();
         terminal.update().unwrap();
-        terminal.input(b"first").unwrap();
+        terminal.input(&mut b"first".to_vec()).unwrap();
         let mid = Size {
             cols: 11,
             ..INITIAL_SIZE
@@ -607,7 +630,7 @@ mod tests {
         );
         // A later keystroke cannot jump ahead of an unsent reply.
         assert_eq!(
-            terminal.input(b"x").unwrap_err().kind(),
+            terminal.input(&mut b"x".to_vec()).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
         terminal.update().unwrap();
@@ -624,7 +647,7 @@ mod tests {
         assert!(input.try_recv().is_err());
         drop(input);
         assert_eq!(
-            terminal.input(b"x").unwrap_err().kind(),
+            terminal.input(&mut b"x".to_vec()).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
     }

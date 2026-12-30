@@ -12,9 +12,10 @@ TerraTerm 是会话客户端，不是 Shell 宿主。关窗后接回的是原进
 | 改什么 | 从哪里读 | 边界 |
 | --- | --- | --- |
 | 窗口、标签、快捷键 | `src/ui/app.rs`、`src/ui/app/`、`src/ui/action.rs`、`src/keymap.rs` | `TerraTerm` 管多个 `Workspace`，每个窗口持有 `Tab` 和 `Pane`。菜单、侧栏、快捷键共用操作分发。跨窗口移动的是活的 Pane，不重连。 |
-| 本机会话、发现、启动历史 | `src/workspace.rs`、`src/profiles/`、`src/recent.rs` | 每窗口一个 registry worker，`Job` → `Event` → `Workspace::receive`。启动历史在 ReConsole；Explorer Jump List 只是投影。 |
+| 本机会话、发现、启动历史 | `src/workspace.rs`、`src/ui/app/startup.rs`、`src/profiles/`、`src/recent.rs` | 每窗口一个 registry worker，`Job` → `Event` → `Workspace::receive`。恢复只等本批书签；默认或命名 Shell 等待后台发现。历史在 ReConsole，Explorer Jump List 只是投影。 |
 | 连接与权限 | `src/ui/session.rs`、`src/ui/app/access.rs`、`src/shared.rs`、`src/ssh/client.rs`、`src/remote/` | 先区分控制者、旁观者和直接 SSH。Remote 的登录池按身份及跳板链复用；关闭通道不得打断同一登录的其他通道。 |
-| 终端数据与绘制 | `src/terminal.rs`、`src/pages.rs`、`src/scrollback.rs`、`src/ui/pane/`、`src/text.rs` | `Terminal` 负责传输与协议，`Screen` 驱动 Winc，`Pane` 处理输入、IME 和 CPUI 绘制。历史页独立于实时 VT 流。 |
+| 终端 I/O 与调度 | `src/terminal/hosted.rs`、`src/terminal/outbound.rs`、`src/ui/app/schedule.rs` | 本地读线程与共享写线程池分离；每个 View 的写入有序，只有相邻的尺寸请求可以合并。关闭最后窗口时异步等已接收的写入结束。前台先更新，后台轮转；预算用尽要再次唤醒，包括最小化时。 |
+| 终端数据与绘制 | `src/terminal.rs`、`src/pages.rs`、`src/scrollback.rs`、`src/ui/pane/`、`src/text.rs` | `Screen` 驱动 Winc，`Pane` 处理输入、IME 和 CPUI 绘制。仅未分页的稳定主屏历史可跨帧复用搜索结果；重新编号、历史回退或重排必须失效。 |
 | 设置与系统集成 | `src/settings.rs`、`src/ui/settings/`、`src/service.rs`、`src/update/`、`src/diagnostics/` | `%LOCALAPPDATA%\TerraTerm` 下偏好跨进程共享；布局按实例和窗口槽位租用；共享 Shell / 串口模板由 ReConsole 管理。新界面文字同时维护 `src/i18n/zh_cn.rs`。 |
 
 ## 不要破坏的约束
@@ -30,6 +31,6 @@ TerraTerm 是会话客户端，不是 Shell 宿主。关窗后接回的是原进
 在 Windows x64、稳定版 Rust MSVC 和 Visual Studio C++ 工具环境下，从仓库根目录运行。先按 [构建说明](docs/desktop.zh-CN.md#构建与打包) 准备匹配的 SDK。不要用系统同名 `OpenConsole.exe` 替代持久宿主。
 
 - 日常优先跑改动模块及调用方，例如 `cargo test --locked --lib settings::tests`、`cargo test --locked --lib remote::tests`、`cargo test --locked --lib ui::pane::`。CLI 解析用 `cargo test --locked --bin terraterm`。提审前参考 `.github/workflows/windows.yml` 的 `cargo fmt --check` 和 `cargo test --release --locked --lib --bin terraterm`。
-- 终端输入与绘制优先复用 `cpui::Context` / `Offscreen` 测试。真实宿主用绝对路径设置 `RECONSOLE_TEST_HOST`，再运行 `cargo test --locked --lib live_group_tear_off_and_merge_keep_each_seat_and_order -- --ignored`。仅按需选取忽略项；有的会操作 Explorer 或下载发布资产。
+- 终端输入与绘制优先复用 `cpui::Context` / `Offscreen` 测试。真实宿主用绝对路径设置 `RECONSOLE_TEST_HOST`，再运行 `cargo test --locked --lib -- --ignored live_group_tear_off_and_merge_keep_each_seat_and_order accepted_input_and_resize_reach_the_same_process_after_immediate_detach`。仅按需选取忽略项；有的会操作 Explorer 或下载发布资产。
 - 性能：`cargo build --locked --release --features perf-counters --bin terraterm`。在隔离实例比较相同负载，区分收发、解析、布局和实际绘制；`wheel_to_output_proxy` 不是输入到显示的延迟。真实窗口检查见指南的「发布前终端测试」。`--instance` 隔离会话命名空间，不隔离共享偏好；自动化测试使用临时数据目录。
 - 分发：`tools/package.sh` 要求可信的宿主 ZIP 与校验值；配套管理器和启动器从匹配的 SDK 源码构建。不要手改 `target/` 中的产物来修复源码问题。

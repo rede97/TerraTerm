@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! User input is accepted atomically or rejected immediately. Terminal replies
-//! and the latest grid cannot be discarded when an SSH command queue fills.
+//! and the latest grid cannot be discarded when a transport queue fills.
 use super::Transport;
 use std::{collections::VecDeque, io};
 
@@ -19,32 +19,25 @@ enum Control {
 }
 
 impl Transport {
-    fn input(&self, bytes: &[u8]) -> io::Result<()> {
-        match self {
-            Self::Hosted(host) => host.stream.input(bytes),
-            Self::Ssh(client) => client.input(bytes),
-            Self::Shared(client) => client.input(bytes),
-        }
-    }
-
     fn control(&self, command: &mut Control) -> io::Result<()> {
         match command {
             Control::Resize(cols, rows) => match self {
-                Self::Hosted(host) => host.stream.resize(*cols, *rows),
+                Self::Hosted(host) => host.resize(*cols, *rows),
                 Self::Ssh(client) => client.resize(*cols, *rows),
                 Self::Shared(client) => client.resize(*cols, *rows),
             },
             Control::Reply { data, sent } => {
                 if let Self::Hosted(host) = self {
-                    return host
-                        .stream
-                        .input(data)
-                        .inspect_err(|e| host.log.end("reply", Some(e)));
+                    return host.input(data, true);
                 }
                 // Unlike a paste, a batch of VT responses may span more than
                 // the entire queue. Each attempt needs only one free slot.
                 for part in data[*sent..].chunks(crate::remote::INPUT_CHUNK) {
-                    self.input(part)?;
+                    match self {
+                        Self::Shared(client) => client.input(part)?,
+                        Self::Ssh(client) => client.input(part)?,
+                        Self::Hosted(_) => unreachable!(),
+                    }
                     *sent += part.len();
                 }
                 Ok(())
@@ -55,21 +48,22 @@ impl Transport {
     fn try_control(&self, command: &mut Control) -> io::Result<bool> {
         match self.control(command) {
             Ok(()) => Ok(true),
-            // Only the SSH queues guarantee that a refused write sent nothing.
-            Err(e) if !matches!(self, Self::Hosted(_)) && e.kind() == io::ErrorKind::WouldBlock => {
-                Ok(false)
-            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
             Err(e) => Err(e),
         }
     }
 }
 
 impl Outbound {
-    pub(super) fn input(&self, to: &Transport, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn input(&self, to: &Transport, bytes: &mut Vec<u8>) -> io::Result<()> {
         if !self.pending.is_empty() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        to.input(bytes)
+        match to {
+            Transport::Hosted(host) => host.input(bytes, false),
+            Transport::Ssh(client) => client.input(bytes),
+            Transport::Shared(client) => client.input(bytes),
+        }
     }
 
     fn submit(&mut self, to: &Transport, mut command: Control) -> io::Result<()> {

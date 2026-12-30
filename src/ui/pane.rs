@@ -170,7 +170,7 @@ impl Pane {
 
     fn send(&mut self) -> io::Result<()> {
         if !self.input.is_empty() && !self.closed() {
-            let result = self.terminal.input(&self.input);
+            let result = self.terminal.input(&mut self.input);
             if self.input.capacity() > 65536 {
                 self.input = Vec::new();
             }

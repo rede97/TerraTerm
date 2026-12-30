@@ -133,8 +133,6 @@ Windows, tabs and lists using the same login and route share a connection. It di
 
 Interactive remote tabs use the title set by the running program. Reconnecting restores the current screen and title without replaying old commands. Existing sessions keep the host they started with.
 
-If a Remote or built-in SSH tab reports **Input not sent**, that input was rejected as a whole. The tab stays connected. Wait for the queue to drain or paste a smaller block; TerraTerm does not resend rejected input automatically.
-
 For future logins, choose **Configure host → Install SSH public key** on the connected host. Check the account and the fingerprint, then confirm. Only the public half of your key is sent. The key authorizes SSH access to the entire account, not just ReConsole. Subsequent connections still authenticate using the matching private key. To revoke access, remove the key from the SSH account’s `authorized_keys` and close existing connections.
 
 Shift-click a free session to view it without taking input. Unpinning a host does not remove SSH keys.
@@ -203,6 +201,8 @@ Hover over a tab to see its full title and session information without switching
 Right-click a tab to view details, duplicate, move to a new window, detach or end its session. **Move to new window** keeps the live screen, connection and persistence state. **Duplicate tab** starts the original command in its initial folder. Serial copies prompt for another device. A duplicate russh tab authenticates separately without copying occupied forwarding listeners. Built-in SSH cannot detach or persist.
 
 Try it in Command Prompt: run `set TERRA_DEMO=hello`, mark the tab, close the **window**, then reopen TerraTerm and run `echo %TERRA_DEMO%`. If it prints `hello`, you're back in the same process.
+
+Local input and grid changes are sent in the background. Detaching leaves accepted writes with the original process, not a new tab. If the terminal reports **Input not sent**, that input was rejected as a whole. Wait for the queue to drain or paste a smaller block. TerraTerm does not resend rejected input automatically.
 
 | Action | What happens to the process | Next launch |
 | --- | --- | --- |
@@ -326,7 +326,9 @@ TerraTerm keeps the six most recent runs under `%LOCALAPPDATA%\TerraTerm\diagnos
 
 If a local tab reports unexpected EOF, check the session list before restarting the command. The host may still be running. Note the time, reconnect once and export diagnostics. In `events.log`, `vt.truncated` means the stream ended mid-record; `vt.read`, `vt.decode` and `vt.reply` identify other failure stages. Match the host PID to `vt.attach` in a Beta build. A rise in `waits` alone is normal under load. A rise in `stalls` or `write_timeouts` indicates a viewer that stopped draining output. Older hosts report `flow=unreported`.
 
-Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_rows` with `painted_rows` (including buffer repair). `frame`, `layout`, `paint`, `update` and `write` report average and peak time in microseconds. `wheel_to_output_proxy` measures from a wheel report to the next output from **any** tab, not SSH round-trip time or display latency.
+Compare `wheels` (input batches) with `reports` (VT wheel events), and `changed_rows` with `painted_rows` (including buffer repair). `wheel_to_output_proxy` measures from a wheel report to the next output from **any** tab, not SSH round-trip time or display latency.
+
+Timings report average and peak microseconds. `frame`, `layout`, `paint` and `update` cover the frame, layout, painting and output processing. `frame_p95_us` and `frame_p99_us` describe the slow end of the sampled frame times. `write` measures enqueueing accepted input on the UI thread. `ipc_queue` and `ipc_write` separate the local writer's wait and IPC time, including resizes and VT replies. `tab_turn` measures one scheduling pass; `tab_visits` counts tabs processed and `tab_yields` counts passes that postponed background tabs.
 
 ## Credits and license
 

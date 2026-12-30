@@ -16,6 +16,27 @@ pub(crate) enum Frame<'a> {
     Bytes(&'a [u8]),
 }
 
+/// Work consumed by one pane. Network queues can contain many large messages;
+/// yield between messages at the same byte budget as a burst of local reads.
+/// A complete observer snapshot is indivisible.
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub chunks: usize,
+    pub bytes: usize,
+    pub closed: bool,
+    pub more: bool,
+}
+
+impl Batch {
+    pub const LIMIT: usize = 256 * 1024;
+
+    pub fn received(&mut self, bytes: usize) -> bool {
+        self.chunks += 1;
+        self.bytes += bytes;
+        self.bytes >= Self::LIMIT
+    }
+}
+
 pub enum Connection {
     Local(Viewer),
     Remote(remote::Connection),
@@ -112,17 +133,22 @@ impl Connection {
     pub(crate) fn drain(
         &mut self,
         mut feed: impl FnMut(Frame<'_>) -> io::Result<()>,
-    ) -> io::Result<(usize, bool)> {
+    ) -> io::Result<Batch> {
         match self {
             Self::Remote(c) => c.drain(feed),
-            Self::Local(v) => match v.frames.try_recv() {
-                Ok(frame) => {
-                    feed(Frame::Bytes(&frame?))?;
-                    Ok((1, false))
+            Self::Local(v) => {
+                let mut batch = Batch::default();
+                match v.frames.try_recv() {
+                    Ok(frame) => {
+                        let data = frame?;
+                        feed(Frame::Bytes(&data))?;
+                        batch.received(data.len());
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => batch.closed = true,
+                    Err(mpsc::TryRecvError::Empty) => {}
                 }
-                Err(mpsc::TryRecvError::Disconnected) => Ok((0, true)),
-                Err(mpsc::TryRecvError::Empty) => Ok((0, false)),
-            },
+                Ok(batch)
+            }
         }
     }
 }

@@ -2,7 +2,7 @@ use super::render::Layout;
 use crate::{
     i18n::tr,
     terminal::Screen,
-    text::{self, Span},
+    text::{Search, Span},
     ui::{
         kit::{self, IconButton},
         theme::FS_LABEL,
@@ -17,7 +17,7 @@ const BAR_H: f32 = 38.;
 #[derive(Default)]
 pub struct Find {
     query: String,
-    hits: Vec<Span>,
+    search: Search,
     current: usize,
     content: Option<u64>,
     focus: bool,
@@ -33,9 +33,10 @@ impl Find {
     }
 
     pub fn highlights(&self, row: u64) -> impl Iterator<Item = (Span, bool)> + '_ {
-        let first = self.hits.partition_point(|hit| hit.end.row < row);
-        self.hits[first..]
-            .iter()
+        let first = self.search.hits.partition_point(|hit| hit.end.row < row);
+        self.search
+            .hits
+            .range(first..)
             .take_while(move |hit| hit.start.row <= row)
             .enumerate()
             .map(move |(i, hit)| (*hit, first + i == self.current))
@@ -45,18 +46,21 @@ impl Find {
         if !edited && self.content == Some(screen.content_revision) {
             return;
         }
-        let previous = self.hits.get(self.current).copied();
+        let previous = self.search.hits.get(self.current).copied();
         let changed = edited || self.content.is_none();
         self.content = Some(screen.content_revision);
-        self.hits = text::find(screen, &self.query);
+        if changed {
+            self.search = Search::new(&self.query);
+        }
+        self.search.update(screen);
+        let hits = &self.search.hits;
         // Keep the current absolute match when the live view scrolls, without
         // pulling the user away from a manually chosen scroll position.
         self.current = if changed {
-            self.hits.len().saturating_sub(1)
+            hits.len().saturating_sub(1)
         } else if let Some(old) = previous {
-            self.hits
-                .partition_point(|hit| hit.start < old.start)
-                .min(self.hits.len().saturating_sub(1))
+            hits.partition_point(|hit| hit.start < old.start)
+                .min(hits.len().saturating_sub(1))
         } else {
             0
         };
@@ -64,7 +68,7 @@ impl Find {
     }
 
     fn reveal(&self, screen: &mut Screen, rows: u16) {
-        let Some(hit) = self.hits.get(self.current) else {
+        let Some(hit) = self.search.hits.get(self.current) else {
             return;
         };
         let top = screen.top();
@@ -129,7 +133,7 @@ impl Find {
                     }
                     let edited = field.changed();
                     self.refresh(screen, edited);
-                    let count = self.hits.len();
+                    let count = self.search.hits.len();
                     let current = if count == 0 { 0 } else { self.current + 1 };
                     let (prev, next) = if compact {
                         (false, false)
@@ -181,5 +185,44 @@ impl Find {
                 });
         });
         !close && !(ui.input().pressed && area.pressed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winc_pty::protocol::Size;
+
+    #[test]
+    fn active_match_survives_eviction_without_moving_the_reader() {
+        let mut screen = Screen::with_history(
+            Size {
+                cols: 8,
+                rows: 2,
+                ..Size::default()
+            },
+            false,
+            4,
+        );
+        screen.feed_frame(b"hit\r\nhit\r\nhit\r\nhit\r\nhit\r\nhit");
+        let mut find = Find::default();
+        find.focus(Some("hit".into()));
+        find.refresh(&mut screen, false);
+        assert!(find.highlights(5).next().unwrap().1);
+        screen.scroll(3);
+        screen.feed_frame(b"\r\nhit");
+        find.refresh(&mut screen, false);
+        assert_eq!(screen.top(), 1);
+        assert!(find.highlights(5).next().unwrap().1);
+        assert!(!find.highlights(6).next().unwrap().1);
+        find.reveal(&mut screen, 2);
+        assert_eq!(screen.top(), 4);
+
+        screen.feed_frame(b"\x1b[H\x1b[2K");
+        find.refresh(&mut screen, false);
+        assert!(find.highlights(6).next().unwrap().1);
+        find.query.clear();
+        find.refresh(&mut screen, true);
+        assert!(find.highlights(6).next().is_none());
     }
 }

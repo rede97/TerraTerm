@@ -105,6 +105,45 @@ pub enum Job {
     Terminate(StopTarget),
 }
 
+// Keep the request's purpose even when execution fails: a stale bookmark
+// completes one restore attempt, not an unrelated pending launch or stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Restore,
+    Change,
+    Local,
+    Query,
+}
+
+impl Job {
+    fn work(&self) -> Work {
+        match self {
+            Self::Join(_, Some(_), _) => Work::Restore,
+            Self::Local => Work::Local,
+            Self::Dashboard
+            | Self::Sessions
+            | Self::Ssh(_)
+            | Self::Ports
+            | Self::History(Change::Refresh | Change::Language) => Work::Query,
+            Self::Start(..)
+            | Self::Duplicate(..)
+            | Self::Replay(..)
+            | Self::Join(_, None, _)
+            | Self::Claim(..)
+            | Self::Serial(..)
+            | Self::ConfigureSerial(..)
+            | Self::Terminate(_)
+            | Self::History(Change::Clear | Change::Forget(_)) => Work::Change,
+        }
+    }
+}
+
+impl Work {
+    fn blocks_close(self) -> bool {
+        matches!(self, Self::Restore | Self::Change)
+    }
+}
+
 pub enum Event {
     Joined {
         mark: Bookmark,
@@ -351,9 +390,10 @@ fn execute(runtime: &Runtime, history: &mut History, job: Job) -> io::Result<Eve
 // Keep discovery, process startup and registry I/O off the event loop. An
 // attachment crosses the channel only once, before its reader is created.
 pub struct Worker {
-    jobs: mpsc::Sender<Job>,
-    pub events: mpsc::Receiver<io::Result<Event>>,
+    jobs: mpsc::Sender<(Work, Job)>,
+    events: mpsc::Receiver<(Work, io::Result<Event>)>,
     pub pending: usize,
+    changes: usize,
 }
 
 impl Worker {
@@ -364,7 +404,7 @@ impl Worker {
             .name("TerraTerm registry".into())
             .spawn(move || {
                 let mut run = |job| execute(&runtime, &mut history, job);
-                for job in requests {
+                for (work, job) in requests {
                     let result = match job {
                         Job::Join(_, Some(_), _) => run(job).inspect_err(|error| {
                             crate::diagnostics::error("workspace.restore.failed", error.kind())
@@ -385,7 +425,7 @@ impl Worker {
                     if matches!(result, Ok(Event::Joined { .. })) {
                         crate::diagnostics::event("workspace.attached");
                     }
-                    if tx.send(result).is_err() {
+                    if tx.send((work, result)).is_err() {
                         break;
                     }
                     wake.wake();
@@ -395,15 +435,31 @@ impl Worker {
             jobs,
             events,
             pending: 0,
+            changes: 0,
         })
     }
 
     pub fn send(&mut self, job: Job) -> io::Result<()> {
+        let work = job.work();
         self.jobs
-            .send(job)
+            .send((work, job))
             .map_err(|_| io::Error::other(tr("The session thread exited")))?;
         self.pending += 1;
+        self.changes += usize::from(work.blocks_close());
         Ok(())
+    }
+
+    pub fn receive(&mut self) -> Option<(Work, io::Result<Event>)> {
+        let (work, result) = self.events.try_recv().ok()?;
+        self.pending -= 1;
+        self.changes -= usize::from(work.blocks_close());
+        Some((work, result))
+    }
+
+    // A transfer or close must reconcile live seats, not wait for Explorer
+    // or a read-only catalog refresh.
+    pub fn busy(&self) -> bool {
+        self.changes != 0
     }
 }
 

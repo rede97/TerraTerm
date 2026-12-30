@@ -2,8 +2,7 @@
 //! Window-local input, app-local ownership. Only a confirmed release queues a
 //! transfer; no pane leaves its workspace while a native window is opening.
 use super::{
-    AppControl, BAR_H, Change, Job, Launch, Mode, Store, TerraTerm, Ui, Window, Workspace, chrome,
-    io, tr,
+    AppControl, BAR_H, Launch, Mode, Store, TerraTerm, Ui, Window, Workspace, chrome, io, tr,
 };
 use std::{num::NonZeroIsize, time::Duration};
 use windows_sys::Win32::{
@@ -119,10 +118,6 @@ impl Workspace {
         }))
     }
 
-    fn busy(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.pending != 0)
-    }
-
     fn can_transfer(&self) -> bool {
         !self.close_pending
             && !self.exporting()
@@ -146,11 +141,14 @@ impl Workspace {
             store,
             self.settings.clone(),
             self.remote.pool.clone(),
+            self.writer_pool.clone(),
         );
+        // New windows and tear-offs can both use this immutable snapshot.
+        // An empty or invalidated source still discovers on the new worker.
+        next.catalog.local = self.catalog.local.clone();
         if let Some(tabs) = tabs {
-            next.catalog.local = self.catalog.local.clone();
             next.connect(ui)?;
-            next.send(Job::History(Change::Refresh))?;
+            next.warm_catalog()?;
             self.move_into(&mut next, tabs, None)?;
         } else {
             next.initial = Some((Launch::New, None));
@@ -517,6 +515,7 @@ mod tests {
             std::env::temp_dir().join(&namespace).join("known_hosts"),
             "desktop-test",
         );
+        let writers = crate::terminal::WriterPool::new()?;
         let window = |id| -> io::Result<Workspace> {
             Ok(Workspace::empty(
                 Window::named(id),
@@ -525,6 +524,7 @@ mod tests {
                 Store::open(&namespace, false)?,
                 Default::default(),
                 pool.clone(),
+                writers.clone(),
             ))
         };
         let mut first = window(1)?;
@@ -567,7 +567,13 @@ mod tests {
             first.insert(
                 mark,
                 Pane::new(
-                    Terminal::open(view, size, wake.clone(), first.settings.scrollback_rows)?,
+                    Terminal::open(
+                        view,
+                        size,
+                        wake.clone(),
+                        first.settings.scrollback_rows,
+                        &writers,
+                    )?,
                     size,
                 ),
                 true,

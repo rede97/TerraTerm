@@ -132,13 +132,15 @@ impl Connection {
         })
     }
 
-    pub fn drain(&mut self, mut feed: impl FnMut(&[u8])) -> io::Result<(usize, bool)> {
-        let mut n = 0;
+    pub fn drain(&mut self, mut feed: impl FnMut(&[u8])) -> io::Result<crate::shared::Batch> {
+        let mut batch = crate::shared::Batch::default();
         for _ in 0..64 {
             match self.events.try_recv() {
                 Ok(Event::Data(data)) => {
                     feed(&data);
-                    n += 1;
+                    if batch.received(data.len()) {
+                        break;
+                    }
                 }
                 Ok(Event::Ask(question)) => self.question = Some(question),
                 Ok(Event::Rules(rules, error)) => {
@@ -151,12 +153,14 @@ impl Connection {
                     return Err(io::Error::other(format!("{}: {message}", self.endpoint)));
                 }
                 Ok(Event::Closed(None)) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                    return Ok((n, true));
+                    batch.closed = true;
+                    return Ok(batch);
                 }
-                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(batch),
             }
         }
-        Ok((n, false))
+        batch.more = !self.events.is_empty();
+        Ok(batch)
     }
 
     fn reserve(&self) -> io::Result<mpsc::Permit<'_, Command>> {

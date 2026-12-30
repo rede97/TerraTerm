@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Beta and explicit diagnostic builds. All panes report on the same UI thread.
+//! Beta and explicit diagnostic builds. The UI samples all panes together;
+//! native writers publish only aggregate durations from the blocking pool.
 use std::{
     cell::RefCell,
     fs::File,
     io::{self, BufWriter, Seek, Write},
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -33,6 +35,20 @@ impl Timing {
 }
 
 #[derive(Default)]
+struct Ipc {
+    wait: Timing,
+    write: Timing,
+}
+
+static IPC: LazyLock<Mutex<Ipc>> = LazyLock::new(Default::default);
+
+pub(crate) fn ipc(wait: Duration, write: Duration) {
+    let mut timings = IPC.lock().unwrap();
+    timings.wait.add(wait);
+    timings.write.add(write);
+}
+
+#[derive(Default)]
 struct Sample {
     builds: u64,
     wheels: u64,
@@ -45,6 +61,11 @@ struct Sample {
     changed_rows: u64,
     painted_rows: u64,
     visible_rows: u64,
+    visits: u64,
+    yields: u64,
+    turns: Timing,
+    ipc: Ipc,
+    frame_us: Vec<u64>,
     write: Timing,
     update: Timing,
     paint_region: Timing,
@@ -58,6 +79,8 @@ impl Sample {
     fn active(&self) -> bool {
         self.wheels != 0
             || self.write.calls != 0
+            || self.ipc.write.calls != 0
+            || self.yields != 0
             || self.out_bytes != 0
             || self.chunks != 0
             || self.commits != 0
@@ -110,6 +133,19 @@ impl Log {
             s.painted_rows,
             s.visible_rows
         )?;
+        write!(out, " tab_visits={} tab_yields={}", s.visits, s.yields)?;
+        s.turns.log(out, "tab_turn")?;
+        s.ipc.wait.log(out, "ipc_queue")?;
+        s.ipc.write.log(out, "ipc_write")?;
+        if !s.frame_us.is_empty() {
+            let percentile = |p: usize| s.frame_us[(s.frame_us.len() * p).div_ceil(100) - 1];
+            write!(
+                out,
+                " frame_p95_us={} frame_p99_us={}",
+                percentile(95),
+                percentile(99)
+            )?;
+        }
         s.write.log(out, "write")?;
         s.update.log(out, "update")?;
         s.paint_region.log(out, "paint_region")?;
@@ -146,6 +182,8 @@ impl Counters {
     fn emit(&mut self, now: Instant, shutdown: bool) {
         let window = now.duration_since(self.since);
         self.since = now;
+        self.sample.ipc = std::mem::take(&mut *IPC.lock().unwrap());
+        self.sample.frame_us.sort_unstable();
         if (shutdown || self.sample.active())
             && let Some(log) = &mut self.log
             && log.record(&self.sample, window).is_err()
@@ -153,7 +191,11 @@ impl Counters {
             // A logging failure must not interrupt terminal IO or retry every frame.
             self.log = None;
         }
-        self.sample = Sample::default();
+        self.sample.frame_us.clear();
+        self.sample = Sample {
+            frame_us: std::mem::take(&mut self.sample.frame_us),
+            ..Default::default()
+        };
     }
 }
 
@@ -211,6 +253,14 @@ pub fn input(bytes: usize, elapsed: Duration) {
     });
 }
 
+pub(crate) fn turn(visited: usize, yielded: bool, elapsed: Duration) {
+    COUNTERS.with_borrow_mut(|c| {
+        c.sample.visits += visited as u64;
+        c.sample.yields += u64::from(yielded);
+        c.sample.turns.add(elapsed);
+    });
+}
+
 pub fn frame(ui: &mut cpui::Ui<'_>) {
     ui.profile_frames(true);
     COUNTERS.with_borrow_mut(|c| {
@@ -221,6 +271,7 @@ pub fn frame(ui: &mut cpui::Ui<'_>) {
             && let Some(time) = ui.frame_times().last()
         {
             c.sample.frame.add(time.total);
+            c.sample.frame_us.push(time.total.as_micros() as u64);
             c.sample.layout.add(time.layout);
             c.sample.paint.add(time.paint);
         }
@@ -234,4 +285,44 @@ pub fn frame(ui: &mut cpui::Ui<'_>) {
 
 pub fn flush() {
     COUNTERS.with_borrow_mut(|c| c.emit(Instant::now(), true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_tail_percentiles_use_the_current_window_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perf.log");
+        let mut counters = Counters {
+            log: Some(Log {
+                out: BufWriter::new(File::create(&path).unwrap()),
+                lines: 0,
+            }),
+            since: Instant::now(),
+            pending_wheel: None,
+            last_frame: None,
+            sample: Sample::default(),
+        };
+        for frames in [(1..=100).rev().collect(), vec![11], vec![]] {
+            counters.sample.frame_us = frames;
+            counters.emit(Instant::now(), true);
+        }
+        let log = std::fs::read_to_string(&path).unwrap();
+        let mut samples = log.lines();
+        assert!(
+            samples
+                .next()
+                .unwrap()
+                .contains("frame_p95_us=95 frame_p99_us=99")
+        );
+        assert!(
+            samples
+                .next()
+                .unwrap()
+                .contains("frame_p95_us=11 frame_p99_us=11")
+        );
+        assert!(!samples.next().unwrap().contains("frame_p95_us="));
+    }
 }

@@ -1,4 +1,8 @@
+mod hosted;
 mod outbound;
+
+use hosted::Hosted;
+pub(crate) use hosted::WriterPool;
 
 use crate::i18n::tr;
 use cpui::Waker;
@@ -6,18 +10,15 @@ use reconsole::{
     Activity, Boundary, Capabilities, HistoryLimits, MAX_HISTORY_ROWS, Output, OutputDecoder, View,
 };
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use winc_pty::protocol::{Cursor, Modes, Size, Theme};
 use winc_pty::{Event, Line};
 
 use crate::{
     activity,
-    pages::Pages,
     schemes::{self, Colors},
     scrollback::Archive,
-    shared::{Frame, Stream},
+    shared::{Batch, Frame, Stream},
     ui::theme::Skin,
 };
 
@@ -46,6 +47,9 @@ pub struct Screen {
     size: Size,
     lines: Vec<Line>,
     history: (u64, u64),
+    // Unlike selection coordinates, cached history text also expires when a
+    // taller grid pulls rows back into the editable screen.
+    history_generation: u64,
     scrolled: Vec<Line>,
     archive: Option<Archive>,
     pending_boundary: Option<Boundary>,
@@ -98,7 +102,7 @@ impl Screen {
         term
     }
 
-    fn with_history(size: Size, host: bool, scrollback_rows: u32) -> Self {
+    pub(crate) fn with_history(size: Size, host: bool, scrollback_rows: u32) -> Self {
         let skin = Skin::default();
         let colors = schemes::resolve("", &[], skin);
         let theme = colors.into();
@@ -113,6 +117,7 @@ impl Screen {
             size,
             lines: Vec::new(),
             history: (0, 0),
+            history_generation: 0,
             scrolled: Vec::new(),
             archive: host.then(Archive::default),
             pending_boundary: None,
@@ -252,6 +257,21 @@ impl Screen {
             return a.loaded(self.top(), range.end);
         }
         range
+    }
+
+    // Only local primary history is append-only within a generation. Paged
+    // sessions instead search the loaded island selected by visit().
+    pub(crate) fn search_history(&self) -> Option<(u64, std::ops::Range<u64>)> {
+        let (mut first, live) = self.history;
+        if self.archive.is_some() || self.modes.has(Modes::ALT_SCREEN) || self.term.renumbered() {
+            return None;
+        }
+        if self.term.syncing() && first < live {
+            // An unpublished sync frame can already have evicted rows. An empty
+            // history read returns the first available ID without copying lines.
+            first = self.term.history(first, first).0.min(live);
+        }
+        Some((self.history_generation, first..live))
     }
 
     fn visible_history(&self) -> std::ops::Range<u64> {
@@ -422,6 +442,12 @@ impl Screen {
         }
         self.leading = leading;
         self.offset = offset;
+        if reset || end < self.history.1 {
+            self.history_generation = self.history_generation.wrapping_add(1);
+        }
+        if reset || self.history != history {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.history = history;
         if offset == 0 {
             self.pan = 0;
@@ -447,7 +473,6 @@ impl Screen {
                 reset,
             );
             self.invalidate();
-            self.content_revision += 1;
         }
     }
 
@@ -485,7 +510,8 @@ impl Screen {
             return;
         };
         let switched = self.modes.has(Modes::ALT_SCREEN) != frame.modes.has(Modes::ALT_SCREEN);
-        if frame.full || switched {
+        let reset = frame.full || switched;
+        if reset {
             self.epoch = self.epoch.wrapping_add(1);
         }
         let history = if self.archive.is_some() {
@@ -493,8 +519,7 @@ impl Screen {
         } else {
             frame.history
         };
-        let full = frame.full
-            || switched
+        let full = reset
             || frame.scroll != 0
             || self.lines.len() != usize::from(frame.rows)
             || self.history != history
@@ -523,7 +548,8 @@ impl Screen {
                 self.row_revisions[visible - 1] = self.revision;
             }
         }
-        if changed != 0 || frame.full || switched || self.history != history || frame.scroll != 0 {
+        // viewport() accounts for resets and changes to the history range.
+        if !reset && self.history == history && (changed != 0 || frame.scroll != 0) {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
         if self.cursor != frame.cursor && self.offset == 0 && !full {
@@ -549,7 +575,7 @@ impl Screen {
         } else {
             self.top()
         };
-        self.viewport(history, top, frame.full || switched);
+        self.viewport(history, top, reset);
     }
 
     fn flush(&mut self, now: Instant) -> Option<Duration> {
@@ -563,31 +589,6 @@ impl Screen {
         self.publish();
         None
     }
-}
-
-// Winc's emulator is not Send. Only the blocking read lives on the worker;
-// a fixed pool bounds both queued output and the work per UI turn.
-const BUFFERS: usize = 4;
-const CHUNK: usize = 16 * 1024;
-const BURST_CHUNK: usize = 64 * 1024;
-type Buffer = Box<[u8]>;
-
-// The SDK cancels its pending pipe read at the deadline. Timeouts never
-// interrupt the decoder or wake the UI, and detaching doesn't block the UI.
-const READ_TIMEOUT_MS: u32 = 100;
-
-#[derive(Default)]
-struct ReaderState {
-    stop: AtomicBool,
-    wake_pending: AtomicBool,
-}
-
-struct Hosted {
-    stream: Arc<View>,
-    log: crate::diagnostics::ViewLog,
-    reader: Arc<ReaderState>,
-    output: mpsc::Receiver<io::Result<(Buffer, usize)>>,
-    recycle: mpsc::SyncSender<Buffer>,
 }
 
 enum Transport {
@@ -629,77 +630,19 @@ pub struct Terminal {
     pub directory: Option<String>,
 }
 
-impl Drop for Hosted {
-    fn drop(&mut self) {
-        // Dropping recycle/output also unblocks a reader waiting on a buffer.
-        self.reader.stop.store(true, Ordering::Relaxed);
-    }
-}
-
 impl Terminal {
-    pub fn open(view: View, size: Size, waker: Waker, scrollback_rows: u32) -> io::Result<Self> {
-        let stream = Arc::new(view);
-        let decoder = stream.decoder();
-        let pages = stream
-            .capabilities()
-            .session_id()
-            .map(|_| Pages::new(Arc::downgrade(&stream), waker.clone()));
-        let reader = stream.clone();
-        let state = Arc::new(ReaderState::default());
-        let signal = state.clone();
-        let (recycle, free) = mpsc::sync_channel::<Buffer>(BUFFERS);
-        let (send, output) = mpsc::sync_channel(BUFFERS);
-        for _ in 0..BUFFERS {
-            recycle.send(vec![0; CHUNK].into_boxed_slice()).unwrap();
-        }
-        std::thread::Builder::new()
-            .name("vt".into())
-            .spawn(move || {
-                // Keep quiet tabs small. Once a read fills its entire buffer,
-                // let the next four reads drain up to 256 KiB per UI turn.
-                let mut capacity = CHUNK;
-                'read: for mut buf in free {
-                    if buf.len() < capacity {
-                        buf = vec![0; capacity].into_boxed_slice();
-                    }
-                    let n = loop {
-                        if signal.stop.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        match reader.read_chunk(&mut buf[..], READ_TIMEOUT_MS) {
-                            Ok(0) => break 'read,
-                            Ok(n) => break n,
-                            Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
-                            Err(err) => {
-                                let _ = send.send(Err(err));
-                                break 'read;
-                            }
-                        }
-                    };
-                    if n == buf.len() {
-                        capacity = BURST_CHUNK;
-                    }
-                    if send.send(Ok((buf, n))).is_err() {
-                        return;
-                    }
-                    // One event covers all chunks queued before the UI drains.
-                    if !signal.wake_pending.swap(true, Ordering::AcqRel) {
-                        waker.wake();
-                    }
-                }
-                drop(send);
-                waker.wake();
-            })?;
+    pub fn open(
+        view: View,
+        size: Size,
+        waker: Waker,
+        scrollback_rows: u32,
+        writers: &WriterPool,
+    ) -> io::Result<Self> {
+        let (host, stream) = Hosted::open(view, waker, writers)?;
         Ok(Self::new(
-            Transport::Hosted(Hosted {
-                log: crate::diagnostics::ViewLog::new(stream.target().1),
-                stream,
-                reader: state,
-                output,
-                recycle,
-            }),
+            Transport::Hosted(host),
             size,
-            Some(Stream { decoder, pages }),
+            Some(stream),
             scrollback_rows,
         ))
     }
@@ -773,9 +716,11 @@ impl Terminal {
         }
     }
 
-    pub fn input(&self, bytes: &[u8]) -> io::Result<()> {
+    // A local writer can take the buffer and return a recycled one. Network
+    // transports still reserve the entire paste before constructing frames.
+    pub fn input(&self, bytes: &mut Vec<u8>) -> io::Result<()> {
         #[cfg(terra_perf)]
-        let start = Instant::now();
+        let (start, count) = (Instant::now(), bytes.len());
         self.outbound
             .input(&self.transport, bytes)
             .inspect_err(|e| {
@@ -784,7 +729,7 @@ impl Terminal {
                 }
             })?;
         #[cfg(terra_perf)]
-        crate::perf::input(bytes.len(), start.elapsed());
+        crate::perf::input(count, start.elapsed());
         Ok(())
     }
 
@@ -804,12 +749,12 @@ impl Terminal {
             return Ok(None);
         }
         #[cfg(terra_perf)]
-        let (started, mut bytes, mut commits) = (Instant::now(), 0, 0);
+        let (started, mut commits) = (Instant::now(), 0);
+        if let Transport::Hosted(host) = &self.transport {
+            host.check_writer()?;
+        }
         let can_read = self.outbound.flush(&self.transport)?;
-        // Rearm before receiving: a concurrent enqueue either belongs to this
-        // bounded batch or leaves a wake for the next, even when minimized.
-        let mut received = 0;
-        let mut receive = |frame: Frame<'_>| -> io::Result<()> {
+        let receive = |frame: Frame<'_>| -> io::Result<()> {
             let data = match frame {
                 Frame::Attached(stream) => {
                     screen.attach(stream.pages.is_some(), self.scrollback_rows);
@@ -818,10 +763,6 @@ impl Terminal {
                 }
                 Frame::Bytes(data) => data,
             };
-            #[cfg(terra_perf)]
-            {
-                bytes += data.len();
-            }
             let mut result = Ok(());
             self.stream.decoder.feed(data, |record| {
                 if result.is_err() {
@@ -844,42 +785,14 @@ impl Terminal {
             })?;
             result
         };
-        match &mut self.transport {
-            _ if !can_read => {}
-            Transport::Ssh(client) => {
-                (received, screen.closed) = client.drain(|data| {
-                    #[cfg(terra_perf)]
-                    {
-                        bytes += data.len();
-                    }
-                    screen.feed(data);
-                })?;
-            }
-            Transport::Shared(client) => {
-                (received, screen.closed) = client.drain(receive)?;
-            }
-            Transport::Hosted(host) => {
-                host.reader.wake_pending.swap(false, Ordering::AcqRel);
-                for _ in 0..BUFFERS {
-                    match host.output.try_recv() {
-                        Ok(result) => {
-                            let (buf, n) = result.inspect_err(|e| host.log.end("read", Some(e)))?;
-                            host.log.received(n);
-                            receive(Frame::Bytes(&buf[..n]))
-                                .inspect_err(|e| host.log.end("decode", Some(e)))?;
-                            let _ = host.recycle.send(buf);
-                            received += 1;
-                        }
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            screen.closed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if received != 0 {
+        let batch = match &mut self.transport {
+            _ if !can_read => Batch::default(),
+            Transport::Ssh(client) => client.drain(|data| screen.feed(data))?,
+            Transport::Shared(client) => client.drain(receive)?,
+            Transport::Hosted(host) => host.drain(receive)?,
+        };
+        screen.closed = batch.closed;
+        if batch.chunks != 0 {
             // Titles are display-only. Never surface notification bodies,
             // copy to the clipboard or execute shell actions.
             let mut commands = false;
@@ -927,8 +840,8 @@ impl Terminal {
             }
         }
         #[cfg(terra_perf)]
-        if received != 0 {
-            crate::perf::output(bytes, received, commits, started.elapsed());
+        if batch.chunks != 0 {
+            crate::perf::output(batch.bytes, batch.chunks, commits, started.elapsed());
         }
         if screen.closed {
             let end = self.stream.decoder.finish();
@@ -979,12 +892,21 @@ impl Terminal {
                     screen.invalidate();
                 }
             }
-            return Ok(delay);
+            return Ok(if batch.more {
+                Some(Duration::ZERO)
+            } else {
+                delay
+            });
         }
-        if received == 0 && screen.deadline.is_none() {
+        if batch.chunks == 0 && screen.deadline.is_none() {
             return Ok(None);
         }
-        Ok(screen.flush(Instant::now()))
+        let delay = screen.flush(Instant::now());
+        Ok(if batch.more {
+            Some(Duration::ZERO)
+        } else {
+            delay
+        })
     }
 }
 
@@ -1050,6 +972,7 @@ mod tests {
             size,
             wake,
             100,
+            &WriterPool::new()?,
         )?;
         term.screen.file_root = info.cwd.map(links::Folder::new);
         for (command, prompt, expected) in [
@@ -1062,7 +985,7 @@ mod tests {
             ("cd ..\recho ./marker.txt\r", root, "launch"),
         ] {
             let previous = term.screen.first_visible() + u64::from(term.screen.cursor.row);
-            term.input(command.as_bytes())?;
+            term.input(&mut command.as_bytes().to_vec())?;
             let until = Instant::now() + Duration::from_secs(5);
             let prompt = format!("{}>", prompt.display());
             loop {

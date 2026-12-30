@@ -34,16 +34,16 @@ impl Workspace {
                 .palette
                 .target(self.current().map(|i| self.tabs[i].pane.id())),
             Page::Sessions => self.send(Job::Sessions)?,
-            Page::Recent => self.send(Job::History(Change::Refresh))?,
+            Page::Recent => self.refresh_recent(),
             Page::RemoteHosts => {
                 self.load_hosts()?;
                 self.palette.remote_hosts(self.dashboard.hosts.pins());
                 return Ok(());
             }
-            Page::Local => self.send(Job::Local)?,
+            Page::Local => self.discover()?,
             Page::Ssh | Page::QuickSsh => self.send(Job::Ssh(self.ssh_path.clone()))?,
             Page::Serial => {
-                self.send(Job::Local)?;
+                self.discover()?;
                 self.send(Job::Ports)?;
             }
             _ => {}
@@ -66,7 +66,7 @@ impl Workspace {
             _ => {}
         }
         if self.page.is_none() {
-            self.send(Job::Local)?;
+            self.discover()?;
             self.send(Job::Ssh(self.ssh_path.clone()))?;
         }
         // CPUI only allows top-level windows to minimize independently.
@@ -313,7 +313,7 @@ impl Workspace {
                 self.picker = Some(Picker::open(ui, profile, initial)?);
             }
             Action::OpenWith(folder) => {
-                self.send(Job::Local)?;
+                self.discover()?;
                 self.palette
                     .show_folder(folder, &self.tabs, &self.settings, &self.catalog);
             }
@@ -321,12 +321,12 @@ impl Workspace {
             Action::ForgetRecent(id) => self.send(Job::History(Change::Forget(id)))?,
             Action::ClearRecent => self.send(Job::History(Change::Clear))?,
             Action::Flyout => {
-                self.send(Job::Local)?;
+                self.discover()?;
                 self.send(Job::Ssh(self.ssh_path.clone()))?;
                 if self.settings.show_serial {
                     self.send(Job::Ports)?;
                 }
-                self.send(Job::History(Change::Refresh))?;
+                self.refresh_recent();
                 self.flyout.open = true;
             }
             Action::Settings
